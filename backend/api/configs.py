@@ -15,6 +15,7 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from core.rbac import enforce_resource_scope, require_role
+from core.scheduler_lock import synchronized_scheduler_job
 from core.scheduler_manager import scheduler
 from database import get_db_connection
 from services import config_backup_policy_service
@@ -184,7 +185,15 @@ def _device_edit_scope_sql(conn, user, *, alias: str = 'd') -> tuple[str, list[s
         return '', []
     scope = allowed_resource_scope(conn, user, 'asset', 'update')
     dev_pred, dev_params = device_scope_predicate(scope, device_alias=alias)
-    return dev_pred, [str(v) for v in dev_params] if dev_pred else []
+    clauses: list[str] = []
+    params: list[str] = []
+    if dev_pred:
+        clauses.append(dev_pred)
+        params.extend(str(v) for v in dev_params)
+    if scope.tenant_id:
+        clauses.append(f"COALESCE({alias}.tenant_id, 'tenant-default') = ?")
+        params.append(str(scope.tenant_id))
+    return ' AND '.join(clauses), params
 def _utc_now() -> datetime:
     return datetime.now(timezone.utc).replace(microsecond=0)
 def _utc_now_iso() -> str:
@@ -429,6 +438,7 @@ def list_devices_with_backups(
     device_category: str = Query(default='', description='Filter by device category'),
     device_role: str = Query(default='', description='Filter by device role'),
     page: int = Query(default=1, ge=1), page_size: int = Query(default=10, ge=1, le=100),
+    user=require_role('Viewer'),
 ):
     from services.config_backup_command_service import CONFIG_BACKUP_DEFAULT_PLATFORM_TOKENS, CONFIG_BACKUP_DEFAULT_VENDOR_TOKENS, is_config_backup_candidate
     vendor_sql = ' OR '.join("LOWER(COALESCE(d.vendor,'')) LIKE ?" for _ in CONFIG_BACKUP_DEFAULT_VENDOR_TOKENS)
@@ -449,6 +459,10 @@ def list_devices_with_backups(
         where_sql += " AND (LOWER(d.hostname) LIKE ? OR LOWER(COALESCE(d.ip_address, '')) LIKE ? OR LOWER(COALESCE(s.site_name, '')) LIKE ?)"
         params.extend([fuzzy, fuzzy, fuzzy])
     with _db() as conn:
+        scope_sql, scope_params = _run_device_scope_sql(conn, user)
+        if scope_sql:
+            where_sql += f" AND ({scope_sql})"
+            params.extend(scope_params)
         all_rows = conn.execute(f"""
             SELECT d.id, d.hostname, d.ip_address, d.platform, d.vendor, d.platform_profile_id, d.status, {_CANDIDATE_PROFILE_SQL},
                    COALESCE(NULLIF(pa.site_id, ''), NULLIF(d.site_id, ''), NULLIF(d.site, ''), '') AS site_id,
@@ -563,13 +577,17 @@ def diff_snapshots(
     }
 
 @router.get('/configs/latest-backups')
-def list_latest_backups(search: str = Query(default='', description='Search hostname or IP'), page: int = Query(default=1, ge=1), page_size: int = Query(default=20, ge=1, le=100)):
+def list_latest_backups(search: str = Query(default='', description='Search hostname or IP'), page: int = Query(default=1, ge=1), page_size: int = Query(default=20, ge=1, le=100), user=require_role('Viewer')):
     params, filter_sql = [], ''
     if search and search.strip():
         fuzzy = f"%{search.strip().lower()}%"
         filter_sql = " AND (LOWER(d.hostname) LIKE ? OR LOWER(COALESCE(d.ip_address, '')) LIKE ?)"
         params.extend([fuzzy, fuzzy])
     with _db() as conn:
+        scope_sql, scope_params = _run_device_scope_sql(conn, user)
+        if scope_sql:
+            filter_sql += f" AND ({scope_sql})"
+            params.extend(scope_params)
         total = conn.execute(f'SELECT COUNT(*) FROM devices d WHERE 1=1 {filter_sql}', tuple(params)).fetchone()[0]
         rows = conn.execute(
             f"""SELECT d.id AS device_id, d.hostname, d.vendor, d.ip_address, d.status AS device_status, d.platform,
@@ -613,7 +631,15 @@ def _run_device_scope_sql(conn, user) -> tuple[str, list[str]]:
         return '', []
     scope = allowed_resource_scope(conn, user, 'asset', 'view')
     dev_pred, dev_params = device_scope_predicate(scope, device_alias='d')
-    return dev_pred, [str(v) for v in dev_params] if dev_pred else []
+    clauses: list[str] = []
+    params: list[str] = []
+    if dev_pred:
+        clauses.append(dev_pred)
+        params.extend(str(v) for v in dev_params)
+    if scope.tenant_id:
+        clauses.append("COALESCE(d.tenant_id, 'tenant-default') = ?")
+        params.append(str(scope.tenant_id))
+    return ' AND '.join(clauses), params
 
 @router.get('/configs/backup-runs')
 def list_backup_runs(
@@ -708,10 +734,9 @@ def create_snapshot(body: SnapshotCreate, user=require_role('Operator')):
     actor_role = str(user.get('role') or 'Operator')
     if user.get('role') != 'Administrator':
         with _db() as conn:
-            scope = allowed_resource_scope(conn, user, 'asset', 'update')
-            dev_pred, dev_params = device_scope_predicate(scope, device_alias='d')
-            if dev_pred:
-                row = conn.execute(f"SELECT d.id FROM devices d WHERE d.id = ? AND {dev_pred}", tuple([body.device_id, *dev_params])).fetchone()
+            scope_sql, scope_params = _device_edit_scope_sql(conn, user, alias='d')
+            if scope_sql:
+                row = conn.execute(f"SELECT d.id FROM devices d WHERE d.id = ? AND ({scope_sql})", tuple([body.device_id, *scope_params])).fetchone()
                 if not row:
                     raise HTTPException(status_code=403, detail='Device is outside your authorized scope')
     ts, snap_id, size = _utc_now(), f"snap-{uuid.uuid4().hex[:12]}", len(body.content.encode('utf-8'))
@@ -729,7 +754,15 @@ def create_snapshot(body: SnapshotCreate, user=require_role('Operator')):
         except Exception as spool_exc:
             logger.error("[Storage] Could not persist config snapshot spool %s: %s", snap_id, type(spool_exc).__name__)
         raise HTTPException(status_code=503, detail={'message': '配置内容已校验，但对象存储不可用，未创建有效版本', 'code': 'CONFIG_SNAPSHOT_STORAGE_ERROR'}) from exc
-    _insert_snapshot_row(snap_id=snap_id, device_id=body.device_id, hostname=body.hostname, vendor=body.vendor, ts=ts, trigger=body.trigger, author=actor_name, tag=body.tag or '', size=size, metadata=metadata, storage_fields=_storage_columns(stored) + ('',))
+    try:
+        _insert_snapshot_row(snap_id=snap_id, device_id=body.device_id, hostname=body.hostname, vendor=body.vendor, ts=ts, trigger=body.trigger, author=actor_name, tag=body.tag or '', size=size, metadata=metadata, storage_fields=_storage_columns(stored) + ('',))
+    except Exception:
+        try:
+            if service is not None and stored.object_key:
+                service.delete(stored.object_key)
+        except Exception as cleanup_exc:
+            logger.warning("[Storage] Failed to clean up orphan snapshot object %s: %s", stored.object_key, type(cleanup_exc).__name__)
+        raise
     log_audit_event(event_type='CONFIG_SNAPSHOT_CREATE', category='change_control', severity='low', status='success', summary=f"Created config snapshot for {body.hostname}", actor_username=actor_name, actor_role=actor_role, target_type='config_snapshot', target_id=snap_id, target_name=body.hostname, device_id=body.device_id, snapshot_id=snap_id, details={'trigger': body.trigger, 'vendor': body.vendor, 'size': size, **metadata})
     return {
         'id': snap_id, 'device_id': body.device_id, 'hostname': body.hostname, 'vendor': body.vendor,
@@ -827,25 +860,28 @@ def get_backup_failures_summary(site_id: str = Query(default='all'), user=requir
     return {'status': 'ready', 'failed_devices': int(row['failed_devices'] or 0) if row else 0, 'run_id': str(row['run_id']) if row else None, 'run_started_at': str(row['started_at']) if row else None, 'window_hours': 24, 'as_of': now.isoformat(), 'scope': {'site_id': req_site, 'kind': 'site' if req_site.lower() != 'all' else 'all_authorized_sites'}}
 
 @router.get('/configs/backup-stats')
-def get_backup_stats():
+def get_backup_stats(user=require_role('Viewer')):
     now = datetime.now(timezone.utc)
     today_start = now.replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
     cs_from, ns = "FROM config_snapshots cs LEFT JOIN devices d ON d.id = cs.device_id LEFT JOIN physical_assets pa ON pa.id = d.asset_id", _NON_SERVER_ASSET_SQL
     with _db() as conn:
-        today_snap = conn.execute(f"SELECT COUNT(*) AS total, SUM(CASE WHEN cs.trigger = 'scheduled' THEN 1 ELSE 0 END) AS scheduled, SUM(CASE WHEN cs.trigger = 'manual' THEN 1 ELSE 0 END) AS manual {cs_from} WHERE cs.timestamp >= ? AND {ns}", (today_start,)).fetchone()
-        today_run = conn.execute(f"SELECT COUNT(*) AS total, {_status_counts_sql('rd')}, SUM(CASE WHEN r.trigger = 'scheduled' THEN 1 ELSE 0 END) AS scheduled_count, SUM(CASE WHEN r.trigger = 'manual' THEN 1 ELSE 0 END) AS manual_count {_RUN_DEVICE_FROM} JOIN config_backup_runs r ON r.id = rd.run_id WHERE r.started_at >= ? AND {ns}", (today_start,)).fetchone()
+        scope_sql, scope_params = _run_device_scope_sql(conn, user)
+        sc = f" AND (d.id IS NOT NULL AND ({scope_sql}))" if scope_sql else ''
+        dev_sc = f" AND ({scope_sql})" if scope_sql else ''
+        today_snap = conn.execute(f"SELECT COUNT(*) AS total, SUM(CASE WHEN cs.trigger = 'scheduled' THEN 1 ELSE 0 END) AS scheduled, SUM(CASE WHEN cs.trigger = 'manual' THEN 1 ELSE 0 END) AS manual {cs_from} WHERE cs.timestamp >= ? AND {ns}{sc}", (today_start, *scope_params)).fetchone()
+        today_run = conn.execute(f"SELECT COUNT(*) AS total, {_status_counts_sql('rd')}, SUM(CASE WHEN r.trigger = 'scheduled' THEN 1 ELSE 0 END) AS scheduled_count, SUM(CASE WHEN r.trigger = 'manual' THEN 1 ELSE 0 END) AS manual_count {_RUN_DEVICE_FROM} JOIN config_backup_runs r ON r.id = rd.run_id WHERE r.started_at >= ? AND {ns}{sc}", (today_start, *scope_params)).fetchone()
         daily_map: dict = {}
-        for r in conn.execute(f"SELECT DATE(cs.timestamp) AS day, cs.trigger, COUNT(*) AS cnt {cs_from} WHERE cs.timestamp >= ? AND {ns} GROUP BY DATE(cs.timestamp), cs.trigger ORDER BY day", ((now - timedelta(days=7)).isoformat(),)).fetchall():
+        for r in conn.execute(f"SELECT DATE(cs.timestamp) AS day, cs.trigger, COUNT(*) AS cnt {cs_from} WHERE cs.timestamp >= ? AND {ns}{sc} GROUP BY DATE(cs.timestamp), cs.trigger ORDER BY day", ((now - timedelta(days=7)).isoformat(), *scope_params)).fetchall():
             entry = daily_map.setdefault(r['day'], {'date': r['day'], 'scheduled': 0, 'manual': 0, 'total': 0})
             entry[r['trigger']] = entry.get(r['trigger'], 0) + r['cnt']
             entry['total'] += r['cnt']
-        online_ids = conn.execute(f"SELECT d.id FROM devices d LEFT JOIN physical_assets pa ON pa.id = d.asset_id WHERE d.status = 'online' AND {ns}").fetchall()
-        today_backed = {r['device_id'] for r in conn.execute(f"SELECT DISTINCT cs.device_id {cs_from} WHERE cs.timestamp >= ? AND {ns}", (today_start,)).fetchall()}
-        totals = conn.execute(f"SELECT COUNT(*) AS snaps, COUNT(DISTINCT cs.device_id) AS devs, COALESCE(SUM(cs.size), 0) AS bytes {cs_from} WHERE {ns}").fetchone()
-        devices = conn.execute(f"SELECT d.id, d.hostname, d.ip_address, d.platform, d.status FROM devices d LEFT JOIN physical_assets pa ON pa.id = d.asset_id WHERE {ns}").fetchall()
-        agg_map = {r['device_id']: (r['cnt'] or 0, r['latest']) for r in conn.execute(f"SELECT cs.device_id, COUNT(*) AS cnt, MAX(cs.timestamp) AS latest {cs_from} WHERE {ns} GROUP BY cs.device_id").fetchall()}
-        last_trig = {r['device_id']: r['trigger'] for r in conn.execute(f"SELECT cs.device_id, cs.trigger {cs_from} INNER JOIN (SELECT cs_l.device_id, MAX(cs_l.timestamp) AS max_ts FROM config_snapshots cs_l LEFT JOIN devices d_l ON d_l.id = cs_l.device_id LEFT JOIN physical_assets pa_l ON pa_l.id = d_l.asset_id WHERE LOWER(COALESCE(NULLIF(TRIM(pa_l.asset_type), ''), 'network_device')) NOT IN ('server', 'host', 'physical_server') GROUP BY cs_l.device_id) m ON m.device_id = cs.device_id AND m.max_ts = cs.timestamp WHERE {ns}").fetchall()}
-        recent = conn.execute(f"SELECT cs.id, cs.device_id, cs.hostname, cs.vendor, cs.timestamp, cs.trigger, cs.author, cs.tag, cs.size {cs_from} WHERE {ns} ORDER BY cs.timestamp DESC LIMIT 20").fetchall()
+        online_ids = conn.execute(f"SELECT d.id FROM devices d LEFT JOIN physical_assets pa ON pa.id = d.asset_id WHERE d.status = 'online' AND {ns}{dev_sc}", tuple(scope_params)).fetchall()
+        today_backed = {r['device_id'] for r in conn.execute(f"SELECT DISTINCT cs.device_id {cs_from} WHERE cs.timestamp >= ? AND {ns}{sc}", (today_start, *scope_params)).fetchall()}
+        totals = conn.execute(f"SELECT COUNT(*) AS snaps, COUNT(DISTINCT cs.device_id) AS devs, COALESCE(SUM(cs.size), 0) AS bytes {cs_from} WHERE {ns}{sc}", tuple(scope_params)).fetchone()
+        devices = conn.execute(f"SELECT d.id, d.hostname, d.ip_address, d.platform, d.status FROM devices d LEFT JOIN physical_assets pa ON pa.id = d.asset_id WHERE {ns}{dev_sc}", tuple(scope_params)).fetchall()
+        agg_map = {r['device_id']: (r['cnt'] or 0, r['latest']) for r in conn.execute(f"SELECT cs.device_id, COUNT(*) AS cnt, MAX(cs.timestamp) AS latest {cs_from} WHERE {ns}{sc} GROUP BY cs.device_id", tuple(scope_params)).fetchall()}
+        last_trig = {r['device_id']: r['trigger'] for r in conn.execute(f"SELECT cs.device_id, cs.trigger {cs_from} INNER JOIN (SELECT cs_l.device_id, MAX(cs_l.timestamp) AS max_ts FROM config_snapshots cs_l LEFT JOIN devices d_l ON d_l.id = cs_l.device_id LEFT JOIN physical_assets pa_l ON pa_l.id = d_l.asset_id WHERE LOWER(COALESCE(NULLIF(TRIM(pa_l.asset_type), ''), 'network_device')) NOT IN ('server', 'host', 'physical_server') GROUP BY cs_l.device_id) m ON m.device_id = cs.device_id AND m.max_ts = cs.timestamp WHERE {ns}{sc}", tuple(scope_params)).fetchall()}
+        recent = conn.execute(f"SELECT cs.id, cs.device_id, cs.hostname, cs.vendor, cs.timestamp, cs.trigger, cs.author, cs.tag, cs.size {cs_from} WHERE {ns}{sc} ORDER BY cs.timestamp DESC LIMIT 20", tuple(scope_params)).fetchall()
     has_ledger = int(today_run['total'] or 0) > 0
     t_tot, t_sched, t_man = (int(today_snap[k] or 0) for k in ('total', 'scheduled', 'manual'))
     return {'success': True, 'data': {
@@ -922,13 +958,14 @@ def get_schedule():
     return cfg
 
 @router.put('/configs/schedule')
-def update_schedule(body: ScheduleUpdate):
+def update_schedule(body: ScheduleUpdate, _user=require_role('Administrator')):
     _require_live_automation_access(write=True)
     cron_expr = body.cron.strip()
     try:
         from croniter import croniter
         if not croniter.is_valid(cron_expr):
             raise ValueError()
+        CronTrigger.from_crontab(cron_expr)
     except Exception:
         raise HTTPException(status_code=400, detail=f"Invalid cron expression: {cron_expr}")
     cfg = {'enabled': body.enabled, 'cron': cron_expr}
@@ -963,14 +1000,24 @@ async def retry_backup_run_failed(run_id: str, user=require_role('Administrator'
     return {'status': 'started', 'run_id': new_run_id, 'device_count': len(retry_ids)}
 
 @router.get('/configs/run-now/{run_id}/progress')
-def get_backup_progress(run_id: str):
+def get_backup_progress(run_id: str, user=require_role('Viewer')):
     _require_live_automation_access(write=False)
     if not (entry := _backup_runs.get(run_id)):
         raise HTTPException(status_code=404, detail='Run not found or already expired')
+    if not _is_admin(user):
+        with _db() as conn:
+            scope_sql, scope_params = _run_device_scope_sql(conn, user)
+            if scope_sql:
+                visible = int(conn.execute(
+                    f"SELECT COUNT(*) AS c {_RUN_DEVICE_FROM} WHERE rd.run_id = ? AND {_NON_SERVER_ASSET_SQL} AND ({scope_sql})",
+                    tuple([run_id, *scope_params]),
+                ).fetchone()['c'] or 0)
+                if visible == 0:
+                    raise HTTPException(status_code=404, detail='Run not found or already expired')
     return entry
 
 @router.get('/configs/schedule/preview')
-def preview_schedule(n: int = Query(default=10, ge=1, le=50)):
+def preview_schedule(n: int = Query(default=10, ge=1, le=50), user=require_role('Viewer')):
     _require_live_automation_access(write=False)
     from croniter import croniter
     from services.config_backup_command_service import is_config_backup_candidate
@@ -978,7 +1025,12 @@ def preview_schedule(n: int = Query(default=10, ge=1, le=50)):
     cron_expr, enabled = _cron_from_cfg(cfg), cfg.get('enabled', True)
     upcoming = [cron.get_next(datetime).isoformat() for _ in range(n)] if (enabled and (cron := croniter(cron_expr, datetime.now(timezone.utc)))) else []
     with _db() as conn:
-        rows = conn.execute(f"SELECT d.id, d.hostname, d.ip_address, d.platform, d.vendor, d.status, d.platform_profile_id, {_CANDIDATE_PROFILE_SQL} FROM devices d LEFT JOIN physical_assets pa ON pa.id = d.asset_id LEFT JOIN platform_profiles bp ON bp.id = d.platform_profile_id WHERE d.status = 'online'").fetchall()
+        scope_sql, scope_params = _run_device_scope_sql(conn, user)
+        scope_clause = f" AND ({scope_sql})" if scope_sql else ''
+        rows = conn.execute(
+            f"SELECT d.id, d.hostname, d.ip_address, d.platform, d.vendor, d.status, d.platform_profile_id, {_CANDIDATE_PROFILE_SQL} FROM devices d LEFT JOIN physical_assets pa ON pa.id = d.asset_id LEFT JOIN platform_profiles bp ON bp.id = d.platform_profile_id WHERE d.status = 'online'{scope_clause}",
+            tuple(scope_params),
+        ).fetchall()
     devices = [{k: item[k] for k in ('id', 'hostname', 'ip_address', 'platform', 'status')} for item in (dict(r) for r in rows) if (item.get('ip_address') or '') not in MOCK_IPS and _is_candidate(item, is_config_backup_candidate)]
     return {'enabled': enabled, 'cron': cron_expr, 'upcoming': upcoming, 'devices': devices, 'device_count': len(devices)}
 def _get_retention_from_db() -> dict:
@@ -991,7 +1043,7 @@ def get_retention():
     return _get_retention_from_db()
 
 @router.put('/configs/retention')
-def update_retention(body: RetentionUpdate):
+def update_retention(body: RetentionUpdate, _user=require_role('Administrator')):
     _require_live_automation_access(write=True)
     cfg = {'max_days': body.max_days, 'max_per_device': body.max_per_device}
     _save_global_var_json(RETENTION_KEY, cfg)
@@ -1034,7 +1086,21 @@ def reschedule_backup_policies():
         policies = config_backup_policy_service.list_enabled_policies(conn)
     for policy in policies:
         try:
-            scheduler.add_job(run_scheduled_backup, CronTrigger.from_crontab(policy['cron_expr'], timezone=policy.get('timezone') or 'Asia/Shanghai'), kwargs={'policy_id': policy['id']}, id=f"config_backup_policy:{policy['id']}", name=f"Config Backup · {policy['name']}", replace_existing=True)
+            job_id = f"config_backup_policy:{policy['id']}"
+            wrapped = synchronized_scheduler_job(
+                job_id,
+                expire_seconds=max(300, int(policy.get('timeout_seconds') or 60) * 10),
+            )(run_scheduled_backup)
+            scheduler.add_job(
+                wrapped,
+                CronTrigger.from_crontab(policy['cron_expr'], timezone=policy.get('timezone') or 'Asia/Shanghai'),
+                kwargs={'policy_id': policy['id']},
+                id=job_id,
+                name=f"Config Backup · {policy['name']}",
+                replace_existing=True,
+                max_instances=1,
+                coalesce=True,
+            )
         except Exception:
             logger.exception("[Scheduler] Could not register config backup policy %s", policy.get('id'))
 def reschedule_backup(cfg: dict):
@@ -1053,6 +1119,19 @@ def _looks_like_backup_error(raw: str) -> bool:
 def _vendor_from_platform(platform: str, fallback: str) -> str:
     low = platform.lower()
     return next((name for tokens, name in _VENDOR_TOKENS if any(t in low for t in tokens)), fallback or 'Other')
+def _cleanup_orphan_storage_fields(storage_fields: tuple) -> None:
+    try:
+        delete_snapshot_object({
+            'storage_backend': storage_fields[0],
+            'storage_config_id': storage_fields[1],
+            'storage_bucket': storage_fields[2],
+            'object_key': storage_fields[3],
+            'storage_status': storage_fields[8],
+            'storage_spool_path': storage_fields[11] if len(storage_fields) > 11 else '',
+        })
+    except Exception as cleanup_exc:
+        logger.warning("[Storage] Could not clean up orphan snapshot object %s: %s", storage_fields[3], type(cleanup_exc).__name__)
+
 def _persist_backup_snapshots(device: dict, output: str, startup_output: str, metadata: dict, *, vendor: str, run_trigger: str, run_author: str, persisted_run_id: str, policy_id: str, collect_startup: bool) -> tuple[str, str | None, int, str, tuple]:
     ts, snap_id = _utc_now(), f"snap-{uuid.uuid4().hex[:12]}"
     storage_fields = _store_snapshot_with_spool(snap_id, ts, output, 'running', vendor=vendor, hostname=device['hostname'], trigger=run_trigger, log_prefix="[Scheduled Backup] Storage failed")
@@ -1065,10 +1144,18 @@ def _persist_backup_snapshots(device: dict, output: str, startup_output: str, me
                 unsaved_summary = f"未保存运行配置差异 (运行 {metadata['line_count']} 行 vs 启动 {st_meta['line_count']} 行)" if has_unsaved else "运行配置与启动配置一致"
                 startup_snap_id = f"snap-{uuid.uuid4().hex[:12]}"
                 st_fields = _store_snapshot_with_spool(startup_snap_id, ts, startup_output, 'startup', vendor=vendor, hostname=device['hostname'], trigger=run_trigger, log_prefix="[Scheduled Backup] Startup storage failed")
-                _insert_snapshot_row(snap_id=startup_snap_id, device_id=device['id'], hostname=device['hostname'], vendor=vendor, ts=ts, trigger=run_trigger, author=run_author, tag='', size=len(startup_output.encode('utf-8')), metadata=st_meta, storage_fields=st_fields, task_id=persisted_run_id, policy_id=policy_id, config_type='startup', has_unsaved=has_unsaved, unsaved_summary=unsaved_summary)
+                try:
+                    _insert_snapshot_row(snap_id=startup_snap_id, device_id=device['id'], hostname=device['hostname'], vendor=vendor, ts=ts, trigger=run_trigger, author=run_author, tag='', size=len(startup_output.encode('utf-8')), metadata=st_meta, storage_fields=st_fields, task_id=persisted_run_id, policy_id=policy_id, config_type='startup', has_unsaved=has_unsaved, unsaved_summary=unsaved_summary)
+                except Exception:
+                    _cleanup_orphan_storage_fields(st_fields)
+                    raise
         except Exception as st_err:
             logger.warning("[Scheduled Backup] Startup config process error for %s: %s", device['hostname'], st_err)
-    _insert_snapshot_row(snap_id=snap_id, device_id=device['id'], hostname=device['hostname'], vendor=vendor, ts=ts, trigger=run_trigger, author=run_author, tag='', size=len(output.encode('utf-8')), metadata=metadata, storage_fields=storage_fields, task_id=persisted_run_id, policy_id=policy_id, config_type='running', has_unsaved=has_unsaved, unsaved_summary=unsaved_summary)
+    try:
+        _insert_snapshot_row(snap_id=snap_id, device_id=device['id'], hostname=device['hostname'], vendor=vendor, ts=ts, trigger=run_trigger, author=run_author, tag='', size=len(output.encode('utf-8')), metadata=metadata, storage_fields=storage_fields, task_id=persisted_run_id, policy_id=policy_id, config_type='running', has_unsaved=has_unsaved, unsaved_summary=unsaved_summary)
+    except Exception:
+        _cleanup_orphan_storage_fields(storage_fields)
+        raise
     return snap_id, startup_snap_id, has_unsaved, unsaved_summary, storage_fields
 async def run_scheduled_backup(run_id: str | None = None, policy_id: str | None = None, author: str | None = None, device_ids: list[str] | None = None, trigger: str | None = None):
     allowed_run, access_reason_run, policy_rev_run = _automation_access_allowed(write=False)
@@ -1089,9 +1176,9 @@ async def run_scheduled_backup(run_id: str | None = None, policy_id: str | None 
             return logger.error("[Scheduled Backup] Policy %s no longer exists", policy_id)
         if target_ids:
             ph = ','.join('?' for _ in target_ids)
-            device_rows = conn.execute(f"SELECT d.id, d.asset_id, d.hostname, d.ip_address, d.platform, d.vendor, d.role, d.site, d.site_id, d.tenant_id, d.status, d.connection_method, d.platform_profile_id, {_CANDIDATE_PROFILE_SQL}, d.config_backup_enabled, d.ssh_algorithm_profile, d.username, d.password, d.normal_username, d.normal_password, d.admin_username, d.admin_password, d.enable_password, d.credential_id, d.admin_credential_id, d.credential_source, d.vault_path, d.management_port FROM devices d LEFT JOIN physical_assets pa ON pa.id = d.asset_id LEFT JOIN platform_profiles bp ON bp.id = d.platform_profile_id WHERE d.status = 'online' AND d.id IN ({ph})", tuple(target_ids)).fetchall()
+            device_rows = conn.execute(f"SELECT d.id, d.asset_id, d.hostname, d.ip_address, d.platform, d.vendor, d.role, d.site, COALESCE(NULLIF(pa.site_id, ''), NULLIF(d.site_id, '')) AS site_id, d.tenant_id, d.status, d.connection_method, d.platform_profile_id, {_CANDIDATE_PROFILE_SQL}, d.config_backup_enabled, d.ssh_algorithm_profile, d.username, d.password, d.normal_username, d.normal_password, d.admin_username, d.admin_password, d.enable_password, d.credential_id, d.admin_credential_id, d.credential_source, d.vault_path, d.management_port FROM devices d LEFT JOIN physical_assets pa ON pa.id = d.asset_id LEFT JOIN platform_profiles bp ON bp.id = d.platform_profile_id WHERE d.status = 'online' AND d.id IN ({ph})", tuple(target_ids)).fetchall()
         else:
-            device_rows = conn.execute(f"SELECT d.id, d.asset_id, d.hostname, d.ip_address, d.platform, d.vendor, d.role, d.site, d.site_id, d.tenant_id, d.status, d.connection_method, d.platform_profile_id, {_CANDIDATE_PROFILE_SQL}, d.config_backup_enabled, d.ssh_algorithm_profile, d.username, d.password, d.normal_username, d.normal_password, d.admin_username, d.admin_password, d.enable_password, d.credential_id, d.admin_credential_id, d.credential_source, d.vault_path, d.management_port FROM devices d LEFT JOIN physical_assets pa ON pa.id = d.asset_id LEFT JOIN platform_profiles bp ON bp.id = d.platform_profile_id WHERE d.status = 'online'").fetchall()
+            device_rows = conn.execute(f"SELECT d.id, d.asset_id, d.hostname, d.ip_address, d.platform, d.vendor, d.role, d.site, COALESCE(NULLIF(pa.site_id, ''), NULLIF(d.site_id, '')) AS site_id, d.tenant_id, d.status, d.connection_method, d.platform_profile_id, {_CANDIDATE_PROFILE_SQL}, d.config_backup_enabled, d.ssh_algorithm_profile, d.username, d.password, d.normal_username, d.normal_password, d.admin_username, d.admin_password, d.enable_password, d.credential_id, d.admin_credential_id, d.credential_source, d.vault_path, d.management_port FROM devices d LEFT JOIN physical_assets pa ON pa.id = d.asset_id LEFT JOIN platform_profiles bp ON bp.id = d.platform_profile_id WHERE d.status = 'online'").fetchall()
         devices = config_backup_policy_service.filter_devices_by_scope(conn, device_rows, policy.get('scope')) if policy else [dict(r) for r in device_rows]
     p = policy or {}
     run_concurrency, run_retry_count, run_timeout = int(p.get('concurrency') or BACKUP_CONCURRENCY), int(p.get('retry_count') or 0), max(60, int(p.get('timeout_seconds') or 60))
@@ -1190,6 +1277,10 @@ async def run_scheduled_backup(run_id: str | None = None, policy_id: str | None 
                     return {'hostname': device['hostname'], 'status': 'success', 'reason': '配置未变化', 'detail': '标准化配置与最近版本一致，按策略未重复保存。', 'snapshot_id': latest['id'], 'unchanged': True}
             vendor = _vendor_from_platform(plat, str(device.get('vendor') or 'Other'))
             snap_id, st_snap_id, has_unsaved, unsaved_summary, fields = _persist_backup_snapshots(device, output, startup_output, meta, vendor=vendor, run_trigger=run_trigger, run_author=run_author, persisted_run_id=persisted_run_id, policy_id=policy_id or '', collect_startup=collect_startup)
+            if str(fields[8] or '').upper() == 'ERROR':
+                failed_count += 1
+                logger.error("[Scheduled Backup] [X] %s: storage upload failed", device['hostname'])
+                return {'hostname': device['hostname'], 'status': 'failed', 'reason': '存储写入失败', 'detail': fields[9] or '对象存储不可用，快照已暂存本地等待重试', 'snapshot_id': snap_id, 'storage_status': fields[8], 'storage_error': fields[9]}
             success_count += 1
             logger.info("[Scheduled Backup] [OK] %s", device['hostname'])
             return {'hostname': device['hostname'], 'status': 'success', 'size': len(output.encode('utf-8')), 'snapshot_id': snap_id, 'startup_snapshot_id': st_snap_id, 'has_unsaved_changes': bool(has_unsaved), 'unsaved_diff_summary': unsaved_summary, 'raw_hash': meta['raw_hash'], 'normalized_hash': meta['normalized_hash'], 'integrity_status': meta['integrity_status'], 'storage_status': fields[8], 'storage_error': fields[9]}
@@ -1394,6 +1485,12 @@ async def _execute_manual_backup_for_device(
         vendor=vendor, run_trigger=trigger, run_author=actor_name,
         persisted_run_id=run_id, policy_id='', collect_startup=collect_startup,
     )
+    if str(fields[8] or '').upper() == 'ERROR':
+        return {
+            **_manual_backup_failure(device, '存储写入失败', fields[9] or '对象存储不可用，快照已暂存本地等待重试'),
+            'snapshot_id': snap_id,
+            'storage_status': fields[8],
+        }, None
     redacted = actor_role != 'Administrator'
     safe_content = _redact_config_text(output) if redacted else output
     size = len(output.encode('utf-8'))
@@ -1456,9 +1553,8 @@ async def _run_manual_backup(
         policy_snapshot=json.dumps({'mode': 'config_basic_manual', 'trigger': trigger}, ensure_ascii=False),
     )
     sem = asyncio.Semaphore(max(1, min(BACKUP_CONCURRENCY, 10)))
-    results: list[dict] = []
     snapshots: dict[str, dict] = {}
-    for device in devices:
+    async def _run_one(device: dict) -> dict:
         started = _time.perf_counter()
         result, snap_payload = await _execute_manual_backup_for_device(
             device,
@@ -1487,9 +1583,10 @@ async def _run_manual_backup(
                 device_id=str(device['id']),
                 details={'run_id': run_id, 'trigger': trigger, 'reason': result.get('reason') or '', 'detail': result.get('detail') or ''},
             )
-        results.append(result)
         if snap_payload is not None:
             snapshots[str(device['id'])] = snap_payload
+        return result
+    results = list(await asyncio.gather(*(_run_one(device) for device in devices)))
     _finish_backup_run(run_id)
     success_n = sum(1 for r in results if r.get('status') == 'success')
     failed_n = sum(1 for r in results if r.get('status') == 'failed')
@@ -1500,6 +1597,10 @@ async def _run_manual_backup(
         'finished': True, 'finished_at': _time.time(), 'devices': results,
         'started_at': _time.time(),
     }
+    async def _expire_manual():
+        await asyncio.sleep(600)
+        _backup_runs.pop(run_id, None)
+    asyncio.create_task(_expire_manual())
     return {
         'run_id': run_id,
         'status': 'completed' if failed_n == 0 else ('partial' if success_n > 0 else 'failed'),

@@ -3,6 +3,10 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import ConfigDiffViewTab from './ConfigDiffViewTab';
 
+import { apiRequest } from '../api/http';
+
+const mockMeasure = vi.fn();
+
 vi.mock('@tanstack/react-virtual', () => ({
   useVirtualizer: ({ count, estimateSize }: { count: number; estimateSize: () => number }) => ({
     getTotalSize: () => count * estimateSize(),
@@ -15,6 +19,7 @@ vi.mock('@tanstack/react-virtual', () => ({
       })),
     scrollToIndex: vi.fn(),
     measureElement: vi.fn(),
+    measure: mockMeasure,
   }),
 }));
 
@@ -164,6 +169,7 @@ describe('ConfigDiffViewTab mobile adaptation', () => {
 
   beforeEach(() => {
     setMatchMedia(true);
+    mockMeasure.mockClear();
   });
 
   afterEach(() => {
@@ -227,5 +233,48 @@ describe('ConfigDiffViewTab mobile adaptation', () => {
     expect(screen.getByTestId('diff-split-viewport')).toBeTruthy();
     expect(screen.getByTestId('diff-split-header')).toBeTruthy();
     expect(screen.queryByTestId('diff-layout-toggle')).toBeNull();
+  });
+
+  it('calls virtualizer.measure when fontSize or wrapLines changes and shows confirmation feedback', async () => {
+    setMatchMedia(false);
+    render(
+      <MemoryRouter>
+        <ConfigDiffViewTab {...makeBaseProps({ diffShowFullBoth: true })} />
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Unified diff/i }));
+    mockMeasure.mockClear();
+
+    fireEvent.click(screen.getByRole('button', { name: 'A+' }));
+    expect(mockMeasure).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Wrap' }));
+    expect(mockMeasure).toHaveBeenCalledTimes(2);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+    expect(await screen.findByText('Diff analysis confirmed and recorded')).toBeTruthy();
+  });
+
+  it('renders analysisError banner in snapshot list view and filters Latest 2 to valid running snapshots', async () => {
+    setMatchMedia(false);
+    const onSelectSnapshotPair = vi.fn();
+    vi.mocked(apiRequest).mockResolvedValueOnce([
+      { id: 'bad-1', hostname: 'core-sw-01', timestamp: '2026-10-09T02:00:00Z', config_type: 'running', integrity_status: 'corrupt' },
+      { id: 'startup-1', hostname: 'core-sw-01', timestamp: '2026-10-08T02:00:00Z', config_type: 'startup', integrity_status: 'verified' },
+      { id: 'good-new', hostname: 'core-sw-01', timestamp: '2026-10-07T02:00:00Z', config_type: 'running', integrity_status: 'verified' },
+      { id: 'good-old', hostname: 'core-sw-01', timestamp: '2026-10-06T02:00:00Z', config_type: 'running', integrity_status: 'verified' },
+    ]);
+
+    render(
+      <MemoryRouter>
+        <ConfigDiffViewTab {...makeBaseProps({ configDiffLeft: null, configDiffRight: null, onSelectSnapshotPair })} />
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(screen.getByText('core-sw-01'));
+    const latest2Btn = await screen.findByRole('button', { name: /Latest 2/i });
+    fireEvent.click(latest2Btn);
+    expect(onSelectSnapshotPair).toHaveBeenCalledWith('good-old', 'good-new');
   });
 });

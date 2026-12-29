@@ -18,6 +18,7 @@ import uuid
 from typing import Any, Iterable
 from database import get_db_connection
 from services.config_snapshot_storage import read_snapshot_content
+from services.rack_scope_service import allowed_resource_scope, device_scope_predicate
 SEARCH_TYPES = { "AUTO",  "TEXT",  "EXACT_TEXT",  "IPV4",  "IPV6",  "CIDR",  "VLAN",  "ASN",  "INTERFACE",  "PROTOCOL",  "REGEX",  "STRUCTURED",}
 SEARCH_SCOPES = {
     "LATEST_VALID_RUNNING",
@@ -45,11 +46,11 @@ _INTERFACE_TOKEN = re.compile(
     re.I,
 )
 _SENSITIVE_LINE = re.compile(
-    r"(?i)^(\s*(?:username\s+\S+\s+(?:password|secret)|enable\s+(?:password|secret)|"
+    r"(?i)^(\s*(?:(?:username|local-user)\s+\S+\s+(?:password|secret)|enable\s+(?:password|secret)|"
     r"snmp-server\s+community|snmp-agent\s+community|password|secret|"
     r"authentication-key|cipher)\b)(.*)$"
 )
-_SENSITIVE_INLINE = re.compile( r"(?i)\b(password|secret|community|cipher|authentication-key)\s+(\S+)")
+_SENSITIVE_INLINE = re.compile( r"(?i)\b(password|secret|community|cipher|authentication-key)\s+(?:(?:cipher|simple|hash|irreversible-cipher)\s+)?(\S+)")
 _PROTOCOLS = ("ospf", "bgp", "isis", "rip", "eigrp", "mpls", "vxlan", "evpn", "stp", "ntp", "snmp", "aaa")
 
 @dataclass(frozen=True)
@@ -59,6 +60,7 @@ class SearchInterpretation:
     title: str
     description: str
     warnings: tuple[str, ...] = ()
+    compiled_regex: re.Pattern[str] | None = None
 
 @dataclass(frozen=True)
 class ConfigObject:
@@ -128,8 +130,9 @@ def classify_query(query: str, requested_type: str = "AUTO") -> SearchInterpreta
                 detected = "STRUCTURED"
             else:
                 detected = "TEXT"
+    compiled_regex: re.Pattern[str] | None = None
     if detected == "REGEX":
-        _compile_safe_regex(raw)
+        compiled_regex = _compile_safe_regex(raw)
     descriptions = {
         "TEXT": "按不区分大小写的文本与词组检索配置行。",
         "EXACT_TEXT": "按完整文本边界检索，减少模糊命中。",
@@ -149,6 +152,7 @@ def classify_query(query: str, requested_type: str = "AUTO") -> SearchInterpreta
         title=f"已识别为 {detected}",
         description=descriptions.get(detected, descriptions["TEXT"]),
         warnings=tuple(warnings),
+        compiled_regex=compiled_regex,
     )
 
 def _compile_safe_regex(pattern: str) -> re.Pattern[str]:
@@ -240,7 +244,8 @@ def _line_matches( line: str,  interpretation: SearchInterpretation,  *,  device
         matched = bool(re.search(rf"(?<!\w){re.escape(query_lower)}(?!\w)", line_lower))
         return matched, "协议关键字" if matched else "", 100 if matched else 0
     if kind == "REGEX":
-        matched = bool(_compile_safe_regex(query).search(line[:10_000]))
+        pattern = interpretation.compiled_regex or _compile_safe_regex(query)
+        matched = bool(pattern.search(line[:10_000]))
         return matched, "正则表达式" if matched else "", 95 if matched else 0
     if kind == "STRUCTURED":
         terms = _structured_terms(query)
@@ -311,10 +316,10 @@ def parse_config_objects(content: str, vendor: str = "") -> list[ConfigObject]:
         objects.append(
             ConfigObject(
                 object_type=object_type,
-                object_key=key,
+                object_key=redact_config_line(key)[:240],
                 start_line=start + 1,
                 end_line=start + max(1, len(block_lines)),
-                search_text="\n".join(block_lines)[:20_000],
+                search_text="\n".join(redact_config_line(item) for item in block_lines)[:20_000],
                 attributes={},
             )
         )
@@ -357,10 +362,10 @@ def parse_config_objects(content: str, vendor: str = "") -> list[ConfigObject]:
             leaf_objects.append(
                 ConfigObject(
                     object_type=object_type,
-                    object_key=key,
+                    object_key=redact_config_line(key)[:240],
                     start_line=index + 1,
                     end_line=index + 1,
-                    search_text=line[:20_000],
+                    search_text=redact_config_line(line)[:20_000],
                     attributes={
                         "parent_type": parent_type,
                         "parent_name": parent.object_key if parent else "",
@@ -374,9 +379,43 @@ def parse_config_objects(content: str, vendor: str = "") -> list[ConfigObject]:
     objects.sort(key=lambda item: (item.start_line, item.end_line, item.object_type))
     return objects
 
-def _select_snapshot_rows(conn, scope: str, filters: dict[str, Any]) -> list[dict[str, Any]]:
+def _user_device_scope_sql(
+    conn,
+    user: dict[str, Any] | None,
+    *,
+    device_alias: str = "d",
+) -> tuple[str, list[Any]]:
+    if user is None:
+        return "", []
+    if not isinstance(user, dict):
+        return "1 = 0", []
+    if user.get("role") == "Administrator":
+        return "", []
+    scope = allowed_resource_scope(conn, user, "asset", "view")
+    dev_pred, dev_params = device_scope_predicate(scope, device_alias=device_alias)
+    clauses: list[str] = []
+    params: list[Any] = []
+    if dev_pred:
+        clauses.append(dev_pred)
+        params.extend(dev_params)
+    if scope.tenant_id:
+        clauses.append(f"COALESCE({device_alias}.tenant_id, 'tenant-default') = ?")
+        params.append(scope.tenant_id)
+    return " AND ".join(clauses), params
+
+def _select_snapshot_rows(
+    conn,
+    scope: str,
+    filters: dict[str, Any],
+    *,
+    user: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
     clauses = ["1 = 1"]
     params: list[Any] = []
+    scope_sql, scope_params = _user_device_scope_sql(conn, user, device_alias="d")
+    if scope_sql:
+        clauses.append(f"d.id IS NOT NULL AND ({scope_sql})")
+        params.extend(scope_params)
     field_map = {
         "vendors": "COALESCE(cs.vendor, '')",
         "platforms": "COALESCE(d.platform, '')",
@@ -556,6 +595,7 @@ def search_configurations(
     context_lines: int,
     include_sensitive: bool,
     actor_username: str,
+    user: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     started = time.perf_counter()
     interpretation = classify_query(query, requested_type)
@@ -571,7 +611,7 @@ def search_configurations(
     try:
         if normalized_scope == "TEMPLATES":
             return _search_templates( conn,  query=query,  interpretation=interpretation,  page=page,  page_size=page_size,  actor_username=actor_username,  started=started,)
-        rows = _select_snapshot_rows(conn, normalized_scope, filters)
+        rows = _select_snapshot_rows(conn, normalized_scope, filters, user=user)
         for row in rows:
             if files_read >= MAX_FILE_READS:
                 break
@@ -885,7 +925,12 @@ def index_status() -> dict[str, Any]:
     finally:
         conn.close()
 
-def search_suggestions(query: str, limit: int = 12) -> list[dict[str, str]]:
+def search_suggestions(
+    query: str,
+    limit: int = 12,
+    *,
+    user: dict[str, Any] | None = None,
+) -> list[dict[str, str]]:
     normalized = str(query or "").strip().lower()
     suggestions: list[dict[str, str]] = []
     common = [ ("vlan", "协议/对象"),  ("interface", "对象"),  ("ospf", "协议"),  ("bgp", "协议"),  ("acl", "对象"),  ("route-static", "命令"),  ("ntp", "服务"),  ("snmp", "服务"),  ("aaa", "安全"),]
@@ -894,17 +939,19 @@ def search_suggestions(query: str, limit: int = 12) -> list[dict[str, str]]:
             suggestions.append({"value": value, "category": category})
     conn = get_db_connection()
     try:
+        scope_sql, scope_params = _user_device_scope_sql(conn, user, device_alias="d")
+        scope_clause = f" AND ({scope_sql})" if scope_sql else ""
         rows = conn.execute(
-            """
-            SELECT hostname, ip_address, platform
-            FROM devices
-            WHERE LOWER(COALESCE(hostname, '')) LIKE ?
-               OR LOWER(COALESCE(ip_address, '')) LIKE ?
-               OR LOWER(COALESCE(platform, '')) LIKE ?
-            ORDER BY hostname
+            f"""
+            SELECT d.hostname, d.ip_address, d.platform
+            FROM devices d
+            WHERE (LOWER(COALESCE(d.hostname, '')) LIKE ?
+               OR LOWER(COALESCE(d.ip_address, '')) LIKE ?
+               OR LOWER(COALESCE(d.platform, '')) LIKE ?){scope_clause}
+            ORDER BY d.hostname
             LIMIT ?
             """,
-            (f"%{normalized}%", f"%{normalized}%", f"%{normalized}%", max(1, limit)),
+            (f"%{normalized}%", f"%{normalized}%", f"%{normalized}%", *scope_params, max(1, limit)),
         ).fetchall()
         for row in rows:
             for value, category in ( (row["hostname"], "设备"),  (row["ip_address"], "管理地址"),  (row["platform"], "平台"),):

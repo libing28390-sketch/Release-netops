@@ -3,11 +3,12 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 import html
 import json
+import re
 import uuid
 from typing import Any, Literal
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from core.rbac import require_permission
 from database import get_db_connection
 from services.config_diff_analysis_service import (
@@ -20,7 +21,9 @@ from services.config_diff_analysis_service import (
     safe_json,
     validate_snapshot_content,
 )
+from services.config_search_service import redact_config_line
 from services.config_snapshot_storage import read_snapshot_content
+from services.rack_scope_service import allowed_resource_scope, device_scope_predicate
 router = APIRouter()
 
 class DiffAnalysisRequest(BaseModel):
@@ -55,6 +58,15 @@ class ComplianceRuleRequest(BaseModel):
     severity: Literal["critical", "high", "medium", "low", "info"] = "medium"
     remediation: str = Field(default="", max_length=2_000)
     enabled: bool = True
+
+    @field_validator("pattern")
+    @classmethod
+    def validate_pattern(cls, value: str) -> str:
+        try:
+            re.compile(value)
+        except re.error as exc:
+            raise ValueError(f"无效的正则表达式: {exc}") from exc
+        return value
 
 class ComplianceScanRequest(BaseModel):
     device_ids: list[str] = Field(default_factory=list, max_length=500)
@@ -91,16 +103,70 @@ class InlineDiffRequest(BaseModel):
 def _now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
-def _load_pair(conn, body: DiffAnalysisRequest) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+def _is_admin(user: Any) -> bool:
+    return isinstance(user, dict) and user.get("role") == "Administrator"
+
+def _redact_text(content: str) -> str:
+    return "\n".join(redact_config_line(line) for line in str(content or "").split("\n"))
+
+def _redact_diff_result(result: dict[str, Any]) -> dict[str, Any]:
+    if "normalized_a" in result:
+        result["normalized_a"] = _redact_text(str(result.get("normalized_a") or ""))
+    if "normalized_b" in result:
+        result["normalized_b"] = _redact_text(str(result.get("normalized_b") or ""))
+    if isinstance(result.get("unified_diff"), list):
+        redacted_diff: list[str] = []
+        for line in result["unified_diff"]:
+            text = str(line)
+            if text.startswith(("---", "+++", "@@")):
+                redacted_diff.append(text)
+            elif text[:1] in ("+", "-", " "):
+                redacted_diff.append(text[0] + redact_config_line(text[1:]))
+            else:
+                redacted_diff.append(redact_config_line(text))
+        result["unified_diff"] = redacted_diff
+    if isinstance(result.get("objects"), list):
+        for item in result["objects"]:
+            if isinstance(item, dict):
+                if isinstance(item.get("before_lines"), list):
+                    item["before_lines"] = [redact_config_line(str(line)) for line in item["before_lines"]]
+                if isinstance(item.get("after_lines"), list):
+                    item["after_lines"] = [redact_config_line(str(line)) for line in item["after_lines"]]
+    return result
+
+def _device_scope_sql(conn, user: Any, *, action: str = "view", alias: str = "d") -> tuple[str, list[Any]]:
+    if not isinstance(user, dict):
+        return "1 = 0", []
+    if _is_admin(user):
+        return "", []
+    scope = allowed_resource_scope(conn, user, "asset", action)
+    dev_pred, dev_params = device_scope_predicate(scope, device_alias=alias)
+    clauses: list[str] = []
+    params: list[Any] = []
+    if dev_pred:
+        clauses.append(dev_pred)
+        params.extend(dev_params)
+    if scope.tenant_id:
+        clauses.append(f"COALESCE({alias}.tenant_id, 'tenant-default') = ?")
+        params.append(scope.tenant_id)
+    return " AND ".join(clauses), params
+
+def _require_device_in_scope(conn, user: Any, device_id: str, *, action: str = "view") -> dict[str, Any]:
+    scope_sql, scope_params = _device_scope_sql(conn, user, action=action, alias="d")
+    where = "d.id = ?" + (f" AND ({scope_sql})" if scope_sql else "")
     device_row = conn.execute(
-        """
-        SELECT id, hostname, ip_address, vendor, platform, version, role, site, status
-        FROM devices WHERE id = ?
+        f"""
+        SELECT d.id, d.hostname, d.ip_address, d.vendor, d.platform, d.version, d.role, d.site, d.status
+        FROM devices d WHERE {where}
         """,
-        (body.device_id,),
+        tuple([device_id, *scope_params]),
     ).fetchone()
     if not device_row:
         raise HTTPException(status_code=404, detail="设备不存在")
+    return dict(device_row)
+
+def _load_pair(conn, body: DiffAnalysisRequest, user: Any) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    device = _require_device_in_scope(conn, user, body.device_id, action="view")
     rows = conn.execute(
         """
         SELECT * FROM config_snapshots
@@ -113,7 +179,7 @@ def _load_pair(conn, body: DiffAnalysisRequest) -> tuple[dict[str, Any], dict[st
         raise HTTPException(status_code=404, detail="A/B 快照不存在或不属于该设备")
     if body.snapshot_a_id == body.snapshot_b_id:
         raise HTTPException(status_code=422, detail="A/B 不能选择同一份快照")
-    return dict(device_row), mapped[body.snapshot_a_id], mapped[body.snapshot_b_id]
+    return device, mapped[body.snapshot_a_id], mapped[body.snapshot_b_id]
 
 def _correlate_sources( conn,  device: dict[str, Any],  snapshot_a: dict[str, Any],  snapshot_b: dict[str, Any],  has_changes: bool,) -> dict[str, Any]:
     correlations: list[dict[str, Any]] = []
@@ -228,8 +294,8 @@ def _compliance_rules(conn) -> list[dict[str, Any]]:
     rows = conn.execute( "SELECT * FROM config_compliance_rules WHERE enabled = 1 ORDER BY severity, name").fetchall()
     return [ {  **dict(row),  "scope": safe_json(row["scope_json"], {}), }  for row in rows]
 
-def _analyze(conn, body: DiffAnalysisRequest) -> dict[str, Any]:
-    device, snapshot_a, snapshot_b = _load_pair(conn, body)
+def _analyze(conn, body: DiffAnalysisRequest, user: Any) -> dict[str, Any]:
+    device, snapshot_a, snapshot_b = _load_pair(conn, body, user)
     content_a = read_snapshot_content(snapshot_a)
     content_b = read_snapshot_content(snapshot_b)
     if not content_a or not content_b:
@@ -238,14 +304,21 @@ def _analyze(conn, body: DiffAnalysisRequest) -> dict[str, Any]:
     validation_b = validate_snapshot_content(content_b, vendor=snapshot_b.get("vendor") or device.get("vendor") or "")
     hash_a = snapshot_a.get("raw_hash") or validation_a["content_hash"]
     hash_b = snapshot_b.get("raw_hash") or validation_b["content_hash"]
-    key = cache_key(body.device_id, hash_a, hash_b, body.mode)
+    redacted = not _is_admin(user)
+    cache_mode = "raw_redacted" if (body.mode == "raw" and redacted) else body.mode
+    key = cache_key(body.device_id, hash_a, hash_b, cache_mode)
     if not body.force_refresh:
         cached = conn.execute("SELECT result_json FROM config_diff_cache WHERE cache_key = ?", (key,)).fetchone()
         if cached:
             result = json.loads(cached["result_json"])
+            if redacted:
+                result = _redact_diff_result(result)
+            result["redacted"] = redacted
             result["cache"] = {"hit": True, "key": key}
             return result
-    analysis = compare_structured_configs( content_a,  content_b,  vendor=snapshot_b.get("vendor") or device.get("vendor") or "",  device=device,  mode=body.mode,)
+    compare_a = _redact_text(content_a) if (body.mode == "raw" and redacted) else content_a
+    compare_b = _redact_text(content_b) if (body.mode == "raw" and redacted) else content_b
+    analysis = compare_structured_configs( compare_a,  compare_b,  vendor=snapshot_b.get("vendor") or device.get("vendor") or "",  device=device,  mode=body.mode,)
     compliance = evaluate_compliance(content_b, _compliance_rules(conn), device)
     source = _correlate_sources(conn, device, snapshot_a, snapshot_b, analysis["has_changes"])
     direction_reversed = str(snapshot_a.get("timestamp") or "") > str(snapshot_b.get("timestamp") or "")
@@ -275,6 +348,7 @@ def _analyze(conn, body: DiffAnalysisRequest) -> dict[str, Any]:
         "running_startup_sync": ( not analysis["has_changes"]  if set(config_types.values()) == {"running", "startup"}  else None),
         "compliance": compliance,
         "source_correlation": source,
+        "redacted": redacted,
         **analysis,
         "cache": {"hit": False, "key": key},
     }
@@ -295,7 +369,7 @@ def _analyze(conn, body: DiffAnalysisRequest) -> dict[str, Any]:
             body.device_id,
             body.snapshot_a_id,
             body.snapshot_b_id,
-            body.mode,
+            cache_mode,
             NORMALIZATION_VERSION,
             PARSER_VERSION,
             RISK_RULE_VERSION,
@@ -307,30 +381,33 @@ def _analyze(conn, body: DiffAnalysisRequest) -> dict[str, Any]:
     return result
 
 @router.post("/config-diff/analysis")
-def analyze_config_diff( body: DiffAnalysisRequest,  _user=require_permission("configuration", "read"),):
+def analyze_config_diff( body: DiffAnalysisRequest,  user=require_permission("configuration", "read"),):
     conn = get_db_connection()
     try:
-        result = _analyze(conn, body)
+        result = _analyze(conn, body, user)
         conn.commit()
         return result
     finally:
         conn.close()
 
 @router.post("/config-diff/inline-analysis")
-def analyze_inline_config_diff( body: InlineDiffRequest,  _user=require_permission("configuration", "read"),):
+def analyze_inline_config_diff( body: InlineDiffRequest,  user=require_permission("configuration", "read"),):
+    redacted = not _is_admin(user)
+    before = _redact_text(body.before_content) if (body.mode == "raw" and redacted) else body.before_content
+    after = _redact_text(body.after_content) if (body.mode == "raw" and redacted) else body.after_content
     return compare_structured_configs(
-        body.before_content,
-        body.after_content,
+        before,
+        after,
         vendor=body.vendor,
         device={ "id": body.device_id,  "vendor": body.vendor,  "platform": body.platform,  "role": body.role,},
         mode=body.mode,
     )
 
 @router.post("/config-diff/export")
-def export_config_diff( body: DiffAnalysisRequest,  format: Literal["markdown", "html", "json"] = Query(default="markdown"),  _user=require_permission("configuration", "export"),):
+def export_config_diff( body: DiffAnalysisRequest,  format: Literal["markdown", "html", "json"] = Query(default="markdown"),  user=require_permission("configuration", "export"),):
     conn = get_db_connection()
     try:
-        result = _analyze(conn, body)
+        result = _analyze(conn, body, user)
         conn.commit()
     finally:
         conn.close()
@@ -389,6 +466,7 @@ def confirm_config_diff( body: DiffConfirmationRequest,  user=require_permission
     confirmation_id = str(uuid.uuid4())
     conn = get_db_connection()
     try:
+        _require_device_in_scope(conn, user, body.device_id, action="update")
         conn.execute(
             """
             INSERT INTO config_diff_confirmations (
@@ -408,6 +486,7 @@ def link_config_diff_source( body: SourceLinkRequest,  user=require_permission("
     link_id = str(uuid.uuid4())
     conn = get_db_connection()
     try:
+        _require_device_in_scope(conn, user, body.device_id, action="update")
         conn.execute(
             """
             INSERT INTO config_diff_source_links (
@@ -424,10 +503,27 @@ def link_config_diff_source( body: SourceLinkRequest,  user=require_permission("
         conn.close()
 
 @router.get("/config-diff/baselines")
-def list_golden_baselines(_user=require_permission("configuration", "read")):
+def list_golden_baselines(user=require_permission("configuration", "read")):
     conn = get_db_connection()
     try:
-        return [dict(row) for row in conn.execute(  "SELECT * FROM config_golden_baselines ORDER BY enabled DESC, updated_at DESC" ).fetchall()]
+        scope_sql, scope_params = _device_scope_sql(conn, user, action="view", alias="d")
+        if scope_sql:
+            rows = conn.execute(
+                f"""
+                SELECT b.*
+                FROM config_golden_baselines b
+                LEFT JOIN config_snapshots cs ON cs.id = b.snapshot_id
+                LEFT JOIN devices d ON d.id = cs.device_id
+                WHERE COALESCE(b.snapshot_id, '') = '' OR (d.id IS NOT NULL AND ({scope_sql}))
+                ORDER BY b.enabled DESC, b.updated_at DESC
+                """,
+                tuple(scope_params),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM config_golden_baselines ORDER BY enabled DESC, updated_at DESC"
+            ).fetchall()
+        return [dict(row) for row in rows]
     finally:
         conn.close()
 
@@ -440,9 +536,12 @@ def create_golden_baseline( body: GoldenBaselineRequest,  user=require_permissio
     conn = get_db_connection()
     try:
         if body.snapshot_id:
-            snapshot = conn.execute("SELECT id FROM config_snapshots WHERE id = ?", (body.snapshot_id,)).fetchone()
+            snapshot = conn.execute("SELECT id, device_id FROM config_snapshots WHERE id = ?", (body.snapshot_id,)).fetchone()
             if not snapshot:
                 raise HTTPException(status_code=404, detail="基线快照不存在")
+            _require_device_in_scope(conn, user, str(snapshot["device_id"]), action="update")
+        elif not _is_admin(user):
+            raise HTTPException(status_code=403, detail="全局基线仅管理员可创建")
         baseline_id = str(uuid.uuid4())
         now = _now()
         conn.execute(
@@ -464,12 +563,24 @@ def create_golden_baseline( body: GoldenBaselineRequest,  user=require_permissio
         conn.close()
 
 @router.delete("/config-diff/baselines/{baseline_id}")
-def delete_golden_baseline(baseline_id: str, _user=require_permission("configuration", "update")):
+def delete_golden_baseline(baseline_id: str, user=require_permission("configuration", "update")):
     conn = get_db_connection()
     try:
-        cursor = conn.execute("DELETE FROM config_golden_baselines WHERE id = ?", (baseline_id,))
-        if cursor.rowcount == 0:
+        existing = conn.execute(
+            "SELECT id, snapshot_id FROM config_golden_baselines WHERE id = ?",
+            (baseline_id,),
+        ).fetchone()
+        if not existing:
             raise HTTPException(status_code=404, detail="黄金基线不存在")
+        if not _is_admin(user):
+            snap_id = str(existing["snapshot_id"] or "").strip()
+            if not snap_id:
+                raise HTTPException(status_code=403, detail="全局基线仅管理员可删除")
+            snap = conn.execute("SELECT device_id FROM config_snapshots WHERE id = ?", (snap_id,)).fetchone()
+            if not snap:
+                raise HTTPException(status_code=404, detail="黄金基线不存在")
+            _require_device_in_scope(conn, user, str(snap["device_id"]), action="update")
+        conn.execute("DELETE FROM config_golden_baselines WHERE id = ?", (baseline_id,))
         conn.commit()
         return {"success": True}
     finally:
@@ -479,16 +590,30 @@ def delete_golden_baseline(baseline_id: str, _user=require_permission("configura
 def list_change_validation_workflows(
     device_id: str = Query(default="", max_length=120),
     limit: int = Query(default=50, ge=1, le=200),
-    _user=require_permission("configuration", "read"),
+    user=require_permission("configuration", "read"),
 ):
     conn = get_db_connection()
     try:
+        where: list[str] = []
+        params: list[Any] = []
         if device_id:
-            return [dict(row) for row in conn.execute(
-                "SELECT * FROM config_change_validation_workflows WHERE device_id = ? ORDER BY updated_at DESC LIMIT ?",
-                (device_id, limit),
-            ).fetchall()]
-        return [dict(row) for row in conn.execute(  "SELECT * FROM config_change_validation_workflows ORDER BY updated_at DESC LIMIT ?",  (limit,), ).fetchall()]
+            where.append("w.device_id = ?")
+            params.append(device_id)
+        scope_sql, scope_params = _device_scope_sql(conn, user, action="view", alias="d")
+        if scope_sql:
+            where.append(f"(d.id IS NOT NULL AND ({scope_sql}))")
+            params.extend(scope_params)
+        where_sql = f" WHERE {' AND '.join(where)}" if where else ""
+        return [dict(row) for row in conn.execute(
+            f"""
+            SELECT w.*
+            FROM config_change_validation_workflows w
+            LEFT JOIN devices d ON d.id = w.device_id{where_sql}
+            ORDER BY w.updated_at DESC
+            LIMIT ?
+            """,
+            tuple([*params, limit]),
+        ).fetchall()]
     finally:
         conn.close()
 
@@ -496,6 +621,7 @@ def list_change_validation_workflows(
 def create_change_validation_workflow( body: ChangeValidationWorkflowRequest,  user=require_permission("configuration", "execute"),):
     conn = get_db_connection()
     try:
+        _require_device_in_scope(conn, user, body.device_id, action="update")
         dry_run_result: dict[str, Any] = {}
         risk_summary: dict[str, Any] = {}
         if body.dry_run and body.before_snapshot_id and body.expected_snapshot_id:
@@ -505,7 +631,7 @@ def create_change_validation_workflow( body: ChangeValidationWorkflowRequest,  u
                 snapshot_b_id=body.expected_snapshot_id,
                 mode="normalized",
                 force_refresh=False,
-            ))
+            ), user)
             dry_run_result = {
                 "has_changes": analysis.get("has_changes"),
                 "changed_objects": analysis.get("summary", {}).get("changed_objects", 0),
@@ -577,6 +703,7 @@ def create_config_compliance_rule( body: ComplianceRuleRequest,  user=require_pe
                 now,
             ),
         )
+        conn.execute("DELETE FROM config_diff_cache")
         conn.commit()
         return {"id": rule_id, "success": True}
     finally:
@@ -610,6 +737,7 @@ def update_config_compliance_rule( rule_id: str,  body: ComplianceRuleRequest,  
         )
         if cursor.rowcount == 0:
             raise HTTPException(status_code=404, detail="合规规则不存在")
+        conn.execute("DELETE FROM config_diff_cache")
         conn.commit()
         return {"success": True}
     finally:
@@ -622,6 +750,7 @@ def delete_config_compliance_rule( rule_id: str,  _user=require_permission("conf
         cursor = conn.execute("DELETE FROM config_compliance_rules WHERE id = ?", (rule_id,))
         if cursor.rowcount == 0:
             raise HTTPException(status_code=404, detail="合规规则不存在")
+        conn.execute("DELETE FROM config_diff_cache")
         conn.commit()
         return {"success": True}
     finally:
@@ -631,11 +760,21 @@ def delete_config_compliance_rule( rule_id: str,  _user=require_permission("conf
 def scan_config_compliance( body: ComplianceScanRequest,  user=require_permission("configuration", "execute"),):
     conn = get_db_connection()
     try:
+        scope_sql, scope_params = _device_scope_sql(conn, user, action="view", alias="d")
+        where_clauses: list[str] = []
+        params: list[Any] = []
         if body.device_ids:
             placeholders = ",".join("?" for _ in body.device_ids)
-            devices = conn.execute( f"SELECT id, hostname, vendor, platform, role, site FROM devices WHERE id IN ({placeholders})",  tuple(body.device_ids),).fetchall()
-        else:
-            devices = conn.execute("SELECT id, hostname, vendor, platform, role, site FROM devices ORDER BY hostname").fetchall()
+            where_clauses.append(f"d.id IN ({placeholders})")
+            params.extend(body.device_ids)
+        if scope_sql:
+            where_clauses.append(f"({scope_sql})")
+            params.extend(scope_params)
+        where_sql = f" WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
+        devices = conn.execute(
+            f"SELECT d.id, d.hostname, d.vendor, d.platform, d.role, d.site FROM devices d{where_sql} ORDER BY d.hostname",
+            tuple(params),
+        ).fetchall()
         rules = _compliance_rules(conn)
         items = []
         now = _now()

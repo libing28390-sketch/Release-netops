@@ -1,4 +1,4 @@
-import { useCallback, useEffect } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import type { ConfigSnapshot, Device, SessionUser, User as UserType } from '../types';
 import type { Language } from '../i18n.tsx';
 import { useConfigStore } from '../store/configStore';
@@ -51,6 +51,14 @@ export const useConfigSnapshots = ({
   const setRetentionDays = useConfigStore((s) => s.setRetentionDays);
   const retentionMaxPerDevice = useConfigStore((s) => s.retentionMaxPerDevice);
   const setRetentionMaxPerDevice = useConfigStore((s) => s.setRetentionMaxPerDevice);
+  const activeRunTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const latestBackupRunIdRef = useRef<string | null>(null);
+  useEffect(() => () => {
+    if (activeRunTimerRef.current) {
+      clearTimeout(activeRunTimerRef.current);
+      activeRunTimerRef.current = null;
+    }
+  }, []);
   const loadConfigSnapshots = useCallback(async (
     deviceId?: string,
     options?: { requireFilter?: boolean; q?: string },
@@ -71,55 +79,79 @@ export const useConfigSnapshots = ({
       const qs = params.toString();
       const url = qs ? `/api/configs/snapshots?${qs}` : '/api/configs/snapshots';
       const resp = await fetch(url, { headers: authHeaders() });
-      if (resp.ok) {
-        const data = (await resp.json()) as ConfigSnapshot[];
-        setConfigSnapshots(data);
+      if (!resp.ok) {
+        const err = await resp.json().catch(() => ({}));
+        const detail = typeof err?.detail === 'string' ? err.detail : `HTTP ${resp.status}`;
+        throw new Error(detail);
       }
-    } catch {
-      // network error
+      const data = (await resp.json()) as ConfigSnapshot[];
+      setConfigSnapshots(data);
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      showToast(
+        language === 'zh' ? `加载配置快照失败：${detail}` : `Failed to load config snapshots: ${detail}`,
+        'error',
+      );
     } finally {
       setConfigSnapshotsLoading(false);
     }
-  }, [configSnapshotKeyword, setConfigSnapshots, setConfigSnapshotsLoading]);
+  }, [configSnapshotKeyword, language, setConfigSnapshots, setConfigSnapshotsLoading, showToast]);
   const loadSnapshotContent = useCallback(async (snap: ConfigSnapshot): Promise<string> => {
     if (snap.content) return snap.content;
     try {
       const resp = await fetch(`/api/configs/snapshots/${snap.id}/content`, { headers: authHeaders() });
-      if (resp.ok) {
-        const data = await resp.json();
-        return data.content as string;
+      if (!resp.ok) {
+        const err = await resp.json().catch(() => ({}));
+        const detail = typeof err?.detail === 'string' ? err.detail : `HTTP ${resp.status}`;
+        throw new Error(detail);
       }
-    } catch {
-      // ignore
+      const data = await resp.json();
+      return String(data?.content ?? '');
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      showToast(
+        language === 'zh' ? `加载配置内容失败：${detail}` : `Failed to load snapshot content: ${detail}`,
+        'error',
+      );
+      throw err;
     }
-    return '';
-  }, []);
+  }, [language, showToast]);
   const loadScheduleConfig = useCallback(async () => {
     if (!automationAllowed) return;
     try {
       const resp = await fetch('/api/configs/schedule', { headers: authHeaders() });
-      if (resp.ok) {
-        const cfg = await resp.json();
-        setScheduleEnabled(cfg.enabled ?? true);
-        setScheduleCron(cfg.cron || '0 2 * * *');
+      if (!resp.ok) {
+        throw new Error(`HTTP ${resp.status}`);
       }
-    } catch {
-      // ignore
+      const cfg = await resp.json();
+      setScheduleEnabled(cfg.enabled ?? true);
+      setScheduleCron(cfg.cron || '0 2 * * *');
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      showToast(
+        language === 'zh' ? `加载定时备份配置失败：${detail}` : `Failed to load backup schedule: ${detail}`,
+        'error',
+      );
     }
-  }, [automationAllowed, setScheduleEnabled, setScheduleCron]);
+  }, [automationAllowed, language, setScheduleEnabled, setScheduleCron, showToast]);
   const loadRetentionConfig = useCallback(async () => {
     if (!automationAllowed) return;
     try {
       const resp = await fetch('/api/configs/retention', { headers: authHeaders() });
-      if (resp.ok) {
-        const cfg = await resp.json();
-        setRetentionDays(Number(cfg.max_days) || 90);
-        setRetentionMaxPerDevice(Number(cfg.max_per_device) || 30);
+      if (!resp.ok) {
+        throw new Error(`HTTP ${resp.status}`);
       }
-    } catch {
-      // ignore
+      const cfg = await resp.json();
+      setRetentionDays(Number(cfg.max_days) || 90);
+      setRetentionMaxPerDevice(Number(cfg.max_per_device) || 30);
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      showToast(
+        language === 'zh' ? `加载保留策略失败：${detail}` : `Failed to load retention policy: ${detail}`,
+        'error',
+      );
     }
-  }, [automationAllowed, setRetentionDays, setRetentionMaxPerDevice]);
+  }, [automationAllowed, language, setRetentionDays, setRetentionMaxPerDevice, showToast]);
   // Load schedule config once on auth only when automation is enabled
   useEffect(() => {
     if (isAuthenticated && automationAllowed) {
@@ -127,14 +159,10 @@ export const useConfigSnapshots = ({
       loadRetentionConfig();
     }
   }, [isAuthenticated, automationAllowed, loadScheduleConfig, loadRetentionConfig]);
-  // Trigger snapshot load when entering relevant config tab.
+  // Trigger snapshot load only when entering backup tab.
   useEffect(() => {
-    if (activeTab !== 'config') return;
-    if (configPage === 'backup' || configPage === 'diff') {
-      loadConfigSnapshots(configCenterDevice?.id, { requireFilter: true });
-    } else if (configPage === 'search') {
-      loadConfigSnapshots(configCenterDevice?.id);
-    }
+    if (activeTab !== 'config' || configPage !== 'backup') return;
+    loadConfigSnapshots(configCenterDevice?.id, { requireFilter: true });
   }, [activeTab, configPage, configCenterDevice?.id, loadConfigSnapshots]);
   const takeConfigSnapshot = useCallback(async (
     device: Device,
@@ -214,8 +242,12 @@ export const useConfigSnapshots = ({
         return;
       }
       showToast(t('scheduleUpdated'), 'success');
-    } catch {
-      // ignore
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      showToast(
+        language === 'zh' ? `保存备份策略失败：${detail}` : `Failed to save backup policy: ${detail}`,
+        'error',
+      );
     } finally {
       setScheduleLoading(false);
     }
@@ -248,7 +280,12 @@ export const useConfigSnapshots = ({
       }
       const data = await resp.json();
       const runId = data?.run_id || null;
+      latestBackupRunIdRef.current = runId;
       setActiveBackupRunId(runId);
+      if (activeRunTimerRef.current) {
+        clearTimeout(activeRunTimerRef.current);
+        activeRunTimerRef.current = null;
+      }
       await loadConfigSnapshots(configCenterDevice?.id, { requireFilter: true });
       const total = Number(data?.total || 0);
       const success = Number(data?.success || 0);
@@ -273,7 +310,12 @@ export const useConfigSnapshots = ({
         );
       }
       if (runId) {
-        setTimeout(() => { setActiveBackupRunId(null); }, 3000);
+        activeRunTimerRef.current = setTimeout(() => {
+          activeRunTimerRef.current = null;
+          if (latestBackupRunIdRef.current === runId) {
+            setActiveBackupRunId((cur) => (cur === runId ? null : cur));
+          }
+        }, 3000);
       }
     } catch (err) {
       showToast(
@@ -303,14 +345,22 @@ export const useConfigSnapshots = ({
     }
   }, [configCenterDevice, takeConfigSnapshot, setConfigViewSnapshot, setConfigViewContent]);
   const handleOpenConfigSnapshot = useCallback(async (snapshot: ConfigSnapshot) => {
-    const content = await loadSnapshotContent(snapshot);
-    setConfigViewSnapshot({ ...snapshot, content });
-    setConfigViewContent(content);
+    try {
+      const content = await loadSnapshotContent(snapshot);
+      setConfigViewSnapshot({ ...snapshot, content });
+      setConfigViewContent(content);
+    } catch {
+      // error toast already displayed by loadSnapshotContent
+    }
   }, [loadSnapshotContent, setConfigViewSnapshot, setConfigViewContent]);
   const handleCopyConfigSnapshot = useCallback(async (snapshot: ConfigSnapshot) => {
-    const content = await loadSnapshotContent(snapshot);
-    const copied = await copyTextWithFallback(content);
-    showToast(copied ? t('configCopied') : (language === 'zh' ? '复制失败' : 'Copy failed'), copied ? 'success' : 'error');
+    try {
+      const content = await loadSnapshotContent(snapshot);
+      const copied = await copyTextWithFallback(content);
+      showToast(copied ? t('configCopied') : (language === 'zh' ? '复制失败' : 'Copy failed'), copied ? 'success' : 'error');
+    } catch {
+      // error toast already displayed by loadSnapshotContent
+    }
   }, [loadSnapshotContent, copyTextWithFallback, language, showToast, t]);
   const handleRunScheduledBackupNow = useCallback(async () => {
     if (!automationAllowed) {

@@ -67,6 +67,10 @@ const parseIsoDate = (ts?: string | null): Date | null => {
 };
 const formatSize = (size?: number) => (!size ? '' : size >= 1048576 ? `${(size / 1048576).toFixed(1)} MB` : size >= 1024 ? `${(size / 1024).toFixed(1)} KB` : `${size} B`);
 const FONT_CONFIG = { xs: { cls: 'text-[11px] leading-5', h: 24 }, sm: { cls: 'text-[13px] leading-6', h: 28 }, base: { cls: 'text-[14px] leading-7', h: 32 } } as const;
+const isValidRunningSnapshot = (s: DiffSnapshot): boolean =>
+  !['invalid', 'corrupt'].includes(String(s.integrity_status || '').toLowerCase())
+  && !['invalid', 'empty', 'command_error', 'permission_denied', 'connection_interrupted'].includes(String(s.validation_status || '').toLowerCase())
+  && (s.config_type || 'running') === 'running';
 
 const ConfigDiffViewTab: React.FC<ConfigDiffViewTabProps> = ({
   language, activeChangeLineIndexes, diffFocusChangeIdx, diffOnlyChanges, diffShowFullBoth, diffMode,
@@ -105,12 +109,23 @@ const ConfigDiffViewTab: React.FC<ConfigDiffViewTabProps> = ({
   const [riskFilter, setRiskFilter] = useState('all');
   const [exporting, setExporting] = useState('');
   const [confirming, setConfirming] = useState(false);
+  const [confirmNotice, setConfirmNotice] = useState('');
   const [rollbackPlan, setRollbackPlan] = useState<RollbackPlan | null>(null);
   const [rollbackLoading, setRollbackLoading] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [changeMapVisible, setChangeMapVisible] = useState(true);
   const [fontSize, setFontSize] = useState<'xs' | 'sm' | 'base'>('xs');
   const [wrapLines, setWrapLines] = useState(false);
+  const snapshotsAbortRef = useRef<AbortController | null>(null);
+  const snapshotsSeqRef = useRef(0);
+  const analysisAbortRef = useRef<AbortController | null>(null);
+  const analysisSeqRef = useRef(0);
+  const confirmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    snapshotsAbortRef.current?.abort();
+    analysisAbortRef.current?.abort();
+    if (confirmTimerRef.current) clearTimeout(confirmTimerRef.current);
+  }, []);
 
   const devicesUrl = useMemo(() => `/api/configs/devices-with-backups${buildQueryString({
     page: devPage, page_size: devPageSize, search: deviceSearch.trim() || undefined, ...deviceBranch,
@@ -126,16 +141,20 @@ const ConfigDiffViewTab: React.FC<ConfigDiffViewTabProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   }, [isFullscreen]);
   const loadSnapshots = useCallback(async (deviceId: string, autoCompare = false) => {
+    snapshotsAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    snapshotsAbortRef.current = ctrl;
+    const seq = ++snapshotsSeqRef.current;
     setSnapshotsLoading(true);
     try {
-      const data = await apiRequest<DiffSnapshot[]>(`/api/configs/devices/${encodeURIComponent(deviceId)}/snapshots`);
+      const data = await apiRequest<DiffSnapshot[]>(
+        `/api/configs/devices/${encodeURIComponent(deviceId)}/snapshots`,
+        { signal: ctrl.signal },
+      );
+      if (ctrl.signal.aborted || seq !== snapshotsSeqRef.current) return;
       const sorted = data.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
       setSnapshots(sorted);
-      const valid = sorted.filter((s) =>
-        !['invalid', 'corrupt'].includes(String(s.integrity_status || '').toLowerCase())
-        && !['invalid', 'empty', 'command_error', 'permission_denied', 'connection_interrupted'].includes(String(s.validation_status || '').toLowerCase())
-        && (s.config_type || 'running') === 'running',
-      );
+      const valid = sorted.filter(isValidRunningSnapshot);
       if (valid.length >= 2) {
         setPickLeft(valid[1].id); setPickRight(valid[0].id);
         if (autoCompare) await onSelectSnapshotPair(valid[1].id, valid[0].id);
@@ -143,11 +162,15 @@ const ConfigDiffViewTab: React.FC<ConfigDiffViewTabProps> = ({
         setPickRight(valid[0].id);
       }
     } catch (err) {
+      if (ctrl.signal.aborted || seq !== snapshotsSeqRef.current) return;
       setAnalysisError(err instanceof Error ? err.message : L('快照加载失败', 'Failed to load snapshots'));
-    } finally { setSnapshotsLoading(false); }
+    } finally {
+      if (seq === snapshotsSeqRef.current) setSnapshotsLoading(false);
+    }
   }, [onSelectSnapshotPair, zh]);
+  const validRunningSnapshots = useMemo(() => snapshots.filter(isValidRunningSnapshot), [snapshots]);
   const handleSelectDevice = useCallback((dev: BackupDevice, autoCompare = false) => {
-    setSelectedDevice(dev); setPickLeft(null); setPickRight(null); setAnalysis(null); setAnalysisError(''); setRollbackPlan(null);
+    setSelectedDevice(dev); setPickLeft(null); setPickRight(null); setAnalysis(null); setAnalysisError(''); setConfirmNotice(''); setRollbackPlan(null);
     onReset(); void loadSnapshots(dev.id, autoCompare);
   }, [loadSnapshots, onReset]);
   useEffect(() => {
@@ -157,7 +180,11 @@ const ConfigDiffViewTab: React.FC<ConfigDiffViewTabProps> = ({
     }
   }, [preSelectedDeviceId, devices, selectedDevice, handleSelectDevice]);
   const handleBackToDevices = () => {
-    setSelectedDevice(null); setSnapshots([]); setPickLeft(null); setPickRight(null); setAnalysis(null); setAnalysisError(''); setRollbackPlan(null); onReset();
+    snapshotsAbortRef.current?.abort();
+    analysisAbortRef.current?.abort();
+    snapshotsSeqRef.current += 1;
+    analysisSeqRef.current += 1;
+    setSelectedDevice(null); setSnapshots([]); setPickLeft(null); setPickRight(null); setAnalysis(null); setAnalysisError(''); setConfirmNotice(''); setRollbackPlan(null); onReset();
   };
   const handlePickSnapshot = (side: 'left' | 'right', snapId: string) => {
     if (side === 'left') { setPickLeft(snapId); if (pickRight === snapId) setPickRight(null); }
@@ -170,36 +197,58 @@ const ConfigDiffViewTab: React.FC<ConfigDiffViewTabProps> = ({
     else if (pickRight === snapId) setPickRight(null);
     else setPickRight(snapId);
   };
+  const analysisDeviceId = selectedDevice?.id || configDiffLeft?.device_id || configDiffRight?.device_id || '';
   const handleSetBaseline = async (snapshotId: string) => {
-    if (!selectedDevice) return;
+    if (!analysisDeviceId) return;
     if (!automationAllowed) {
       setAnalysisError(L('设置配置基线需要自动化模块授权', 'Setting a config baseline requires the Automation module'));
       return;
     }
     setBaselineSaving(snapshotId);
+    setAnalysisError('');
     try {
-      await apiRequest(`/api/config-drift/device/${encodeURIComponent(selectedDevice.id)}/baseline`, {
+      await apiRequest(`/api/config-drift/device/${encodeURIComponent(analysisDeviceId)}/baseline`, {
         method: 'PUT', body: JSON.stringify({ snapshot_id: snapshotId, description: L('从配置对比页面设为基准', 'Designated from config comparison') }),
       });
-      setPickLeft(snapshotId); await loadSnapshots(selectedDevice.id);
+      setPickLeft(snapshotId);
+      if (selectedDevice?.id === analysisDeviceId) {
+        await loadSnapshots(analysisDeviceId);
+      }
+    } catch (err) {
+      setAnalysisError(err instanceof Error ? err.message : L('设置配置基线失败', 'Failed to set config baseline'));
     } finally { setBaselineSaving(''); }
   };
-  const analysisDeviceId = selectedDevice?.id || configDiffLeft?.device_id || configDiffRight?.device_id || '';
   const loadStructuredAnalysis = useCallback(async (forceRefresh = false) => {
     if (!analysisDeviceId || !configDiffLeft?.id || !configDiffRight?.id) return;
+    analysisAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    analysisAbortRef.current = ctrl;
+    const seq = ++analysisSeqRef.current;
     setAnalysisLoading(true); setAnalysisError('');
     try {
       const result = await apiRequest<StructuredAnalysis>('/api/config-diff/analysis', {
-        method: 'POST', body: JSON.stringify({ device_id: analysisDeviceId, snapshot_a_id: configDiffLeft.id, snapshot_b_id: configDiffRight.id, mode: diffMode, force_refresh: forceRefresh }),
+        method: 'POST',
+        signal: ctrl.signal,
+        body: JSON.stringify({ device_id: analysisDeviceId, snapshot_a_id: configDiffLeft.id, snapshot_b_id: configDiffRight.id, mode: diffMode, force_refresh: forceRefresh }),
       });
+      if (ctrl.signal.aborted || seq !== analysisSeqRef.current) return;
       setAnalysis(result); setRollbackPlan(null);
     } catch (err) {
+      if (ctrl.signal.aborted || seq !== analysisSeqRef.current) return;
       setAnalysis(null); setAnalysisError(err instanceof Error ? err.message : L('结构化差异分析失败', 'Structured analysis failed'));
-    } finally { setAnalysisLoading(false); }
+    } finally {
+      if (seq === analysisSeqRef.current) setAnalysisLoading(false);
+    }
   }, [analysisDeviceId, configDiffLeft?.id, configDiffRight?.id, diffMode, zh]);
   useEffect(() => {
+    setConfirmNotice('');
     if (configDiffLeft && configDiffRight) void loadStructuredAnalysis(false);
-    else { setAnalysis(null); setAnalysisError(''); }
+    else {
+      analysisAbortRef.current?.abort();
+      analysisSeqRef.current += 1;
+      setAnalysis(null);
+      setAnalysisError('');
+    }
   }, [configDiffLeft, configDiffRight, loadStructuredAnalysis]);
   const exportAnalysis = useCallback(async (format: 'markdown' | 'html' | 'json') => {
     if (!analysisDeviceId || !configDiffLeft?.id || !configDiffRight?.id) return;
@@ -219,10 +268,14 @@ const ConfigDiffViewTab: React.FC<ConfigDiffViewTabProps> = ({
   const confirmAnalysis = useCallback(async () => {
     if (!analysisDeviceId || !configDiffLeft?.id || !configDiffRight?.id) return;
     setConfirming(true);
+    setAnalysisError('');
     try {
       await apiRequest('/api/config-diff/confirm', {
         method: 'POST', body: JSON.stringify({ device_id: analysisDeviceId, snapshot_a_id: configDiffLeft.id, snapshot_b_id: configDiffRight.id, status: 'confirmed', note: L('在配置差异分析页面确认', 'Confirmed in configuration diff analysis') }),
       });
+      setConfirmNotice(L('差异分析结果已确认并记录审计日志', 'Diff analysis confirmed and recorded'));
+      if (confirmTimerRef.current) clearTimeout(confirmTimerRef.current);
+      confirmTimerRef.current = setTimeout(() => setConfirmNotice(''), 4000);
     } catch (err) { setAnalysisError(err instanceof Error ? err.message : L('确认失败', 'Confirmation failed')); }
     finally { setConfirming(false); }
   }, [analysisDeviceId, configDiffLeft?.id, configDiffRight?.id, zh]);
@@ -279,6 +332,9 @@ const ConfigDiffViewTab: React.FC<ConfigDiffViewTabProps> = ({
   const diffRowCount = effectiveShowSplit ? fullSideBySideRows.length : unifiedDiffEntries.length;
   const diffVirtualizer = useVirtualizer({ count: diffRowCount, getScrollElement: () => diffScrollRef.current, estimateSize: () => FONT_CONFIG[fontSize].h, overscan: 20, });
   useEffect(() => {
+    diffVirtualizer.measure?.();
+  }, [fontSize, wrapLines, diffVirtualizer]);
+  useEffect(() => {
     if (analysisView !== 'text' || focusedLineIndex === undefined) return;
     const targetIdx = effectiveShowSplit
       ? fullSideBySideRows.findIndex((r) => r.originalIndex === focusedLineIndex)
@@ -317,6 +373,19 @@ const ConfigDiffViewTab: React.FC<ConfigDiffViewTabProps> = ({
     <div className="h-full flex flex-col overflow-hidden">
       <div className="flex-1 overflow-hidden p-1.5 sm:p-2.5 flex flex-col">
         <div className="flex-1 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs flex flex-col">
+          {analysisError && (
+            <div role="alert" className="flex shrink-0 items-center gap-2 border-b border-rose-100 bg-rose-50 px-3 py-1.5 font-sans text-[11px] text-rose-700">
+              <AlertTriangle size={13} className="shrink-0" /><span className="flex-1">{analysisError}</span>
+              {showDiffViewer && <button type="button" onClick={() => void loadStructuredAnalysis(true)} className="font-bold underline">{L('重试', 'Retry')}</button>}
+              <button type="button" onClick={() => setAnalysisError('')} aria-label={L('关闭错误提示', 'Dismiss error')}><X size={12} /></button>
+            </div>
+          )}
+          {confirmNotice && (
+            <div role="status" className="flex shrink-0 items-center gap-2 border-b border-emerald-100 bg-emerald-50 px-3 py-1.5 font-sans text-[11px] text-emerald-700">
+              <CheckCircle2 size={13} className="shrink-0" /><span className="flex-1">{confirmNotice}</span>
+              <button type="button" onClick={() => setConfirmNotice('')} aria-label={L('关闭提示', 'Dismiss notice')}><X size={12} /></button>
+            </div>
+          )}
           {!showDiffViewer && (
             <div className="flex-1 overflow-auto">
               {!selectedDevice ? (
@@ -509,8 +578,8 @@ const ConfigDiffViewTab: React.FC<ConfigDiffViewTabProps> = ({
                         if (r && st) { setPickLeft(st.id); setPickRight(r.id); await onSelectSnapshotPair(st.id, r.id); }
                         else setAnalysisError(L('该设备暂无启动配置快照，请在备份策略中开启“启动配置采集”后执行备份。', 'No startup config snapshot found.'));
                       }} className="inline-flex items-center gap-1 rounded-lg border border-cyan-200 bg-cyan-50 px-2.5 py-1 text-[10px] font-bold text-cyan-700 hover:bg-cyan-100"><ArrowLeftRight size={11} />{L('启动 vs 运行', 'Startup vs Running')}</button>
-                      {snapshots.length >= 2 && (
-                        <button onClick={() => { setPickLeft(snapshots[1].id); setPickRight(snapshots[0].id); void onSelectSnapshotPair(snapshots[1].id, snapshots[0].id); }} className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[10px] font-bold text-slate-700 hover:bg-slate-50"><Zap size={11} className="text-amber-500" />{L('最新两次', 'Latest 2')}</button>
+                      {validRunningSnapshots.length >= 2 && (
+                        <button onClick={() => { setPickLeft(validRunningSnapshots[1].id); setPickRight(validRunningSnapshots[0].id); void onSelectSnapshotPair(validRunningSnapshots[1].id, validRunningSnapshots[0].id); }} className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[10px] font-bold text-slate-700 hover:bg-slate-50"><Zap size={11} className="text-amber-500" />{L('最新两次', 'Latest 2')}</button>
                       )}
                       <button disabled={!pickLeft || !pickRight} onClick={() => { if (pickLeft && pickRight) void onSelectSnapshotPair(pickLeft, pickRight); }} className="inline-flex items-center gap-1 rounded-lg bg-[#123b50] px-3.5 py-1 text-[11px] font-bold text-white shadow-xs hover:bg-[#0b2d3e] disabled:opacity-30 disabled:cursor-not-allowed"><ArrowLeftRight size={12} />{L('开始对比 (A vs B)', 'Start Diff (A vs B)')}</button>
                     </div>
@@ -608,7 +677,7 @@ const ConfigDiffViewTab: React.FC<ConfigDiffViewTabProps> = ({
                   {(['markdown', 'html', 'json'] as const).map((fmt) => (
                     <ActionButton key={fmt} type="button" icon={exporting === fmt ? Loader2 : Download} iconClassName={exporting === fmt ? 'animate-spin' : undefined} variant="default" size="sm" disabled={Boolean(exporting)} onClick={() => void exportAnalysis(fmt)} className="hidden !h-7 !px-2 !text-[9px] uppercase sm:inline-flex">{fmt === 'markdown' ? 'MD' : fmt}</ActionButton>
                   ))}
-                  <button type="button" disabled={confirming} onClick={() => void confirmAnalysis()} className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-1 text-[9px] font-bold text-emerald-700 disabled:opacity-40">{confirming ? <Loader2 size={10} className="animate-spin" /> : <CheckCircle2 size={10} />}{L('确认', 'Confirm')}</button>
+                  <button type="button" disabled={confirming} onClick={() => void confirmAnalysis()} className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-1 text-[9px] font-bold text-emerald-700 disabled:opacity-40">{confirming ? <Loader2 size={10} className="animate-spin" /> : <CheckCircle2 size={10} />}{confirmNotice ? L('已确认', 'Confirmed') : L('确认', 'Confirm')}</button>
                   <button type="button" onClick={() => setIsFullscreen((p) => !p)} className={`rounded-lg border p-1 ${isFullscreen ? 'bg-[#123b50] border-[#123b50] text-white' : 'border-slate-200 text-slate-600 hover:border-cyan-400 hover:text-cyan-700'}`} title={isFullscreen ? L('退出全屏 (Esc)', 'Exit Fullscreen (Esc)') : L('全屏沉浸对比', 'Fullscreen')}>{isFullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}</button>
                 </div>
               </div>
@@ -680,13 +749,6 @@ const ConfigDiffViewTab: React.FC<ConfigDiffViewTabProps> = ({
                   </div>
                 )}
               </div>
-              {analysisError && (
-                <div className="flex shrink-0 items-center gap-2 border-b border-rose-100 bg-rose-50 px-3 py-1.5 font-sans text-[10px] text-rose-700">
-                  <AlertTriangle size={12} /><span className="flex-1">{analysisError}</span>
-                  <button type="button" onClick={() => void loadStructuredAnalysis(true)} className="font-bold underline">{L('重试', 'Retry')}</button>
-                  <button type="button" onClick={() => setAnalysisError('')}><X size={12} /></button>
-                </div>
-              )}
               <div className="flex-1 min-h-0 overflow-hidden p-2 sm:p-2.5">
                 {analysisView === 'objects' ? (
                   <div className="flex h-full min-h-0 flex-col overflow-auto rounded-xl border border-slate-200 bg-white shadow-xs p-3">

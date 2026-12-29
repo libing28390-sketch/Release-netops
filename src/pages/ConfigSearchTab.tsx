@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle, Bookmark, Braces, ChevronDown, ChevronLeft, ChevronRight, Clock3, Download, FileSearch,
   Filter, Hash, History, Loader2, Maximize2, Minimize2, Network, RefreshCw, Save, Search, Server,
@@ -71,6 +71,12 @@ const ConfigSearchTab: React.FC<{ t: (key: string) => string; language?: string 
   const [saveName, setSaveName] = useState('');
   const [saving, setSaving] = useState(false);
   const [exporting, setExporting] = useState('');
+  const searchAbortRef = useRef<AbortController | null>(null);
+  const searchSeqRef = useRef(0);
+  const didAutoSearchRef = useRef(false);
+  useEffect(() => () => {
+    searchAbortRef.current?.abort();
+  }, []);
   const savedQuery = useApiQuery<SavedSearch[]>('/api/configs/search/saved', { staleTimeMs: 30_000 });
   const recentQuery = useApiQuery<SavedSearch[]>('/api/configs/search/recent?limit=20', { staleTimeMs: 15_000 });
   const savedSearches = savedQuery.data || [];
@@ -97,10 +103,15 @@ const ConfigSearchTab: React.FC<{ t: (key: string) => string; language?: string 
   const runSearch = useCallback(async (page = 1, override?: Partial<{ query: string; searchType: SearchType; scope: SearchScope; filters: SearchFilters }>) => {
     const nextQuery = (override?.query ?? query).trim();
     if (!nextQuery) { setError(L('请输入要查找的配置内容。', 'Enter configuration content to search.')); return; }
+    searchAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    searchAbortRef.current = ctrl;
+    const seq = ++searchSeqRef.current;
     const body = { ...requestBody(page), query: nextQuery, search_type: override?.searchType ?? searchType, scope: override?.scope ?? scope, filters: override?.filters ?? filters };
     setLoading(true); setError(''); setShowSuggestions(false);
     try {
-      const data = await apiRequest<SearchResponse>('/api/configs/search/query', { method: 'POST', body: JSON.stringify(body) });
+      const data = await apiRequest<SearchResponse>('/api/configs/search/query', { method: 'POST', body: JSON.stringify(body), signal: ctrl.signal });
+      if (ctrl.signal.aborted || seq !== searchSeqRef.current) return;
       setResponse(data); setSearchParams({ q: nextQuery, type: body.search_type, scope: body.scope }, { replace: true });
       setExpandedResults(new Set(data.results.slice(0, 1).map((i) => i.snapshot_id)));
       if (override?.query !== undefined) setQuery(override.query);
@@ -108,9 +119,25 @@ const ConfigSearchTab: React.FC<{ t: (key: string) => string; language?: string 
       if (override?.scope) setScope(override.scope);
       if (override?.filters) setFilters(override.filters);
       reloadLibrary();
-    } catch (e) { setResponse(null); setError(e instanceof Error ? e.message : L('搜索请求失败。', 'Search failed.')); }
-    finally { setLoading(false); }
+    } catch (e) {
+      if (ctrl.signal.aborted || seq !== searchSeqRef.current) return;
+      setResponse(null);
+      setError(e instanceof Error ? e.message : L('搜索请求失败。', 'Search failed.'));
+    } finally {
+      if (seq === searchSeqRef.current) setLoading(false);
+    }
   }, [filters, query, reloadLibrary, requestBody, scope, searchType, setSearchParams, zh]);
+  useEffect(() => {
+    if (didAutoSearchRef.current) return;
+    const initialQ = (searchParams.get('q') || '').trim();
+    if (!initialQ) return;
+    didAutoSearchRef.current = true;
+    void runSearch(1, {
+      query: initialQ,
+      searchType: (searchParams.get('type') as SearchType) || 'AUTO',
+      scope: (searchParams.get('scope') as SearchScope) || 'LATEST_VALID_RUNNING',
+    });
+  }, [runSearch, searchParams]);
   const applySavedSearch = (item: SavedSearch) => {
     const nextFilters = item.filters || EMPTY_FILTERS;
     setQuery(item.query_text); setSearchType(item.search_type || 'AUTO'); setScope(item.search_scope || 'LATEST_VALID_RUNNING'); setFilters(nextFilters); setShowLibrary(false);
@@ -139,15 +166,31 @@ const ConfigSearchTab: React.FC<{ t: (key: string) => string; language?: string 
   };
   const toggleFacet = (facet: string, value: string) => {
     const key = FILTER_TO_FACET[facet]; if (!key) return;
-    setFilters((cur) => { const list = cur[key]; if (!Array.isArray(list)) return cur; return { ...cur, [key]: list.includes(value) ? list.filter((i) => i !== value) : [...list, value] }; });
+    const list = filters[key];
+    if (!Array.isArray(list)) return;
+    const nextFilters: SearchFilters = {
+      ...filters,
+      [key]: list.includes(value) ? list.filter((i) => i !== value) : [...list, value],
+    };
+    setFilters(nextFilters);
+    if (query.trim()) {
+      void runSearch(1, { filters: nextFilters });
+    }
   };
-  const renderHighlighted = useCallback((content: string) => {
+  const highlightSpec = useMemo(() => {
     const needle = response?.interpretation.normalized_query || query.trim();
-    if (!needle || searchType === 'REGEX' || needle.length > 120) return content;
-    return content.split(new RegExp(`(${escapeRegExp(needle)})`, 'gi')).map((part, i) =>
-      part.toLocaleLowerCase() === needle.toLocaleLowerCase() ? <mark key={`${i}-${part}`} className="rounded bg-cyan-300/30 px-0.5 text-cyan-100">{part}</mark> : <React.Fragment key={`${i}-${part}`}>{part}</React.Fragment>,
-    );
+    if (!needle || searchType === 'REGEX' || needle.length > 120) return null;
+    return {
+      lower: needle.toLocaleLowerCase(),
+      regex: new RegExp(`(${escapeRegExp(needle)})`, 'gi'),
+    };
   }, [query, response?.interpretation.normalized_query, searchType]);
+  const renderHighlighted = useCallback((content: string) => {
+    if (!highlightSpec) return content;
+    return content.split(highlightSpec.regex).map((part, i) =>
+      part.toLocaleLowerCase() === highlightSpec.lower ? <mark key={`${i}-${part}`} className="rounded bg-cyan-300/30 px-0.5 text-cyan-100">{part}</mark> : <React.Fragment key={`${i}-${part}`}>{part}</React.Fragment>,
+    );
+  }, [highlightSpec]);
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden bg-slate-50">
       <PageHero
@@ -173,7 +216,7 @@ const ConfigSearchTab: React.FC<{ t: (key: string) => string; language?: string 
               {showSuggestions && suggestions.length > 0 && (
                 <div className="absolute left-0 right-0 top-12 z-30 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl">
                   {suggestions.map((item) => (
-                    <button type="button" key={`${item.category}-${item.value}`} onMouseDown={(e) => e.preventDefault()} onClick={() => { setQuery(item.value); setShowSuggestions(false); }} className="flex w-full items-center gap-3 border-b border-slate-100 px-3.5 py-2 text-left last:border-0 hover:bg-cyan-50">
+                    <button type="button" key={`${item.category}-${item.value}`} onMouseDown={(e) => e.preventDefault()} onClick={() => { setQuery(item.value); setShowSuggestions(false); void runSearch(1, { query: item.value }); }} className="flex w-full items-center gap-3 border-b border-slate-100 px-3.5 py-2 text-left last:border-0 hover:bg-cyan-50">
                       <Search size={13} className="text-cyan-600" /><span className="min-w-0 flex-1 truncate font-mono text-xs text-slate-700">{item.value}</span><span className="text-[10px] text-slate-400">{item.category}</span>
                     </button>
                   ))}
@@ -186,19 +229,17 @@ const ConfigSearchTab: React.FC<{ t: (key: string) => string; language?: string 
             <select value={scope} onChange={(e) => setScope(e.target.value as SearchScope)} className="h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-xs font-bold text-slate-700 outline-none focus:border-cyan-400 sm:w-auto sm:min-w-[190px]" aria-label={L('搜索作用域', 'Search scope')}>
               {SCOPE_OPTIONS.map(([v, z, en]) => <option key={v} value={v}>{zh ? z : en}</option>)}
             </select>
-            {isMobile && (
-              <button type="button" onClick={() => void runSearch(1)} disabled={loading || !query.trim()} className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-cyan-700 text-sm font-bold text-white disabled:opacity-50">
-                <Search size={14} />{L('搜索', 'Search')}
-              </button>
-            )}
-            <button type="button" onClick={() => setShowFilters((v) => !v)} className={`relative inline-flex h-11 items-center justify-center gap-2 rounded-xl border px-4 text-xs font-bold ${showFilters || activeFilterCount > 1 ? 'border-cyan-300 bg-cyan-50 text-cyan-700' : 'border-slate-200 bg-white text-slate-600 hover:border-cyan-300'}`}>
+            <button type="button" onClick={() => void runSearch(1)} disabled={loading || !query.trim()} className="inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-xl bg-cyan-700 px-5 text-sm font-bold text-white hover:bg-cyan-800 disabled:opacity-50">
+              <Search size={14} />{L('搜索', 'Search')}
+            </button>
+            <button type="button" onClick={() => setShowFilters((v) => !v)} className={`relative inline-flex h-11 items-center justify-center gap-2 rounded-xl border px-4 text-xs font-bold ${showFilters || activeFilterCount > 0 ? 'border-cyan-300 bg-cyan-50 text-cyan-700' : 'border-slate-200 bg-white text-slate-600 hover:border-cyan-300'}`}>
               <Filter size={14} />{L('筛选', 'Filters')}{activeFilterCount > 0 && <span className="rounded-full bg-cyan-600 px-1.5 py-0.5 text-[9px] text-white">{activeFilterCount}</span>}
             </button>
           </div>
           <div className="mt-3 flex flex-wrap items-center gap-2">
             <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">{L('快速示例', 'Quick examples')}</span>
             {QUICK_QUERIES.map(([val, lbl]) => (
-              <button type="button" key={val} onClick={() => { setQuery(val); setSearchType('AUTO'); }} className="rounded-lg border border-slate-100 bg-slate-50 px-2.5 py-1 text-[10px] font-semibold text-slate-500 hover:border-cyan-200 hover:bg-cyan-50 hover:text-cyan-700">{lbl}</button>
+              <button type="button" key={val} onClick={() => { setQuery(val); setSearchType('AUTO'); void runSearch(1, { query: val, searchType: 'AUTO' }); }} className="rounded-lg border border-slate-100 bg-slate-50 px-2.5 py-1 text-[10px] font-semibold text-slate-500 hover:border-cyan-200 hover:bg-cyan-50 hover:text-cyan-700">{lbl}</button>
             ))}
             <span className="w-full text-[10px] text-slate-400 sm:ml-auto sm:w-auto">{L('默认仅检索最新、完整性有效的 running-config', 'Default: latest valid running-config only')}</span>
           </div>
@@ -306,7 +347,7 @@ const ConfigSearchTab: React.FC<{ t: (key: string) => string; language?: string 
                           <div className="min-w-0 flex-1">
                             <div className="flex flex-wrap items-center gap-2">
                               <h3 className="text-xs font-black text-slate-800">{res.hostname}</h3><code className="text-[10px] text-slate-400">{res.ip_address}</code>
-                              {[res.vendor, res.platform, res.site, res.role].filter(Boolean).map((v) => <span key={v} className="rounded bg-white px-1.5 py-0.5 text-[9px] font-semibold text-slate-500 ring-1 ring-slate-200">{v}</span>)}
+                              {([['vendor', res.vendor], ['platform', res.platform], ['site', res.site], ['role', res.role]] as const).filter(([, v]) => Boolean(v)).map(([k, v]) => <span key={k} className="rounded bg-white px-1.5 py-0.5 text-[9px] font-semibold text-slate-500 ring-1 ring-slate-200">{v}</span>)}
                             </div>
                             <p className="mt-1 text-[10px] text-slate-400">{fmtTime(res.snapshot_time, language)} · {res.config_type} · {res.integrity_status}{scope === 'HISTORY' && ` · ${L('首次/末次', 'first/last')} ${fmtTime(res.first_seen, language)} / ${fmtTime(res.last_seen, language)}`}</p>
                           </div>

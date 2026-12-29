@@ -2,6 +2,7 @@
 from __future__ import annotations
 import uuid
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from apscheduler.triggers.cron import CronTrigger
 from croniter import croniter
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
@@ -42,6 +43,10 @@ class BackupPolicyPayload(BaseModel):
         value = value.strip()
         if not croniter.is_valid(value):
             raise ValueError("Invalid cron expression")
+        try:
+            CronTrigger.from_crontab(value)
+        except ValueError as exc:
+            raise ValueError("Invalid cron expression") from exc
         return value
     @field_validator("timezone")
     @classmethod
@@ -82,23 +87,29 @@ def preview_unsaved_policy(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
     search: str = Query(default=""),
-    _user=require_role("Viewer"),
+    user=require_role("Viewer"),
 ):
     conn = get_db_connection()
     try:
         policy = payload.model_dump()
-        return {"success": True, "data": policy_service.preview_policy(  conn, policy, search=search, page=page, page_size=page_size, )}
+        return {"success": True, "data": policy_service.preview_policy(conn, policy, search=search, page=page, page_size=page_size, user=user)}
     finally:
         conn.close()
 
+def _is_unique_violation(exc: Exception) -> bool:
+    if getattr(exc, "pgcode", None) == "23505" or type(exc).__name__ == "UniqueViolation":
+        return True
+    err_lower = str(exc).lower()
+    return "unique" in err_lower or "duplicate key" in err_lower or "唯一约束" in err_lower
+
 @router.post("")
-def create_backup_policy( payload: BackupPolicyPayload,  user=require_role("Operator"),):
+def create_backup_policy( payload: BackupPolicyPayload,  user=require_role("Administrator"),):
     conn = get_db_connection()
     try:
         try:
             policy = policy_service.create_policy( conn,  payload.model_dump(),  actor=user.get("username", ""),)
         except Exception as exc:
-            if "unique" in str(exc).lower():
+            if _is_unique_violation(exc):
                 raise HTTPException(status_code=409, detail="备份策略名称已存在") from exc
             raise
         log_audit_event(
@@ -136,22 +147,27 @@ def preview_saved_policy(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
     search: str = Query(default=""),
-    _user=require_role("Viewer"),
+    user=require_role("Viewer"),
 ):
     conn = get_db_connection()
     try:
         policy = policy_service.get_policy(conn, policy_id)
         if not policy:
             raise HTTPException(status_code=404, detail="Backup policy not found")
-        return {"success": True, "data": policy_service.preview_policy(  conn, policy, search=search, page=page, page_size=page_size, )}
+        return {"success": True, "data": policy_service.preview_policy(conn, policy, search=search, page=page, page_size=page_size, user=user)}
     finally:
         conn.close()
 
 @router.put("/{policy_id}")
-def update_backup_policy( policy_id: str,  payload: BackupPolicyPatch,  user=require_role("Operator"),):
+def update_backup_policy( policy_id: str,  payload: BackupPolicyPatch,  user=require_role("Administrator"),):
     conn = get_db_connection()
     try:
-        policy = policy_service.update_policy( conn,  policy_id,  payload.model_dump(),  actor=user.get("username", ""),)
+        try:
+            policy = policy_service.update_policy( conn,  policy_id,  payload.model_dump(),  actor=user.get("username", ""),)
+        except Exception as exc:
+            if _is_unique_violation(exc):
+                raise HTTPException(status_code=409, detail="备份策略名称已存在") from exc
+            raise
         if not policy:
             raise HTTPException(status_code=404, detail="Backup policy not found")
         log_audit_event(
@@ -200,7 +216,7 @@ def delete_backup_policy( policy_id: str,  user=require_role("Administrator"),):
         conn.close()
 
 @router.post("/{policy_id}/run")
-async def run_backup_policy_now( policy_id: str,  user=require_role("Operator"),):
+async def run_backup_policy_now( policy_id: str,  user=require_role("Administrator"),):
     conn = get_db_connection()
     try:
         if not policy_service.get_policy(conn, policy_id):

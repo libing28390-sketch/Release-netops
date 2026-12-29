@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from core.rbac import require_permission
 from database import get_db_connection
 from services.config_search_service import ( SEARCH_SCOPES,  SEARCH_TYPES,  index_status,  rebuild_index,  search_configurations,  search_suggestions,)
+from services.rack_scope_service import allowed_resource_scope, device_scope_predicate
 router = APIRouter()
 
 class ConfigSearchFilters(BaseModel):
@@ -88,13 +89,14 @@ def query_configurations( body: ConfigSearchRequest,  user=require_permission("c
             context_lines=body.context_lines,
             include_sensitive=include_sensitive,
             actor_username=str(user.get("username") or ""),
+            user=user,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 @router.get("/configs/search/suggestions")
-def get_config_search_suggestions( q: str = Query(default="", max_length=120),  limit: int = Query(default=12, ge=1, le=30),  _user=require_permission("configuration", "read"),):
-    return {"items": search_suggestions(q, limit)}
+def get_config_search_suggestions( q: str = Query(default="", max_length=120),  limit: int = Query(default=12, ge=1, le=30),  user=require_permission("configuration", "read"),):
+    return {"items": search_suggestions(q, limit, user=user)}
 
 @router.get("/configs/search/index/status")
 def get_config_search_index_status( _user=require_permission("configuration", "read"),):
@@ -197,54 +199,115 @@ def get_device_config_matches(
     user=require_permission("configuration", "read"),
 ):
     normalized_type, normalized_scope = _validate_search_options(search_type, scope)
-    return search_configurations(
-        query=query,
-        requested_type=normalized_type,
-        scope=normalized_scope,
-        filters={"device_ids": [device_id]},
-        page=page,
-        page_size=page_size,
-        context_lines=3,
-        include_sensitive=False,
-        actor_username=str(user.get("username") or ""),
-    )
+    if normalized_type == "REGEX" and user.get("role") != "Administrator":
+        raise HTTPException(status_code=403, detail="正则配置搜索仅管理员可用")
+    try:
+        return search_configurations(
+            query=query,
+            requested_type=normalized_type,
+            scope=normalized_scope,
+            filters={"device_ids": [device_id]},
+            page=page,
+            page_size=page_size,
+            context_lines=3,
+            include_sensitive=False,
+            actor_username=str(user.get("username") or ""),
+            user=user,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 @router.get("/configs/search/associations")
 def get_config_search_associations(
     device_id: str = Query(default="", max_length=120),
     address: str = Query(default="", max_length=128),
-    _user=require_permission("configuration", "read"),
+    user=require_permission("configuration", "read"),
 ):
     conn = get_db_connection()
     try:
+        is_admin = isinstance(user, dict) and user.get("role") == "Administrator"
+        scope = None if is_admin else allowed_resource_scope(conn, user, "asset", "view")
         ipam = []
         if address:
+            ipam_where = ["(ia.address = ? OR ia.ip_address = ?)"]
+            ipam_params: list[Any] = [address, address]
+            if scope is not None:
+                dev_pred, dev_params = device_scope_predicate(scope, device_alias="d")
+                if dev_pred:
+                    if scope.site_ids:
+                        site_ph = ",".join("?" for _ in scope.site_ids)
+                        ipam_where.append(
+                            f"((d.id IS NOT NULL AND {dev_pred}) OR (COALESCE(ia.device_id, '') = '' AND p.site_id IN ({site_ph})))"
+                        )
+                        ipam_params.extend(dev_params)
+                        ipam_params.extend(scope.site_ids)
+                    else:
+                        ipam_where.append(f"(d.id IS NOT NULL AND {dev_pred})")
+                        ipam_params.extend(dev_params)
+                if scope.tenant_id:
+                    ipam_where.append("COALESCE(d.tenant_id, p.tenant_id, 'tenant-default') = ?")
+                    ipam_params.append(scope.tenant_id)
             ipam = [dict(row) for row in conn.execute(
-                """
+                f"""
                 SELECT ia.id, ia.address, ia.hostname, ia.device_id,
                        ia.interface_name, ia.status, ia.description,
                        p.prefix, p.name AS prefix_name, p.site_id
                 FROM ip_addresses ia
                 LEFT JOIN prefixes p ON p.id = ia.prefix_id
-                WHERE ia.address = ? OR ia.ip_address = ?
+                LEFT JOIN devices d ON d.id = ia.device_id
+                WHERE {' AND '.join(ipam_where)}
                 LIMIT 50
                 """,
-                (address, address),
+                tuple(ipam_params),
             ).fetchall()]
         topology = []
         if device_id:
-            topology = [dict(row) for row in conn.execute(
-                """
-                SELECT id, source_device_id, source_hostname, source_port,
-                       target_device_id, target_hostname, target_port,
-                       confidence, status, last_seen
-                FROM topology_links
-                WHERE source_device_id = ? OR target_device_id = ?
-                ORDER BY confidence DESC, last_seen DESC
-                LIMIT 100
-                """,
-                (device_id, device_id),
-            ).fetchall()]
+            device_allowed = True
+            if scope is not None:
+                dev_where = ["d.id = ?"]
+                dev_params_check: list[Any] = [device_id]
+                dev_pred, dp = device_scope_predicate(scope, device_alias="d")
+                if dev_pred:
+                    dev_where.append(dev_pred)
+                    dev_params_check.extend(dp)
+                if scope.tenant_id:
+                    dev_where.append("COALESCE(d.tenant_id, 'tenant-default') = ?")
+                    dev_params_check.append(scope.tenant_id)
+                device_allowed = conn.execute(
+                    f"SELECT d.id FROM devices d WHERE {' AND '.join(dev_where)}",
+                    tuple(dev_params_check),
+                ).fetchone() is not None
+            if device_allowed:
+                topo_where = ["(tl.source_device_id = ? OR tl.target_device_id = ?)"]
+                topo_params: list[Any] = [device_id, device_id]
+                if scope is not None:
+                    sd_pred, sd_params = device_scope_predicate(scope, device_alias="sd")
+                    td_pred, td_params = device_scope_predicate(scope, device_alias="td")
+                    if sd_pred:
+                        topo_where.append(f"(sd.id IS NULL OR {sd_pred})")
+                        topo_params.extend(sd_params)
+                    if td_pred:
+                        topo_where.append(f"(td.id IS NULL OR {td_pred})")
+                        topo_params.extend(td_params)
+                    if scope.tenant_id:
+                        topo_where.append("(sd.id IS NULL OR COALESCE(sd.tenant_id, 'tenant-default') = ?)")
+                        topo_params.append(scope.tenant_id)
+                        topo_where.append("(td.id IS NULL OR COALESCE(td.tenant_id, 'tenant-default') = ?)")
+                        topo_params.append(scope.tenant_id)
+                topology = [dict(row) for row in conn.execute(
+                    f"""
+                    SELECT tl.id, tl.source_device_id, tl.source_hostname, tl.source_port,
+                           tl.target_device_id, tl.target_hostname, tl.target_port,
+                           tl.confidence, tl.status, tl.last_seen
+                    FROM topology_links tl
+                    LEFT JOIN devices sd ON sd.id = tl.source_device_id
+                    LEFT JOIN devices td ON td.id = tl.target_device_id
+                    WHERE {' AND '.join(topo_where)}
+                    ORDER BY tl.confidence DESC, tl.last_seen DESC
+                    LIMIT 100
+                    """,
+                    tuple(topo_params),
+                ).fetchall()]
         return {"ipam": ipam, "topology": topology}
     finally:
         conn.close()
@@ -255,9 +318,16 @@ def create_compliance_rule_from_search( body: SearchComplianceRuleRequest,  user
     rule_id = str(uuid.uuid4())
     now = _now()
     pattern = body.query
+    import re
     if search_type != "REGEX":
-        import re
         pattern = re.escape(body.query)
+    else:
+        if user.get("role") != "Administrator":
+            raise HTTPException(status_code=403, detail="正则合规规则仅管理员可创建")
+        try:
+            re.compile(pattern)
+        except re.error as exc:
+            raise HTTPException(status_code=422, detail=f"无效的正则表达式: {exc}") from exc
     conn = get_db_connection()
     try:
         conn.execute(
@@ -275,6 +345,7 @@ def create_compliance_rule_from_search( body: SearchComplianceRuleRequest,  user
                 user.get("username") or "", now, now,
             ),
         )
+        conn.execute("DELETE FROM config_diff_cache")
         conn.commit()
         return {"id": rule_id, "success": True, "rule_type": body.rule_type}
     finally:
@@ -378,6 +449,8 @@ def export_config_search(
     user=require_permission("configuration", "export"),
 ):
     search_type, scope = _validate_search_options(body.search_type, body.scope)
+    if search_type == "REGEX" and user.get("role") != "Administrator":
+        raise HTTPException(status_code=403, detail="正则配置搜索仅管理员可用")
     try:
         payload = search_configurations(
             query=body.query,
@@ -389,6 +462,7 @@ def export_config_search(
             context_lines=body.context_lines,
             include_sensitive=False,
             actor_username=str(user.get("username") or ""),
+            user=user,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

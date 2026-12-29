@@ -4,6 +4,7 @@ import { apiRequest } from '../../api/http';
 import TagConditionPicker, { hasTagFilterConditions, type TagFilterConfig } from '../../components/TagConditionPicker';
 import { ActionIconButton, ActionIconGroup } from '../../components/ui/ActionIconButton';
 import { useEscapeClose } from '../../hooks/useEscapeClose';
+import { useSystem } from '../../hooks/useSystem';
 import type { Device } from '../../types';
 
 interface BackupScope {
@@ -130,8 +131,10 @@ const ChoicePicker: React.FC<{title: string; choices: Choice[]; selected: string
 
 const BackupPolicyManager: React.FC<BackupPolicyManagerProps> = ({language, devices, getVendorFromPlatform, showToast,}) => {
   const zh = language === 'zh';
+  const { hasModule } = useSystem();
+  const automationAllowed = hasModule('automation');
   const [policies, setPolicies] = useState<BackupPolicy[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(automationAllowed);
   const [expanded, setExpanded] = useState(true);
   const [draft, setDraft] = useState<PolicyDraft | null>(null);
   const [preview, setPreview] = useState<PolicyPreview | null>(null);
@@ -148,6 +151,11 @@ const BackupPolicyManager: React.FC<BackupPolicyManagerProps> = ({language, devi
   const platformChoices = useMemo( () => buildChoices(devices, (device) => device.platform || ''), [devices], );
   const vendorChoices = useMemo(() => buildChoices( devices, (device) => device.vendor || getVendorFromPlatform(device.platform), ), [devices, getVendorFromPlatform]);
   const loadPolicies = useCallback(async () => {
+    if (!automationAllowed) {
+      setPolicies([]);
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     try {
       const response = await apiRequest<{ success: boolean; data: { items: BackupPolicy[] }; }>('/api/configs/backup-policies?page=1&page_size=100');
@@ -157,8 +165,14 @@ const BackupPolicyManager: React.FC<BackupPolicyManagerProps> = ({language, devi
     } finally {
       setLoading(false);
     }
-  }, [showToast]);
-  useEffect(() => { void loadPolicies(); }, [loadPolicies]);
+  }, [automationAllowed, showToast]);
+  useEffect(() => {
+    if (!automationAllowed) {
+      setLoading(false);
+      return;
+    }
+    void loadPolicies();
+  }, [automationAllowed, loadPolicies]);
   const updateDraft = (patch: Partial<PolicyDraft>) => { setDraft((current) => current ? { ...current, ...patch } : current); setPreview(null); };
   const updateScope = (key: keyof BackupScope, values: string[]) => { if (!draft) return; updateDraft({ scope: { ...draft.scope, [key]: values } }); };
   const payloadFromDraft = (value: PolicyDraft) => {
@@ -235,13 +249,15 @@ const BackupPolicyManager: React.FC<BackupPolicyManagerProps> = ({language, devi
           {expanded ? <ChevronUp size={14} className="shrink-0 text-slate-400" /> : <ChevronDown size={14} className="shrink-0 text-slate-400" />}
         </button>
         <div className="flex items-center gap-1.5">
-          <button type="button" onClick={() => void loadPolicies()} className="rounded-lg border border-slate-200 p-1 text-slate-500 hover:bg-slate-50 transition-colors" title={zh ? '刷新' : 'Refresh'}>
+          <button type="button" onClick={() => void loadPolicies()} disabled={!automationAllowed} className="rounded-lg border border-slate-200 p-1 text-slate-500 hover:bg-slate-50 transition-colors disabled:opacity-40" title={!automationAllowed ? (zh ? '需要自动化模块授权' : 'Requires Automation module') : (zh ? '刷新' : 'Refresh')}>
             <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
           </button>
           <button
             type="button"
+            disabled={!automationAllowed}
+            title={!automationAllowed ? (zh ? '需要自动化模块授权' : 'Requires Automation module') : undefined}
             onClick={() => { setDraft(newDraft()); setPreview(null); }}
-            className="inline-flex items-center gap-1 rounded-lg bg-cyan-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-cyan-700 shadow-xs transition-colors"
+            className="inline-flex items-center gap-1 rounded-lg bg-cyan-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-cyan-700 shadow-xs transition-colors disabled:opacity-40"
           >
             <Plus size={13} />{zh ? '新建策略' : 'New Policy'}
           </button>
@@ -249,7 +265,9 @@ const BackupPolicyManager: React.FC<BackupPolicyManagerProps> = ({language, devi
       </div>
       {expanded && (
         <div className="p-3">
-          {loading ? (
+          {!automationAllowed ? (
+            <div className="py-4 text-center text-xs text-slate-400">{zh ? '备份策略调度需要自动化模块授权' : 'Backup policies require the Automation module'}</div>
+          ) : loading ? (
             <div className="flex items-center justify-center gap-2 py-4 text-xs text-slate-400"><Loader2 size={14} className="animate-spin text-cyan-500" />{zh ? '加载策略...' : 'Loading...'}</div>
           ) : (
             <div className="grid gap-2.5 xl:grid-cols-2">

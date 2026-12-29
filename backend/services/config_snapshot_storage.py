@@ -13,6 +13,7 @@ from database import get_db_connection
 from services.storage_service import ( StorageError,  StorageNotFound,  StorageObject,  StorageService,  build_storage_service,  normalize_object_key,)
 LEGACY_BACKUP_ROOT = os.path.join(PROJECT_ROOT, "backup")
 CONFIG_CONTENT_TYPE = "application/octet-stream"
+MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024
 logger = logging.getLogger(__name__)
 
 def _legacy_root() -> str:
@@ -43,12 +44,23 @@ def serialize_s3_config_content(content: str) -> bytes:
     """
     return str(content or "").encode("utf-8")
 
+def _read_bounded_stream(stream: Any, max_bytes: int | None = None) -> bytes:
+    limit = MAX_SNAPSHOT_BYTES if max_bytes is None else max_bytes
+    data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise StorageError(f"Snapshot object exceeds maximum allowed size ({limit} bytes)")
+    return bytes(data)
+
 def deserialize_config_bytes(data: bytes) -> str:
     payload = bytes(data or b"")
     if payload.startswith(b"ENCRYPTED:"):
         payload = _fernet().decrypt(payload[len(b"ENCRYPTED:") :])
     if payload[:2] == b"\x1f\x8b":
-        payload = gzip.decompress(payload)
+        with gzip.GzipFile(fileobj=io.BytesIO(payload)) as gz:
+            decompressed = gz.read(MAX_SNAPSHOT_BYTES + 1)
+        if len(decompressed) > MAX_SNAPSHOT_BYTES:
+            raise ValueError(f"Decompressed snapshot exceeds maximum allowed size ({MAX_SNAPSHOT_BYTES} bytes)")
+        payload = decompressed
     return payload.decode("utf-8", errors="replace")
 
 def legacy_path(file_path: str) -> str:
@@ -60,10 +72,15 @@ def legacy_path(file_path: str) -> str:
     return absolute
 
 def read_legacy_bytes(file_path: str) -> bytes:
+    if not str(file_path or "").strip():
+        return b""
     absolute = legacy_path(file_path)
     try:
         with open(absolute, "rb") as handle:
-            return handle.read()
+            data = handle.read(MAX_SNAPSHOT_BYTES + 1)
+            if len(data) > MAX_SNAPSHOT_BYTES:
+                raise ValueError(f"Legacy snapshot exceeds maximum allowed size ({MAX_SNAPSHOT_BYTES} bytes)")
+            return data
     except FileNotFoundError:
         return b""
 
@@ -169,12 +186,20 @@ def read_snapshot_content(row: Any, *, strict_storage_errors: bool = False) -> s
             return default
     object_key = str(value("object_key") or "").strip()
     storage_status = str(value("storage_status", "LEGACY") or "LEGACY").strip().upper()
+    if storage_status == "ERROR":
+        logger.warning(
+            "[Storage] Config snapshot %s is in ERROR storage state",
+            str(value("id") or "unknown"),
+        )
+        if strict_storage_errors:
+            raise StorageError("Snapshot storage is in ERROR state")
+        return ""
     if object_key and storage_status in {"READY", "UPLOADING", "PENDING"}:
         try:
             service = provider_for_row(row)
             stream = service.get_stream(object_key)
             try:
-                return deserialize_config_bytes(stream.read())
+                return deserialize_config_bytes(_read_bounded_stream(stream))
             finally:
                 stream.close()
         except StorageError as exc:
@@ -188,6 +213,8 @@ def read_snapshot_content(row: Any, *, strict_storage_errors: bool = False) -> s
             return ""
         except (OSError, ValueError) as exc:
             logger.warning( "[Storage] Config snapshot %s object read failed: %s",  str(value("id") or "unknown"),  type(exc).__name__,)
+            if strict_storage_errors:
+                raise StorageError(f"Snapshot object read failed: {type(exc).__name__}") from exc
             return ""
     return read_legacy_content(str(value("file_path") or ""))
 
@@ -217,6 +244,24 @@ def put_legacy_snapshot( *,  snapshot_id: str,  file_path: str,  service: Storag
     key = normalize_object_key(f"legacy/{snapshot_id}.cfg.enc")
     return storage.put_stream(key, io.BytesIO(payload), CONFIG_CONTENT_TYPE)
 
+def _delete_spool_file(spool_path: str) -> None:
+    raw = str(spool_path or "").strip()
+    if not raw:
+        return
+    spool_root = (Path(settings.STORAGE_SPOOL_ROOT).expanduser().resolve() / "config").resolve()
+    candidate = Path(raw).expanduser().resolve()
+    try:
+        in_root = os.path.commonpath((str(spool_root), str(candidate))) == str(spool_root) and candidate != spool_root
+    except ValueError:
+        in_root = False
+    if not in_root:
+        raise ValueError("Spool path escapes the config spool root")
+    try:
+        if candidate.is_file():
+            candidate.unlink()
+    except FileNotFoundError:
+        pass
+
 def delete_snapshot_object(row: Any) -> None:
     def value(name: str, default: Any = ""):
         if isinstance(row, dict):
@@ -227,9 +272,16 @@ def delete_snapshot_object(row: Any) -> None:
             return default
     object_key = str(value("object_key") or "").strip()
     storage_status = str(value("storage_status", "LEGACY") or "LEGACY").strip().upper()
+    spool_path = str(value("storage_spool_path") or "").strip()
     if object_key and storage_status in {"READY", "UPLOADING", "PENDING", "ERROR"}:
-        provider_for_row(row).delete(object_key)
+        try:
+            provider_for_row(row).delete(object_key)
+        finally:
+            if spool_path:
+                _delete_spool_file(spool_path)
         return
+    if spool_path:
+        _delete_spool_file(spool_path)
     file_path = str(value("file_path") or "")
     if file_path:
         delete_legacy_file(file_path)

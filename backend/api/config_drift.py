@@ -9,12 +9,70 @@ import threading
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 from fastapi import APIRouter, HTTPException, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from database import get_db_connection
 from core.rbac import enforce_resource_scope, require_role
+from services.config_search_service import redact_config_line
 from services.config_snapshot_storage import read_snapshot_content
 from services.rack_scope_service import allowed_resource_scope, device_scope_predicate, enforce_device_site_scope
+from services.storage_service import StorageError, StorageNotFound
 logger = logging.getLogger(__name__)
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+def _parse_utc(value: Any) -> datetime | None:
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value).replace('Z', '+00:00'))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
+    except (TypeError, ValueError):
+        return None
+
+def _is_admin(user: Any) -> bool:
+    return isinstance(user, dict) and user.get('role') == 'Administrator'
+
+def _redact_text(content: str) -> str:
+    return '\n'.join(redact_config_line(line) for line in str(content or '').split('\n'))
+
+def _drift_device_scope_sql(conn, user: Any, *, action: str = 'view', alias: str = 'd') -> tuple[str, list[Any]]:
+    if not isinstance(user, dict):
+        return '1 = 0', []
+    if _is_admin(user):
+        return '', []
+    scope = allowed_resource_scope(conn, user, 'asset', action)
+    device_filter, device_params = device_scope_predicate(scope, device_alias=alias)
+    clauses: list[str] = []
+    params: list[Any] = []
+    if device_filter:
+        clauses.append(device_filter)
+        params.extend(device_params)
+    if scope.tenant_id:
+        clauses.append(f"COALESCE({alias}.tenant_id, 'tenant-default') = ?")
+        params.append(scope.tenant_id)
+    return ' AND '.join(clauses), params
+
+def _require_device_in_scope(conn, user: Any, device_id: str, *, action: str = 'view') -> dict[str, Any]:
+    scope_sql, scope_params = _drift_device_scope_sql(conn, user, action=action, alias='d')
+    where = 'd.id = ?' + (f' AND ({scope_sql})' if scope_sql else '')
+    row = conn.execute(
+        f'SELECT d.id, d.hostname, d.ip_address, d.platform, d.status FROM devices d WHERE {where}',
+        tuple([device_id, *scope_params]),
+    ).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail='Device not found')
+    return dict(row)
+
+def _read_snapshot_strict(row: Any) -> str:
+    try:
+        return read_snapshot_content(row, strict_storage_errors=True)
+    except StorageNotFound as exc:
+        raise HTTPException(status_code=404, detail='Snapshot object not found') from exc
+    except StorageError as exc:
+        raise HTTPException(status_code=503, detail='Snapshot storage unavailable') from exc
 # ──────────────────────────────────────────────────────────────────────
 # Drift scan execution
 # ──────────────────────────────────────────────────────────────────────
@@ -41,14 +99,18 @@ def _run_drift_scan_sync():
             SELECT DISTINCT cs.device_id, cs.hostname, d.ip_address, d.platform, d.status
             FROM config_snapshots cs
             LEFT JOIN devices d ON d.id = cs.device_id
+            WHERE COALESCE(cs.config_type, 'running') = 'running'
+              AND COALESCE(cs.integrity_status, 'unknown') NOT IN ('invalid', 'corrupt')
         ''').fetchall()
-        now_iso = datetime.utcnow().isoformat()
+        now_iso = _utc_now_iso()
         for dev in devices:
             device_id = dev['device_id']
             snaps = conn.execute('''
                 SELECT *
                 FROM config_snapshots
                 WHERE device_id = ?
+                  AND COALESCE(config_type, 'running') = 'running'
+                  AND COALESCE(integrity_status, 'unknown') NOT IN ('invalid', 'corrupt')
                 ORDER BY timestamp DESC
                 LIMIT 2
             ''', (device_id,)).fetchall()
@@ -111,7 +173,7 @@ def _run_drift_scan_sync():
             pass
         with _drift_scan_lock:
             _drift_scan_in_progress['running'] = False
-            _drift_scan_in_progress['finished_at'] = datetime.utcnow().isoformat()
+            _drift_scan_in_progress['finished_at'] = _utc_now_iso()
 
 def _kick_off_drift_scan() -> bool:
     """Start a drift scan in a daemon thread if one isn't already running.
@@ -120,7 +182,7 @@ def _kick_off_drift_scan() -> bool:
         if _drift_scan_in_progress['running']:
             return False
         _drift_scan_in_progress['running'] = True
-        _drift_scan_in_progress['started_at'] = datetime.utcnow().isoformat()
+        _drift_scan_in_progress['started_at'] = _utc_now_iso()
         _drift_scan_in_progress['finished_at'] = None
     threading.Thread(target=_run_drift_scan_sync, daemon=True, name='drift-scan').start()
     return True
@@ -179,11 +241,6 @@ def _read_cached_drift_results(user: dict | None = None, site_id: str = 'all') -
              ORDER BY r.checked_at DESC
         ''', tuple(params)).fetchall()
         return [dict(row) for row in rows]
-    except HTTPException:
-        raise
-    except Exception as exc:
-        logger.debug("[drift] failed reading cached results: %s", exc)
-        return []
     finally:
         try:
             conn.close()
@@ -326,11 +383,14 @@ def scan_all_devices( force: bool = False,  site_id: str = Query(default='all'),
             needs_refresh = True
         else:
             try:
-                latest = max( (datetime.fromisoformat(r['checked_at']) for r in cached if r.get('checked_at')),  default=None,)
+                latest = max(
+                    (parsed for r in cached if (parsed := _parse_utc(r.get('checked_at'))) is not None),
+                    default=None,
+                )
                 if latest is None:
                     needs_refresh = True
                 else:
-                    age_seconds = (datetime.utcnow() - latest).total_seconds()
+                    age_seconds = (datetime.now(timezone.utc) - latest).total_seconds()
                     if age_seconds > 600:  # 10 minutes
                         needs_refresh = True
             except Exception:
@@ -374,10 +434,12 @@ def get_device_diff(
     baseline_id: Optional[str] = None,
     current_id: Optional[str] = None,
     mode: str = Query(default='normalized', pattern='^(raw|normalized)$'),
+    user=require_role('Viewer'),
 ):
     """Get detailed line-by-line diff between two snapshots of a device."""
     conn = get_db_connection()
     try:
+        _require_device_in_scope(conn, user, device_id, action='view')
         if not baseline_id or not current_id:
             # Use the designated baseline when present; otherwise compare the
             # two latest snapshots for backwards compatibility.
@@ -385,6 +447,8 @@ def get_device_diff(
                 SELECT *
                 FROM config_snapshots
                 WHERE device_id = ?
+                  AND COALESCE(config_type, 'running') = 'running'
+                  AND COALESCE(integrity_status, 'unknown') NOT IN ('invalid', 'corrupt')
                 ORDER BY timestamp DESC
                 LIMIT 2
             ''', (device_id,)).fetchall()
@@ -420,13 +484,18 @@ def get_device_diff(
             baseline_source = 'explicit'
     finally:
         conn.close()
-    baseline_content = read_snapshot_content(baseline_snap)
-    current_content = read_snapshot_content(current_snap)
+    baseline_content = _read_snapshot_strict(baseline_snap)
+    current_content = _read_snapshot_strict(current_snap)
+    redacted = not _is_admin(user)
+    if mode == 'raw' and redacted:
+        baseline_content = _redact_text(baseline_content)
+        current_content = _redact_text(current_content)
     diff_result = _compute_diff( baseline_content,  current_content,  normalize=mode == 'normalized',)
     return {
         'device_id': device_id,
         'hostname': current_snap.get('hostname', ''),
         'mode': mode,
+        'redacted': redacted,
         'baseline_source': baseline_source,
         'baseline': { 'id': baseline_snap['id'],  'timestamp': baseline_snap.get('timestamp', ''),  'trigger': baseline_snap.get('trigger', ''),},
         'current': { 'id': current_snap['id'],  'timestamp': current_snap.get('timestamp', ''),  'trigger': current_snap.get('trigger', ''),},
@@ -434,10 +503,11 @@ def get_device_diff(
     }
 
 @router.get('/config-drift/device/{device_id}/snapshots')
-def list_device_snapshots(device_id: str):
+def list_device_snapshots(device_id: str, user=require_role('Viewer')):
     """List all config snapshots for a device (for picking baseline/current)."""
     conn = get_db_connection()
     try:
+        _require_device_in_scope(conn, user, device_id, action='view')
         rows = conn.execute('''
             SELECT cs.id, cs.hostname, cs.vendor, cs.timestamp, cs.trigger, cs.author,
                    cs.tag, cs.size, cs.integrity_status, cs.validation_status,
@@ -464,6 +534,7 @@ class BaselineRequest(BaseModel):
 def set_device_baseline( device_id: str,  body: BaselineRequest,  user=require_role('Operator'),):
     conn = get_db_connection()
     try:
+        _require_device_in_scope(conn, user, device_id, action='update')
         snapshot = conn.execute( "SELECT id FROM config_snapshots WHERE id = ? AND device_id = ?",  (body.snapshot_id, device_id),).fetchone()
         if not snapshot:
             raise HTTPException(status_code=404, detail='Snapshot not found for device')
@@ -478,7 +549,7 @@ def set_device_baseline( device_id: str,  body: BaselineRequest,  user=require_r
               set_by = excluded.set_by,
               set_at = excluded.set_at
             """,
-            ( f"baseline-{uuid.uuid4().hex[:16]}",  device_id,  body.snapshot_id,  body.description.strip(),  user.get('username', ''),  datetime.now().isoformat(),),
+            ( f"baseline-{uuid.uuid4().hex[:16]}",  device_id,  body.snapshot_id,  body.description.strip(),  user.get('username', ''),  _utc_now_iso(),),
         )
         conn.commit()
         return {'success': True, 'device_id': device_id, 'snapshot_id': body.snapshot_id}
@@ -486,9 +557,10 @@ def set_device_baseline( device_id: str,  body: BaselineRequest,  user=require_r
         conn.close()
 
 @router.delete('/config-drift/device/{device_id}/baseline')
-def clear_device_baseline(device_id: str, _user=require_role('Operator')):
+def clear_device_baseline(device_id: str, user=require_role('Operator')):
     conn = get_db_connection()
     try:
+        _require_device_in_scope(conn, user, device_id, action='update')
         cursor = conn.execute( "DELETE FROM config_baselines WHERE device_id = ? AND config_type = 'running'",  (device_id,),)
         conn.commit()
         return {'success': True, 'deleted': bool(getattr(cursor, 'rowcount', 0))}
@@ -499,35 +571,37 @@ class RollbackRequest(BaseModel):
     device_id: str
     snapshot_id: str
     selected_lines: list[int] = []  # empty = full rollback
+    mode: str = Field(default='normalized', pattern='^(raw|normalized)$')
 
 @router.post('/config-drift/rollback-preview')
-def rollback_preview(body: RollbackRequest):
+def rollback_preview(body: RollbackRequest, user=require_role('Viewer')):
     """Preview what commands would be applied to rollback to a snapshot.
     If selected_lines is empty, returns the full baseline config.
     If selected_lines is provided, returns only the selected removed lines as commands to re-apply."""
     conn = get_db_connection()
     try:
+        device = _require_device_in_scope(conn, user, body.device_id, action='view')
         snap = conn.execute('SELECT * FROM config_snapshots WHERE id = ?', (body.snapshot_id,)).fetchone()
         if not snap:
             raise HTTPException(status_code=404, detail='Snapshot not found')
         if str(snap['device_id'] or '') != str(body.device_id):
             raise HTTPException(status_code=400, detail='Snapshot does not belong to the requested device')
-        device = conn.execute( 'SELECT id, hostname, ip_address, platform, status FROM devices WHERE id = ?',  (body.device_id,),).fetchone()
-        if not device:
-            raise HTTPException(status_code=404, detail='Device not found')
-        # Get current (latest) snapshot
+        # Get current (latest valid running) snapshot
         current = conn.execute('''
             SELECT * FROM config_snapshots
             WHERE device_id = ?
+              AND COALESCE(config_type, 'running') = 'running'
+              AND COALESCE(integrity_status, 'unknown') NOT IN ('invalid', 'corrupt')
             ORDER BY timestamp DESC
             LIMIT 1
         ''', (body.device_id,)).fetchone()
     finally:
         conn.close()
-    baseline_content = read_snapshot_content(snap)
-    current_content = read_snapshot_content(current) if current else ''
+    baseline_content = _read_snapshot_strict(snap)
+    current_content = _read_snapshot_strict(current) if current else ''
     if not baseline_content:
         raise HTTPException(status_code=400, detail='Cannot read baseline snapshot')
+    redacted = not _is_admin(user)
     from api.change_orders.helpers import scan_change_commands
     blockers = []
     if (snap['integrity_status'] or 'unknown') != 'verified':
@@ -537,10 +611,12 @@ def rollback_preview(body: RollbackRequest):
     if str(device['status'] or '').lower() not in {'online', 'active'}:
         blockers.append('设备当前不是在线状态')
     if not body.selected_lines:
-        preview_lines = baseline_content.splitlines()
+        raw_lines = baseline_content.splitlines()
+        preview_lines = [redact_config_line(line) for line in raw_lines] if redacted else raw_lines
         guard = scan_change_commands(preview_lines, device['platform'] or '')
         return {
             'mode': 'full',
+            'redacted': redacted,
             'plan_id': f"recovery-{uuid.uuid4().hex}",
             'commands': preview_lines,
             'line_count': len(preview_lines),
@@ -556,7 +632,9 @@ def rollback_preview(body: RollbackRequest):
             'warning': '全量配置不能作为逐行 CLI 直接下发；必须由厂商恢复驱动、审批工单和 Recovery Guard 执行。',
         }
     # Selective rollback — compute diff and pick specific removed lines
-    diff_result = _compute_diff(current_content, baseline_content)
+    diff_baseline = _redact_text(baseline_content) if (body.mode == 'raw' and redacted) else baseline_content
+    diff_current = _redact_text(current_content) if (body.mode == 'raw' and redacted) else current_content
+    diff_result = _compute_diff(diff_current, diff_baseline, normalize=(body.mode == 'normalized'))
     all_add_lines = []
     line_idx = 0
     for block in diff_result['blocks']:
@@ -564,10 +642,13 @@ def rollback_preview(body: RollbackRequest):
             if dl['type'] == 'add':
                 line_idx += 1
                 if line_idx in body.selected_lines:
-                    all_add_lines.append(dl['content'].rstrip())
+                    line_text = dl['content'].rstrip()
+                    all_add_lines.append(redact_config_line(line_text) if redacted else line_text)
     guard = scan_change_commands(all_add_lines, device['platform'] or '')
     return {
         'mode': 'selective',
+        'diff_mode': body.mode,
+        'redacted': redacted,
         'plan_id': f"recovery-{uuid.uuid4().hex}",
         'commands': all_add_lines,
         'line_count': len(all_add_lines),
@@ -583,20 +664,30 @@ def rollback_preview(body: RollbackRequest):
     }
 
 @router.get('/config-drift/history')
-def drift_history(device_id: Optional[str] = None, limit: int = 100):
+def drift_history(
+    device_id: Optional[str] = None,
+    limit: int = Query(default=100, ge=1, le=500),
+    user=require_role('Viewer'),
+):
     """Get historical drift scan results."""
     conn = get_db_connection()
     try:
-        sql = '''
+        where_clauses: list[str] = []
+        params: list[Any] = []
+        if device_id:
+            where_clauses.append('dr.device_id = ?')
+            params.append(device_id)
+        scope_sql, scope_params = _drift_device_scope_sql(conn, user, action='view', alias='d')
+        if scope_sql:
+            where_clauses.append(f'(d.id IS NOT NULL AND ({scope_sql}))')
+            params.extend(scope_params)
+        where_sql = f" WHERE {' AND '.join(where_clauses)}" if where_clauses else ''
+        sql = f'''
             SELECT dr.*, d.ip_address, d.platform
             FROM config_drift_results dr
-            LEFT JOIN devices d ON d.id = dr.device_id
+            LEFT JOIN devices d ON d.id = dr.device_id{where_sql}
+            ORDER BY dr.checked_at DESC LIMIT ?
         '''
-        params = []
-        if device_id:
-            sql += ' WHERE dr.device_id = ?'
-            params.append(device_id)
-        sql += ' ORDER BY dr.checked_at DESC LIMIT ?'
         params.append(limit)
         rows = conn.execute(sql, tuple(params)).fetchall()
         return [dict(r) for r in rows]

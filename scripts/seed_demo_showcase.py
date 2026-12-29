@@ -745,7 +745,7 @@ def seed_demo_data(conn, *, dry_run: bool = False) -> dict[str, int]:
     collector_rows = [
         (f"{PREFIX}col-{sid}", f"{scode}-采集器-01", f"DEMO-COL-{sid}", f"{PREFIX}site-{sid}", "REMOTE", "ONLINE", 1,
          f"10.200.{10 + i * 10}.5", f"http://10.200.{10 + i * 10}.5:8428/api/v1/write", now_iso, 12, now_iso, "applied",
-         16, 4096, "1.10.0", "1.103.0", "0.26.0", now_iso, now_iso)
+         16, 4096, "1.11.0", "1.103.0", "0.26.0", now_iso, now_iso)
         for i, (sid, scode, *_) in enumerate(SITE_SPECS)
     ]
     plan_mon_rows = [

@@ -261,6 +261,19 @@ def _defaulted_variables(ast) -> set[str]:
             names.add(target.name)
     return names
 
+class _RenderedTooLargeError(Exception):
+    pass
+
+def _render_bounded(template, context: dict[str, Any], max_chars: int = MAX_RENDERED_CHARS) -> str:
+    chunks: list[str] = []
+    total = 0
+    for chunk in template.generate(context):
+        total += len(chunk)
+        if total > max_chars:
+            raise _RenderedTooLargeError(f"渲染结果超过 {max_chars} 字符限制")
+        chunks.append(chunk)
+    return "".join(chunks)
+
 def validate_template(
     content: str,
     *,
@@ -271,6 +284,7 @@ def validate_template(
     rollback: str = "",
 ) -> dict:
     source = str(content or "")
+    rollback_source = str(rollback or "")
     issues: list[dict] = []
     warnings: list[dict] = []
     vendor_key = _vendor_key(vendor, platform)
@@ -279,6 +293,8 @@ def validate_template(
         issues.append({"code": "empty_template", "severity": "error", "message": "模板内容为空"})
     if len(source) > MAX_TEMPLATE_CHARS:
         issues.append({  "code": "template_too_large",  "severity": "error",  "message": f"模板超过 {MAX_TEMPLATE_CHARS} 字符限制", })
+    if len(rollback_source) > MAX_TEMPLATE_CHARS:
+        issues.append({  "code": "rollback_too_large",  "severity": "error",  "message": f"回滚模板超过 {MAX_TEMPLATE_CHARS} 字符限制", })
     if issues:
         return {
             "valid": False,
@@ -361,18 +377,27 @@ def validate_template(
         issues.append({  "code": "missing_variables",  "severity": "error",  "message": f"未赋值变量: {', '.join(missing)}",  "variables": missing, })
     else:
         try:
-            rendered = template.render(context)
+            rendered = _render_bounded(template, context, MAX_RENDERED_CHARS)
             if rollback_template is not None:
-                rendered_rollback = rollback_template.render(context)
-            if len(rendered) > MAX_RENDERED_CHARS:
-                issues.append({  "code": "rendered_too_large",  "severity": "error",  "message": f"渲染结果超过 {MAX_RENDERED_CHARS} 字符限制", })
-                render_valid = False
-        except (UndefinedError, SecurityError, TemplateError) as exc:
+                rendered_rollback = _render_bounded(rollback_template, context, MAX_RENDERED_CHARS)
+        except _RenderedTooLargeError as exc:
+            issues.append({  "code": "rendered_too_large",  "severity": "error",  "message": str(exc), })
+            render_valid = False
+            rendered = ""
+            rendered_rollback = ""
+        except (UndefinedError, SecurityError, TemplateError, ValueError, TypeError, ZeroDivisionError, OverflowError) as exc:
             issues.append({  "code": "render_failed",  "severity": "error",  "message": str(exc), })
             render_valid = False
     risks = _risk_items(rendered) if render_valid else []
+    if render_valid and rendered_rollback:
+        for item in _risk_items(rendered_rollback):
+            risks.append({**item, "source": "rollback"})
     if render_valid:
         warnings.extend(_vendor_family_warnings(rendered, vendor_key))
+        if rendered_rollback:
+            for warning in _vendor_family_warnings(rendered_rollback, vendor_key):
+                if not any(existing.get("code") == warning["code"] for existing in warnings):
+                    warnings.append(warning)
     if risks:
         warnings.append({  "code": "risky_commands",  "severity": "warning",  "message": f"检测到 {len(risks)} 条高风险命令，请走审批并准备回滚方案", })
     if risks and not str(rollback or "").strip():

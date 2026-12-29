@@ -39,7 +39,7 @@ interface ConfigState {
 }
 
 export const useConfigStore = create<ConfigState>((set) => ({
-  retentionDays: 365,
+  retentionDays: 90,
   setRetentionDays: (val) => set((state) => ({ retentionDays: typeof val === 'function' ? val(state.retentionDays) : val })),
   retentionMaxPerDevice: 30,
   setRetentionMaxPerDevice: (val) => set((state) => ({ retentionMaxPerDevice: typeof val === 'function' ? val(state.retentionMaxPerDevice) : val })),

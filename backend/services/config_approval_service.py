@@ -241,10 +241,10 @@ def _approval_methods_for_user(connection, approver: dict) -> list[str]:
         methods.append('feishu')
     return methods
 
-def _approver_scope_allowed(approver: dict, requester_tenant_id: str | None) -> bool:
+def _approver_scope_allowed(approver: dict, requester_tenant_id: str | None, *, conn=None) -> bool:
     """Keep role/action and resource grants while applying the active tenant policy."""
     tenant_id = _normalized_tenant_id(requester_tenant_id)
-    return ( authorize_resource(approver, 'pam', 'approve', tenant_id=tenant_id)  or authorize_resource(approver, 'pam', 'approve'))
+    return authorize_resource(approver, 'pam', 'approve', tenant_id=tenant_id, conn=conn)
 
 def list_approvers_with_methods( requester_tenant_id: str,  *,  requester_id: str,) -> list[dict]:
     """Return eligible approvers except the requester; never expose secrets or addresses."""
@@ -267,9 +267,9 @@ def list_approvers_with_methods( requester_tenant_id: str,  *,  requester_id: st
             approver = dict(row)
             if str(approver.get('id') or '').strip() == stable_requester_id:
                 continue
-            if not resource_action_allowed(approver, 'pam', 'approve'):
+            if not resource_action_allowed(approver, 'pam', 'approve', conn=conn):
                 continue
-            if not _approver_scope_allowed(approver, requester_tenant_id):
+            if not _approver_scope_allowed(approver, requester_tenant_id, conn=conn):
                 continue
             methods = _approval_methods_for_user(conn, approver)
             if methods:
@@ -284,7 +284,7 @@ def list_approvers_with_methods( requester_tenant_id: str,  *,  requester_id: st
     finally:
         conn.close()
 
-def _get_approver_for_request( approver_username: str,  requester_id: str | None,  requester_username: str,  requester_tenant_id: str | None,) -> tuple[dict | None, str | None]:
+def _get_approver_for_request( approver_username: str,  requester_id: str | None,  requester_username: str,  requester_tenant_id: str | None,) -> tuple[dict | None, str | None, str | None]:
     conn = get_db_connection()
     try:
         approver_row = conn.execute(
@@ -296,10 +296,10 @@ def _get_approver_for_request( approver_username: str,  requester_id: str | None
             (approver_username,),
         ).fetchone()
         if not approver_row:
-            return None, '所选审批人不存在'
+            return None, None, '所选审批人不存在'
         approver = dict(approver_row)
-        if approver.get('status') != 'active' or not resource_action_allowed(approver, 'pam', 'approve'):
-            return None, '所选审批人账号未启用或不具备审批权限'
+        if approver.get('status') != 'active' or not resource_action_allowed(approver, 'pam', 'approve', conn=conn):
+            return None, None, '所选审批人账号未启用或不具备审批权限'
         requester = None
         if requester_id:
             requester_row = conn.execute( "SELECT id, username, status, tenant_id FROM users WHERE id = ?",  (requester_id,),).fetchone()
@@ -308,22 +308,22 @@ def _get_approver_for_request( approver_username: str,  requester_id: str | None
             requester_row = conn.execute( "SELECT id, username, status, tenant_id FROM users WHERE username = ?",  (requester_username,),).fetchone()
             requester = dict(requester_row) if requester_row else None
         if (requester_id or requester_username) and requester is None:
-            return None, '当前操作账号无法核验，无法发起审批'
+            return None, None, '当前操作账号无法核验，无法发起审批'
         if not requester_id or not str(requester.get('id') if requester else '').strip():
-            return None, '审批申请必须绑定当前登录账号的稳定用户标识'
+            return None, None, '审批申请必须绑定当前登录账号的稳定用户标识'
         if requester is not None:
             if requester.get('status') != 'active':
-                return None, '当前操作账号已停用，无法发起审批'
+                return None, None, '当前操作账号已停用，无法发起审批'
             if str(requester.get('username') or '') != requester_username:
-                return None, '审批申请人与当前登录账号不一致'
+                return None, None, '审批申请人与当前登录账号不一致'
             requester_tenant_id = str(requester.get('tenant_id') or '')
         if str(approver.get('id') or '') == str(requester_id or ''):
-            return None, '申请人不能审批自己的请求'
+            return None, None, '申请人不能审批自己的请求'
         if TENANT_ISOLATION_ENABLED and not str(requester_tenant_id or '').strip():
-            return None, '审批申请人未分配租户，无法发起审批'
-        if not _approver_scope_allowed(approver, requester_tenant_id):
-            return None, '所选审批人没有当前租户或全局审批授权'
-        return approver, None
+            return None, None, '审批申请人未分配租户，无法发起审批'
+        if not _approver_scope_allowed(approver, requester_tenant_id, conn=conn):
+            return None, None, '所选审批人没有当前租户或全局审批授权'
+        return approver, requester_tenant_id, None
     finally:
         conn.close()
 
@@ -358,12 +358,12 @@ def request_approval(
         return None, '不支持的审批验证方式'
     normalized_type = str(approval_type or 'config').strip() or 'config'
     binding_hash = approval_manifest_hash(operation_manifest)
-    if normalized_type in {'config', 'scheduled_job', 'scheduled_job_delete', 'execution_plan'} and not binding_hash:
+    if not binding_hash:
         return None, '审批申请缺少需要绑定的操作范围，请重新填写并申请'
     manifest_display = _approval_manifest_display(operation_manifest)
     if len(manifest_display) > 12000:
         return None, '审批操作清单过长，无法安全展示；请缩小本次设备或命令范围后重新申请'
-    approver, err = _get_approver_for_request( approver_username,  requester_id,  requester_username,  requester_tenant_id,)
+    approver, verified_requester_tenant_id, err = _get_approver_for_request( approver_username,  requester_id,  requester_username,  requester_tenant_id,)
     if err:
         return None, err
     conn = get_db_connection()
@@ -390,7 +390,7 @@ def request_approval(
         'approver': approver_username,
         'requester_id': str(requester_id or ''),
         'requester': requester_username,
-        'requester_tenant_id': tenant_id_for_write( requested=requester_tenant_id or approver.get('tenant_id'),),
+        'requester_tenant_id': tenant_id_for_write( requested=verified_requester_tenant_id or approver.get('tenant_id'),),
         'config_reason': config_reason,
         # Client-supplied display fields can misrepresent the approved action.
         # Notifications below are rendered from the canonical bound manifest.
@@ -495,15 +495,25 @@ def request_approval(
         if 'timed out' in resp.lower() or 'timeout' in resp.lower():
             return None, "飞书服务连接超时，请检查网络后重试 / Feishu connection timed out, please retry"
         return None, f"Failed to send approval code via Feishu: {resp[:200]}"
-    # 检查飞书返回 code
+    # 检查飞书返回 code（非合法 JSON 或缺少状态码时 fail-closed）
     try:
         body = json.loads(resp)
-        code_val = body.get('code') if 'code' in body else body.get('StatusCode', 0)
-        if code_val != 0:
-            _revoke_approval(approval_token)
-            return None, f"Feishu API error code={code_val}"
-    except Exception:
-        pass
+    except (TypeError, ValueError):
+        _revoke_approval(approval_token)
+        return None, "Feishu API returned invalid JSON response"
+    if not isinstance(body, dict):
+        _revoke_approval(approval_token)
+        return None, "Feishu API returned unexpected response format"
+    if 'code' in body:
+        code_val = body.get('code')
+    elif 'StatusCode' in body:
+        code_val = body.get('StatusCode')
+    else:
+        _revoke_approval(approval_token)
+        return None, "Feishu API response missing status code"
+    if code_val != 0:
+        _revoke_approval(approval_token)
+        return None, f"Feishu API error code={code_val}"
     logger.info( "[ConfigApproval] Feishu code sent for approver_id=%s requester_id=%s type=%s",  record['approver_id'], record['requester_id'], record['approval_type'],)
     return approval_token, None
 
@@ -564,7 +574,7 @@ def verify_code(
             (record.get('approver_id'),),
         ).fetchone()
         approver = dict(approver_row) if approver_row else {}
-        if ( not approver  or approver.get('status') != 'active'  or not _approver_scope_allowed(approver, str(record.get('requester_tenant_id') or ''))):
+        if ( not approver  or approver.get('status') != 'active'  or not _approver_scope_allowed(approver, str(record.get('requester_tenant_id') or ''), conn=conn)):
             conn.execute("UPDATE config_approval_requests SET status = 'revoked' WHERE token_hash = ?", (token_hash,))
             conn.commit()
             return False, '审批人当前已停用或已撤销审批授权，请重新申请'
@@ -672,7 +682,7 @@ def consume_approval(
             not approver
             or approver.get('status') != 'active'
             or str(approver.get('id') or '') == str(record.get('requester_id') or '')
-            or not _approver_scope_allowed(approver, bound_tenant)
+            or not _approver_scope_allowed(approver, bound_tenant, conn=conn)
         ):
             conn.execute("UPDATE config_approval_requests SET status = 'revoked' WHERE token_hash = ?", (token_hash,))
             conn.commit()

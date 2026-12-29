@@ -12,7 +12,7 @@ const backupSummary = { status: 'ready', failed_devices: 5, run_id: 'batch-1', a
 const automationSummary = { status: 'ready', failed_count: 2, window_hours: 24, as_of: '2026-12-03T02:57:00+00:00' };
 const platformSnapshot = { status: 'healthy', metrics_available: true, cpu_percent: 0, memory_percent: 50, disk_percent: 20, updated_at: new Date().toISOString() };
 const fullSystemInfo = {
-  version: '1.10.0',
+  version: '1.11.0',
   edition: 'Enterprise',
   build_date: '2026-12-22',
   project_name: 'Nexora',
@@ -24,7 +24,7 @@ const fullSystemInfo = {
     customer_id: 'test',
     edition: 'Enterprise',
     expiration_date: null,
-    current_version: '1.10.0',
+    current_version: '1.11.0',
     modules: ['cmdb', 'monitoring', 'config_basic', 'terminal_basic', 'dcim', 'ai', 'ipam', 'topology', 'automation', 'pam', 'enterprise'],
   },
 };

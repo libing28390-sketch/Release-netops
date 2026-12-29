@@ -418,8 +418,19 @@ def evaluate_compliance(content: str, rules: list[dict[str, Any]], device: dict[
             continue
         try:
             count = len(re.findall(str(rule["pattern"]), content))
-        except re.error:
-            count = 0
+        except re.error as exc:
+            noncompliant += 1
+            findings.append({
+                "rule_id": rule["id"],
+                "name": rule["name"],
+                "status": "error",
+                "severity": rule.get("severity") or "medium",
+                "observed_count": 0,
+                "expected_count": int(rule.get("minimum_count") or 1),
+                "remediation": rule.get("remediation") or "",
+                "error": f"无效的正则表达式: {exc}",
+            })
+            continue
         minimum = int(rule.get("minimum_count") or 1)
         is_compliant = count < minimum if rule.get("rule_type") == "forbid" else count >= minimum
         if is_compliant:

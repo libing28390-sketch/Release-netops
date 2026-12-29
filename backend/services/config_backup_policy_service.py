@@ -3,8 +3,9 @@ from __future__ import annotations
 import json
 import uuid
 from datetime import datetime, timezone
-from typing import Iterable
+from typing import Any, Iterable
 from services import tag_service
+from services.rack_scope_service import allowed_resource_scope, device_scope_predicate
 DEFAULT_POLICY_ID = "backup-policy-default"
 DEFAULT_SCOPE = { "site_ids": [],  "roles": [],  "platforms": [],  "vendors": [],  "device_ids": [],  "exclude_device_ids": [],  "tag_expression": None,}
 
@@ -69,6 +70,7 @@ def ensure_default_policy(conn) -> dict:
          collect_startup_config,
          created_by, updated_by, created_at, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (id) DO NOTHING
         """,
         (
             DEFAULT_POLICY_ID,
@@ -145,6 +147,7 @@ def create_policy(conn, payload: dict, *, actor: str) -> dict:
          collect_startup_config,
          created_by, updated_by, created_at, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (id) DO NOTHING
         """,
         (
             policy_id,
@@ -288,15 +291,64 @@ def filter_devices_by_scope(conn, devices: Iterable[object], scope: dict | None)
         result.append(device)
     return result
 
-def preview_policy( conn,  policy: dict,  *,  search: str = "",  page: int = 1,  page_size: int = 20,) -> dict:
-    rows = conn.execute(
-        """
-        SELECT id, hostname, ip_address, platform, vendor, role, site, site_id,
-               status, config_backup_enabled
-        FROM devices
-        ORDER BY hostname, ip_address
-        """
-    ).fetchall()
+def _has_physical_assets_join(conn) -> bool:
+    try:
+        row = conn.execute(
+            """
+            SELECT COUNT(*) AS c
+            FROM information_schema.columns
+            WHERE table_schema = current_schema()
+              AND ((table_name = 'devices' AND column_name = 'asset_id')
+                   OR (table_name = 'physical_assets' AND column_name = 'site_id'))
+            """
+        ).fetchone()
+        return int(row["c"] or 0) >= 2
+    except Exception:
+        return False
+
+def preview_policy(
+    conn,
+    policy: dict,
+    *,
+    search: str = "",
+    page: int = 1,
+    page_size: int = 20,
+    user: dict[str, Any] | None = None,
+) -> dict:
+    where_clauses: list[str] = []
+    params: list[Any] = []
+    if isinstance(user, dict) and user.get("role") != "Administrator":
+        scope = allowed_resource_scope(conn, user, "asset", "view")
+        dev_pred, dev_params = device_scope_predicate(scope, device_alias="d")
+        if dev_pred:
+            where_clauses.append(dev_pred)
+            params.extend(dev_params)
+        if scope.tenant_id:
+            where_clauses.append("COALESCE(d.tenant_id, 'tenant-default') = ?")
+            params.append(scope.tenant_id)
+    where_sql = f" WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
+    if _has_physical_assets_join(conn):
+        rows = conn.execute(
+            f"""
+            SELECT d.id, d.hostname, d.ip_address, d.platform, d.vendor, d.role, d.site,
+                   COALESCE(NULLIF(pa.site_id, ''), NULLIF(d.site_id, '')) AS site_id,
+                   d.status, d.config_backup_enabled
+            FROM devices d
+            LEFT JOIN physical_assets pa ON pa.id = d.asset_id{where_sql}
+            ORDER BY d.hostname, d.ip_address
+            """,
+            tuple(params),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            f"""
+            SELECT d.id, d.hostname, d.ip_address, d.platform, d.vendor, d.role, d.site, d.site_id,
+                   d.status, d.config_backup_enabled
+            FROM devices d{where_sql}
+            ORDER BY d.hostname, d.ip_address
+            """,
+            tuple(params),
+        ).fetchall()
     matched = filter_devices_by_scope(conn, rows, policy.get("scope"))
     if search.strip():
         term = search.strip().lower()

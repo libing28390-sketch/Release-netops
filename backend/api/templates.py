@@ -66,7 +66,7 @@ def _supports_template_center_columns(conn) -> bool:
         return False
 
 def _definition_payload(template: dict, *, existing: dict | None=None) -> dict:
-    content = str(template.get('content') or '')
+    content = str(template.get('content') if 'content' in template else (existing or {}).get('content') or '')
     schema, examples = normalize_template_definition(content, variable_schema=template.get('variable_schema'), example_values=template.get('example_values'))
     metadata = dict(existing or {})
     metadata.update(template)
@@ -140,10 +140,16 @@ def read_templates():
                 if isinstance(templates, dict) and 'data' in templates:
                     return templates.get('data', [])
                 return templates
-            logger.warning('External configuration API returned HTTP %s; using local templates', response.status)
-    except (URLError, TimeoutError, OSError, UnicodeError, json.JSONDecodeError, ValueError) as exc:
-        logger.warning('External configuration API unavailable; using local templates: %s', exc)
-    return _read_local_templates_cached()
+            logger.warning('External configuration API returned HTTP %s', response.status)
+            raise HTTPException(status_code=502, detail=f'External configuration API returned HTTP {response.status}')
+    except HTTPException:
+        raise
+    except (URLError, TimeoutError, OSError) as exc:
+        logger.warning('External configuration API unavailable: %s', exc)
+        raise HTTPException(status_code=503, detail='External configuration API unavailable') from exc
+    except (UnicodeError, json.JSONDecodeError, ValueError) as exc:
+        logger.warning('External configuration API returned invalid payload: %s', exc)
+        raise HTTPException(status_code=502, detail='External configuration API returned invalid response') from exc
 
 @router.post('/templates')
 @router.post('/config-templates')
@@ -227,7 +233,7 @@ def update_template(template_id: str, template: dict=Body(...), user=require_per
         definition['example_values_json'] = definition['example_values_json']
         definition['quality_score'] = template_quality_score({**existing, **definition, 'validation_status': validation_status}, definition['schema'])['score']
         if supports_template_center_columns:
-            conn.execute("\n                UPDATE templates\n                SET name = ?, type = ?, category = ?, vendor = ?, content = ?,\n                    rollback = ?, last_used = ?, description = ?, platform_family = ?,\n                    software_version = ?, official_reference = ?, validation_status = ?,\n                    code = ?, source_type = 'custom', risk_level = ?, status = ?,\n                    current_version = ?, updated_at = ?, variable_schema_json = ?,\n                    example_values_json = ?, usage_notes = ?, risk_notes = ?,\n                    tags_json = ?, quality_score = ?\n                WHERE id = ?\n            ", (template.get('name', existing.get('name')), template.get('type', existing.get('type') or 'Jinja2'), template.get('category', 'custom'), normalized_vendor, definition['content'], template.get('rollback', existing.get('rollback') or ''), template.get('lastUsed', existing.get('last_used')), template.get('description', existing.get('description') or ''), normalized_platform, template.get('software_version', existing.get('software_version') or ''), official_reference, validation_status, existing.get('code') or f'custom-{template_id[:8]}', definition['risk_level'], definition['status'], definition['current_version'], now, definition['variable_schema_json'], definition['example_values_json'], definition['usage_notes'], definition['risk_notes'], definition['tags_json'], definition['quality_score'], template_id))
+            conn.execute("\n                UPDATE templates\n                SET name = ?, type = ?, category = ?, vendor = ?, content = ?,\n                    rollback = ?, last_used = ?, description = ?, platform_family = ?,\n                    software_version = ?, official_reference = ?, validation_status = ?,\n                    code = ?, source_type = 'custom', risk_level = ?, status = ?,\n                    current_version = ?, updated_at = ?, variable_schema_json = ?,\n                    example_values_json = ?, usage_notes = ?, risk_notes = ?,\n                    tags_json = ?, quality_score = ?\n                WHERE id = ?\n            ", (template.get('name', existing.get('name')), template.get('type', existing.get('type') or 'Jinja2'), template.get('category', existing.get('category') or 'custom'), normalized_vendor, definition['content'], template.get('rollback', existing.get('rollback') or ''), template.get('lastUsed', existing.get('last_used')), template.get('description', existing.get('description') or ''), normalized_platform, template.get('software_version', existing.get('software_version') or ''), official_reference, validation_status, existing.get('code') or f'custom-{template_id[:8]}', definition['risk_level'], definition['status'], definition['current_version'], now, definition['variable_schema_json'], definition['example_values_json'], definition['usage_notes'], definition['risk_notes'], definition['tags_json'], definition['quality_score'], template_id))
         else:
             conn.execute('\n                UPDATE templates\n                SET name = ?, type = ?, category = ?, vendor = ?, content = ?,\n                    rollback = ?, last_used = ?, description = ?, platform_family = ?,\n                    software_version = ?, official_reference = ?, validation_status = ?\n                WHERE id = ?\n            ', (template.get('name', existing.get('name')), template.get('type', existing.get('type') or 'Jinja2'), template.get('category', existing.get('category') or 'custom'), normalized_vendor, definition['content'], template.get('rollback', existing.get('rollback') or ''), template.get('lastUsed', existing.get('last_used')), template.get('description', existing.get('description') or ''), normalized_platform, template.get('software_version', existing.get('software_version') or ''), official_reference, validation_status, template_id))
         definition.update({'name': template.get('name', existing.get('name')), 'type': template.get('type', existing.get('type') or 'Jinja2'), 'rollback': template.get('rollback', existing.get('rollback') or ''), 'status': definition['status']})
@@ -274,8 +280,16 @@ def delete_template(template_id: str, user=require_permission('configuration', '
     finally:
         conn.close()
 
+_GLOBAL_VAR_KEY_RE = re.compile(r'^[A-Za-z_][A-Za-z0-9_.-]{0,127}$')
+
+def _validate_global_var_key(raw_key) -> str:
+    key = str(raw_key or '').strip()
+    if not key or not _GLOBAL_VAR_KEY_RE.fullmatch(key):
+        raise HTTPException(status_code=422, detail='Invalid global variable key')
+    return key
+
 @router.get('/vars')
-def read_global_vars():
+def read_global_vars(_user=require_permission('configuration', 'read')):
     conn = get_db_connection()
     try:
         vars = conn.execute('SELECT id, key, value FROM global_vars').fetchall()
@@ -284,41 +298,60 @@ def read_global_vars():
         conn.close()
 
 @router.post('/vars')
-def create_global_var(var: dict=Body(...)):
+def create_global_var(var: dict=Body(...), user=require_permission('configuration', 'update')):
+    key = _validate_global_var_key(var.get('key'))
+    actor_username = str(user.get('username') or 'system')
+    actor_role = str(user.get('role') or 'Operator')
     conn = get_db_connection()
     var_id = str(uuid.uuid4())
     try:
-        conn.execute('INSERT INTO global_vars (id, key, value) VALUES (?, ?, ?)', (var_id, var.get('key'), var.get('value')))
+        conn.execute('INSERT INTO global_vars (id, key, value) VALUES (?, ?, ?)', (var_id, key, var.get('value')))
         conn.commit()
-        log_audit_event(event_type='GLOBAL_VAR_CREATE', category='configuration', severity='low', status='success', summary=f"Created global variable {var.get('key')}", actor_username=var.get('actor_username') or 'admin', actor_role=var.get('actor_role') or 'Administrator', target_type='global_var', target_id=var_id, target_name=var.get('key'))
-        return {'id': var_id, 'key': var.get('key'), 'value': var.get('value')}
+        log_audit_event(event_type='GLOBAL_VAR_CREATE', category='configuration', severity='low', status='success', summary=f"Created global variable {key}", actor_username=actor_username, actor_role=actor_role, target_type='global_var', target_id=var_id, target_name=key)
+        return {'id': var_id, 'key': key, 'value': var.get('value')}
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
     finally:
         conn.close()
 
 @router.put('/vars/{var_id}')
-def update_global_var(var_id: str, var: dict=Body(...)):
+def update_global_var(var_id: str, var: dict=Body(...), user=require_permission('configuration', 'update')):
+    key = _validate_global_var_key(var.get('key'))
+    actor_username = str(user.get('username') or 'system')
+    actor_role = str(user.get('role') or 'Operator')
     conn = get_db_connection()
     try:
-        conn.execute('UPDATE global_vars SET key = ?, value = ? WHERE id = ?', (var.get('key'), var.get('value'), var_id))
+        cursor = conn.execute('UPDATE global_vars SET key = ?, value = ? WHERE id = ?', (key, var.get('value'), var_id))
+        if getattr(cursor, 'rowcount', 0) == 0:
+            raise HTTPException(status_code=404, detail='Global variable not found')
         conn.commit()
-        log_audit_event(event_type='GLOBAL_VAR_UPDATE', category='configuration', severity='low', status='success', summary=f"Updated global variable {var.get('key')}", actor_username=var.get('actor_username') or 'admin', actor_role=var.get('actor_role') or 'Administrator', target_type='global_var', target_id=var_id, target_name=var.get('key'))
+        log_audit_event(event_type='GLOBAL_VAR_UPDATE', category='configuration', severity='low', status='success', summary=f"Updated global variable {key}", actor_username=actor_username, actor_role=actor_role, target_type='global_var', target_id=var_id, target_name=key)
         return {'success': True}
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
     finally:
         conn.close()
 
 @router.delete('/vars/{var_id}')
-def delete_global_var(var_id: str):
+def delete_global_var(var_id: str, user=require_permission('configuration', 'update')):
+    actor_username = str(user.get('username') or 'system')
+    actor_role = str(user.get('role') or 'Operator')
     conn = get_db_connection()
     try:
         row = conn.execute('SELECT key FROM global_vars WHERE id = ?', (var_id,)).fetchone()
-        conn.execute('DELETE FROM global_vars WHERE id = ?', (var_id,))
+        cursor = conn.execute('DELETE FROM global_vars WHERE id = ?', (var_id,))
+        if getattr(cursor, 'rowcount', 0) == 0:
+            raise HTTPException(status_code=404, detail='Global variable not found')
         conn.commit()
-        log_audit_event(event_type='GLOBAL_VAR_DELETE', category='configuration', severity='medium', status='success', summary=f"Deleted global variable {(row['key'] if row else var_id)}", actor_username='admin', actor_role='Administrator', target_type='global_var', target_id=var_id, target_name=row['key'] if row else var_id)
+        target_name = row['key'] if row else var_id
+        log_audit_event(event_type='GLOBAL_VAR_DELETE', category='configuration', severity='medium', status='success', summary=f"Deleted global variable {target_name}", actor_username=actor_username, actor_role=actor_role, target_type='global_var', target_id=var_id, target_name=target_name)
         return {'success': True}
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
     finally:

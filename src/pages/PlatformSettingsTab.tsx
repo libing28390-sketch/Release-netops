@@ -150,6 +150,13 @@ const isSensitiveVariable = (item: TemplateVariable) => {
     || normalized === 'key' || normalized.endsWith('_key');
 };
 
+const stripSensitiveParameters = (params: Record<string, unknown>, vars: TemplateVariable[]) => {
+  const sensitiveNames = new Set(vars.filter(isSensitiveVariable).map((item) => item.name));
+  return Object.fromEntries(
+    Object.entries(params).filter(([name]) => !sensitiveNames.has(name) && !isSensitiveVariable({ name, label: name, type: 'string', required: false })),
+  );
+};
+
 const parseJson = <T,>(value: string | undefined, fallback: T): T => { if (!value) return fallback; try { return JSON.parse(value) as T; } catch { return fallback; } };
 
 const formatModelPattern = (pattern: unknown) => {
@@ -227,6 +234,7 @@ const PlatformSettingsTab: React.FC<PlatformSettingsTabProps> = ({t, language, c
   const importRef = useRef<HTMLInputElement>(null);
   const previewScrollRef = useRef<HTMLDivElement>(null);
   const [templates, setTemplates] = useState<ConfigTemplate[]>(configTemplates);
+  const [templatesTotal, setTemplatesTotal] = useState<number>(configTemplates.length);
   const [detail, setDetail] = useState<TemplateDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [keyword, setKeyword] = useState('');
@@ -276,29 +284,48 @@ const PlatformSettingsTab: React.FC<PlatformSettingsTabProps> = ({t, language, c
   const loadRequestRef = useRef(0);
   const loadingTemplateIdRef = useRef('');
   const templateLoadAbortRef = useRef<AbortController | null>(null);
+  const renderAbortRef = useRef<AbortController | null>(null);
+  const renderSeqRef = useRef(0);
   const templateCacheRef = useRef<Map<string, { detail: TemplateDetail; profiles: ParameterProfile[] }>>(new Map());
   const detailRef = useRef<TemplateDetail | null>(null);
   const sourceContentRef = useRef('');
   detailRef.current = detail;
   sourceContentRef.current = sourceContent;
-  useEffect(() => { setTemplates(configTemplates); }, [configTemplates]);
+  useEffect(() => { setTemplates(configTemplates); setTemplatesTotal((cur) => Math.max(cur, configTemplates.length)); }, [configTemplates]);
   const refreshTemplates = useCallback(async () => {
     try {
-      const result = await apiRequest<{ items: ConfigTemplate[] }>('/api/config-templates?page=1&page_size=200&sort=updated');
-      setTemplates(result.items || []);
-      return result.items || [];
+      const pageSize = 200;
+      const first = await apiRequest<{ items: ConfigTemplate[]; total?: number }>(`/api/config-templates?page=1&page_size=${pageSize}&sort=updated`);
+      const allItems = [...(first.items || [])];
+      const total = typeof first.total === 'number' ? first.total : allItems.length;
+      let page = 2;
+      while (allItems.length < total && page <= 10) {
+        const next = await apiRequest<{ items: ConfigTemplate[]; total?: number }>(`/api/config-templates?page=${page}&page_size=${pageSize}&sort=updated`);
+        const batch = next.items || [];
+        if (!batch.length) break;
+        allItems.push(...batch);
+        page += 1;
+      }
+      setTemplates(allItems);
+      setTemplatesTotal(Math.max(total, allItems.length));
+      return allItems;
     } catch { return templates; }
   }, [templates]);
   const applyLoadedTemplate = useCallback((templateId: string, templateDetail: TemplateDetail, templateProfiles: ParameterProfile[]) => {
     if (activeTemplateIdRef.current !== templateId) return;
+    const isOfficial = Boolean(templateDetail.is_official || templateDetail.source_type === 'official');
     const storedDraft = readDraft(templateId);
     const draft = parameterDrafts.current[templateId] || storedDraft?.parameters;
     const versions = templateDetail.versions || [];
+    renderAbortRef.current?.abort();
+    renderAbortRef.current = null;
+    renderSeqRef.current += 1;
     startTransition(() => {
       setDetail(templateDetail);
       setProfiles(templateProfiles);
-      setSourceContent(storedDraft?.source || templateDetail.version?.source || templateDetail.content || '');
-      setSourceDirty(Boolean(storedDraft?.source));
+      const restoredSource = !isOfficial && storedDraft?.source ? storedDraft.source : '';
+      setSourceContent(restoredSource || templateDetail.version?.source || templateDetail.content || '');
+      setSourceDirty(Boolean(restoredSource));
       setParameters(draft || {});
       setParameterSources(draft ? Object.fromEntries(Object.keys(draft).map((name) => [name, 'user'])) : {});
       setSelectedProfileId(''); setProfileName('');
@@ -350,7 +377,7 @@ const PlatformSettingsTab: React.FC<PlatformSettingsTabProps> = ({t, language, c
       }
     }
   }, [applyLoadedTemplate, toastErr]);
-  useEffect(() => () => { templateLoadAbortRef.current?.abort(); }, []);
+  useEffect(() => () => { templateLoadAbortRef.current?.abort(); renderAbortRef.current?.abort(); }, []);
   useEffect(() => {
     activeTemplateIdRef.current = selectedTemplateId;
     if (previousTemplateIdRef.current && previousTemplateIdRef.current !== selectedTemplateId) {
@@ -397,17 +424,22 @@ const PlatformSettingsTab: React.FC<PlatformSettingsTabProps> = ({t, language, c
   const runRender = useCallback(async (showFeedback = false) => {
     if (!detail?.id || detail.id !== activeTemplateIdRef.current) return;
     const templateId = detail.id;
+    renderAbortRef.current?.abort();
+    const controller = new AbortController();
+    renderAbortRef.current = controller;
+    const seq = ++renderSeqRef.current;
     setRenderState('rendering');
     try {
       const result = await apiRequest<RenderResult>(`/api/config-templates/${encodeURIComponent(templateId)}/render`, {
         method: 'POST',
+        signal: controller.signal,
         body: JSON.stringify({
           version: detail.current_version || detail.version?.version || '',
           parameters, parameter_profile_id: selectedProfileId,
           options: { strict: true, trim_blank_lines: true, include_source_map: true },
         }),
       });
-      if (activeTemplateIdRef.current !== templateId) return;
+      if (seq !== renderSeqRef.current || activeTemplateIdRef.current !== templateId) return;
       setRenderResult(result);
       if (result.success) {
         setLastSuccessfulResult(result);
@@ -418,9 +450,27 @@ const PlatformSettingsTab: React.FC<PlatformSettingsTabProps> = ({t, language, c
         if (showFeedback) showToast(L('参数或模板校验未通过', 'Validation failed'), 'warning');
       }
     } catch (error) {
-      if (activeTemplateIdRef.current !== templateId) return;
+      if (seq !== renderSeqRef.current || activeTemplateIdRef.current !== templateId) return;
+      if (error && typeof error === 'object' && 'name' in error && error.name === 'AbortError') return;
+      const errMessage = error instanceof Error ? error.message : L('渲染失败', 'Render failed');
+      setRenderResult({
+        success: false,
+        render_status: 'error',
+        rendered_output: '',
+        line_count: 0,
+        command_count: 0,
+        used_variables: [],
+        defaulted_variables: [],
+        warnings: [],
+        errors: [{ code: 'render_failed', message: errMessage }],
+        risk_level: 'none',
+        risk_items: [],
+        source_map: [],
+      });
       setRenderState('error');
       if (showFeedback) toastErr(error, '渲染失败', 'Render failed');
+    } finally {
+      if (renderAbortRef.current === controller) renderAbortRef.current = null;
     }
   }, [L, detail, parameters, selectedProfileId, showToast, toastErr]);
   useEffect(() => {
@@ -477,14 +527,21 @@ const PlatformSettingsTab: React.FC<PlatformSettingsTabProps> = ({t, language, c
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
   }, [filteredTemplates, selectTemplate, selectedTemplateId]);
+  const isOfficialDetail = Boolean(detail && (detail.is_official || detail.source_type === 'official'));
   const updateParameter = useCallback((name: string, value: unknown, source = 'user') => {
     setParameters((cur) => {
       const next = { ...cur, [name]: value };
-      if (detail?.id) { parameterDrafts.current[detail.id] = next; saveDraft(detail.id, { parameters: next, source: sourceContent }); }
+      if (detail?.id) {
+        parameterDrafts.current[detail.id] = next;
+        saveDraft(detail.id, {
+          parameters: stripSensitiveParameters(next, schema),
+          source: isOfficialDetail ? '' : sourceContent,
+        });
+      }
       return next;
     });
     setParameterSources((cur) => ({ ...cur, [name]: source }));
-  }, [detail?.id, sourceContent]);
+  }, [detail?.id, isOfficialDetail, schema, sourceContent]);
   const loadExamples = useCallback(() => {
     if (!detail) return;
     const next: Record<string, unknown> = { ...detail.example_values };
@@ -632,7 +689,7 @@ const PlatformSettingsTab: React.FC<PlatformSettingsTabProps> = ({t, language, c
     } catch (error) { toastErr(error, '复制模板失败', 'Failed to copy template'); }
   }, [L, loadTemplate, refreshTemplates, selectTemplate, showToast, toastErr]);
   const saveSource = useCallback(async () => {
-    if (!detail?.id || !sourceContent.trim()) return;
+    if (!detail?.id || detail.is_official || detail.source_type === 'official' || !sourceContent.trim()) return;
     setSourceSaving(true);
     try {
       await apiRequest(`/api/config-templates/${encodeURIComponent(detail.id)}`, {
@@ -726,18 +783,11 @@ const PlatformSettingsTab: React.FC<PlatformSettingsTabProps> = ({t, language, c
   const errorCount = renderResult?.errors.length || 0;
   const highRisk = ['high', 'critical'].includes(visibleRender?.risk_level || 'none');
   const requiresReviewAcknowledgement = warningCount > 0 || highRisk;
-  const workflowStep = !detail ? 1 : completedRequired < requiredVariables.length ? 2
-    : !visibleRender?.success || errorCount > 0 || (requiresReviewAcknowledgement && !reviewAcknowledged) ? 3 : 4;
-  const canCreateTask = Boolean(lastSuccessfulResult?.success && !taskCreating && errorCount === 0 && (!requiresReviewAcknowledgement || reviewAcknowledged));
-  const taskBlockedReason = !lastSuccessfulResult?.success ? L('请先完成参数并生成有效配置', 'Complete the parameters and generate a valid configuration')
+  const canCreateTask = Boolean(renderResult?.success && !taskCreating && errorCount === 0 && (!requiresReviewAcknowledgement || reviewAcknowledged));
+  const taskBlockedReason = !renderResult?.success ? L('请先完成参数并生成有效配置', 'Complete parameters and generate a valid configuration')
     : errorCount > 0 ? L(`仍有 ${errorCount} 个错误需要处理`, `${errorCount} errors still need attention`)
-    : requiresReviewAcknowledgement && !reviewAcknowledged ? L('请先查看并确认警告或高风险命令', 'Review and acknowledge warnings or high-risk commands first') : '';
-  const workflowSteps = [
-    { number: 1, title: L('选择模板', 'Select'), detail: detail?.name || L('从模板库开始', 'Choose from the library') },
-    { number: 2, title: L('填写参数', 'Parameters'), detail: `${completedRequired}/${requiredVariables.length} ${L('个必填已完成', 'required complete')}` },
-    { number: 3, title: L('检查配置', 'Review'), detail: errorCount > 0 ? `${errorCount} ${L('个错误', 'errors')}` : warningCount > 0 ? `${warningCount} ${L('条警告待确认', 'warnings to review')}` : L('语法、风险与回滚', 'Syntax, risk, and rollback') },
-    { number: 4, title: L('创建任务', 'Create task'), detail: workflowStep === 4 ? L('可以进入任务中心', 'Ready for Automation') : L('完成检查后继续', 'Available after review') },
-  ];
+    : requiresReviewAcknowledgement && !reviewAcknowledged ? L('请先确认警告或高风险命令', 'Acknowledge warnings or high-risk commands first') : '';
+  const sensitiveVarNames = useMemo(() => new Set(schema.filter(isSensitiveVariable).map((i) => i.name)), [schema]);
   const previewLines = useMemo(() => { const l = safePreviewOutput.split('\n').map((content, idx) => ({ content, number: idx + 1 })); const q = previewSearch.trim().toLowerCase(); return q ? l.filter((x) => x.content.toLowerCase().includes(q)) : l; }, [previewSearch, safePreviewOutput]);
   const renderPreviewContent = useCallback((line: string, lineNumber: number) => {
     const maps = visibleRender?.source_map.filter((i) => i.output_line === lineNumber && i.value) || [];
@@ -746,11 +796,14 @@ const PlatformSettingsTab: React.FC<PlatformSettingsTabProps> = ({t, language, c
     const pattern = new RegExp(`(${values.map((i) => i.value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`, 'g');
     return line.split(pattern).map((part, idx) => {
       const src = values.find((i) => i.value === part);
-      return src ? (
-        <span key={`${lineNumber}-${idx}`} title={`${L('变量', 'Variable')}: ${src.variable}\n${L('来源', 'Source')}: ${SOURCE_LABELS[src.source]?.[0] || src.source}\n${L('当前值', 'Value')}: ${src.value}`} className="rounded bg-cyan-400/20 px-0.5 text-cyan-200 underline decoration-cyan-500/40 decoration-dotted underline-offset-2">{part}</span>
-      ) : <React.Fragment key={`${lineNumber}-${idx}`}>{part}</React.Fragment>;
+      if (!src) return <React.Fragment key={`${lineNumber}-${idx}`}>{part}</React.Fragment>;
+      const isSecret = sensitiveVarNames.has(src.variable) || isSensitiveVariable({ name: src.variable, label: src.variable, type: 'string', required: false });
+      const tooltipVal = isSecret ? '••••••••' : src.value;
+      return (
+        <span key={`${lineNumber}-${idx}`} title={`${L('变量', 'Variable')}: ${src.variable}\n${L('来源', 'Source')}: ${SOURCE_LABELS[src.source]?.[0] || src.source}\n${L('当前值', 'Value')}: ${tooltipVal}`} className="rounded bg-cyan-400/20 px-0.5 text-cyan-200 underline decoration-cyan-500/40 decoration-dotted underline-offset-2">{isSecret ? '••••••••' : part}</span>
+      );
     });
-  }, [L, visibleRender?.source_map]);
+  }, [L, sensitiveVarNames, visibleRender?.source_map]);
   const renderVariableInput = (item: TemplateVariable) => {
     const value = effectiveParameterValue(item);
     const commonProps = {
@@ -782,34 +835,13 @@ const PlatformSettingsTab: React.FC<PlatformSettingsTabProps> = ({t, language, c
   const patchForm = (patch: Partial<TemplateEditorForm>) => setCreateForm((cur) => ({ ...cur, ...patch }));
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden bg-slate-50">
-      <PageHero icon={FileCog} title={L('配置模板中心', 'Configuration Template Center')} subtitle={L('多厂商网络配置模板、结构化参数填写与实时命令生成', 'Multi-vendor templates, structured parameters, and real-time command generation')} actions={(
+      <PageHero icon={FileCog} title={L('配置模板中心', 'Configuration Template Center')} actions={(
         <>
           <input ref={importRef} type="file" accept=".json" className="hidden" onChange={(e) => void importTemplate(e)} />
           <button type="button" onClick={() => importRef.current?.click()} className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-600 shadow-sm hover:border-cyan-300 hover:text-cyan-700"><Import size={14} /> {L('导入模板', 'Import')}</button>
           <button type="button" onClick={() => { resetEditorForm(); setEditingTemplateId(null); setShowCreate(true); }} className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-cyan-600 to-blue-600 px-4 py-2 text-xs font-black text-white shadow-lg shadow-cyan-200"><Plus size={14} /> {L('新建模板', 'New template')}</button>
         </>
       )} />
-      <div className="shrink-0 px-3 pt-2 sm:px-5">
-        <div className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 shadow-sm">
-          <div className="grid grid-cols-2 gap-1 lg:grid-cols-4">
-            {workflowSteps.map((step, index) => {
-              const active = workflowStep === step.number, complete = workflowStep > step.number;
-              return (
-                <div key={step.number} className="relative flex min-w-0 items-center gap-2 rounded-lg px-1.5 py-1">
-                  <span className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[10px] font-black ${complete ? 'bg-emerald-100 text-emerald-700' : active ? 'bg-cyan-600 text-white shadow-sm shadow-cyan-200' : 'bg-slate-100 text-slate-400'}`}>{complete ? <Check size={11} /> : step.number}</span>
-                  <div className="min-w-0"><p className={`text-[11px] font-black ${active ? 'text-cyan-800' : complete ? 'text-emerald-700' : 'text-slate-600'}`}>{step.title}</p><p className="truncate text-[9px] text-slate-400">{step.detail}</p></div>
-                  {index < workflowSteps.length - 1 && <ChevronRight size={11} className="absolute -right-1 hidden text-slate-300 lg:block" />}
-                </div>
-              );
-            })}
-          </div>
-          <div className="mt-0.5 flex min-h-5 flex-wrap items-center gap-1.5 border-t border-slate-100 pt-1 text-[9px] text-slate-500">
-            <span>{templates.length} {L('个模板', 'templates')}</span><span>·</span><span>{schema.length} {L('个参数', 'parameters')}，{availableDefaultCount} {L('个使用模板默认值', 'using defaults')}</span><span>·</span>
-            <button type="button" onClick={() => setPreviewTab('checks')} className={warningCount > 0 ? 'font-bold text-amber-700 hover:text-amber-800' : 'text-slate-500'}>{errorCount > 0 ? `${errorCount} ${L('个错误', 'errors')}` : warningCount > 0 ? `${warningCount} ${L('条警告', 'warnings')}` : L('校验正常', 'Validation clear')}</button>
-            <span className="ml-auto">{L('模板质量', 'Quality')} {detail?.quality?.score ?? detail?.quality_score ?? 0}</span>
-          </div>
-        </div>
-      </div>
       {isMobile && (
         <div className="shrink-0 px-3 pt-2">
           <div role="tablist" aria-label={L('模板工作区视图', 'Template workspace view')} className="grid grid-cols-3 gap-1 rounded-xl border border-slate-200 bg-white p-1 shadow-sm">
@@ -848,7 +880,10 @@ const PlatformSettingsTab: React.FC<PlatformSettingsTabProps> = ({t, language, c
                 <div className="mt-2 flex items-center gap-2">
                   <button type="button" onClick={() => setAdvancedFiltersOpen((v) => !v)} className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[10px] font-bold ${advancedFiltersOpen || activeFilterCount > 0 ? 'border-cyan-200 bg-cyan-50 text-cyan-700' : 'border-slate-200 text-slate-500'}`}><Filter size={11} />{L('高级筛选', 'More filters')}{activeFilterCount > 0 && <span className="rounded-full bg-cyan-600 px-1.5 text-[8px] text-white">{activeFilterCount}</span>}</button>
                   {(activeFilterCount > 0 || sortBy !== 'updated') && <button type="button" onClick={clearFilters} className="text-[10px] font-bold text-slate-400 hover:text-rose-600">{L('清空', 'Clear')}</button>}
-                  <span className="ml-auto text-[10px] text-slate-400">{filteredTemplates.length}/{templates.length}</span>
+                  <span className="ml-auto text-[10px] text-slate-400">
+                    {filteredTemplates.length}/{templates.length}
+                    {templatesTotal > templates.length ? ` (${L('共', 'of')} ${templatesTotal})` : ''}
+                  </span>
                 </div>
                 {advancedFiltersOpen && (
                   <div className="mt-2 grid grid-cols-2 gap-1.5 rounded-xl border border-slate-100 bg-slate-50/70 p-2">
@@ -870,17 +905,24 @@ const PlatformSettingsTab: React.FC<PlatformSettingsTabProps> = ({t, language, c
           <div className="shrink-0 border-b border-slate-100 p-3">
             <div className="flex items-start gap-3">
               <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br text-xs font-black text-white ${VENDOR_STYLE[detail?.vendor || 'Custom']?.gradient || VENDOR_STYLE.Custom.gradient}`}>{(detail?.vendor || 'NA').slice(0, 2).toUpperCase()}</span>
-              <div className="min-w-0 flex-1"><h2 className="truncate text-sm font-black text-slate-800">{detail?.name || L('请选择模板', 'Select a template')}</h2><p className="mt-0.5 text-[9px] text-slate-400">{L('版本', 'Version')} v{detail?.current_version || '—'} · {L('必填', 'required')} {requiredVariables.length}</p></div>
+              <div className="min-w-0 flex-1">
+                <h2 className="truncate text-sm font-black text-slate-800">{detail?.name || L('请选择模板', 'Select a template')}</h2>
+                <p className="mt-0.5 text-[10px] text-slate-400">
+                  v{detail?.current_version || '—'} · {L('必填', 'Req')} {completedRequired}/{requiredVariables.length} · {L('已填', 'Filled')} {filledParameterCount}/{schema.length}
+                </p>
+              </div>
               {detailLoading && <Loader2 size={14} className="animate-spin text-cyan-600" />}
             </div>
             {detail && (
-              <div className="mt-3 flex flex-wrap gap-1.5">
-                <ActionButton type="button" icon={Copy} variant="accent" onClick={() => void copyTemplate(detail)}>{L('复制为自定义', 'Copy as custom')}</ActionButton>
-                {!detail.is_official && detail.source_type !== 'official' && <ActionButton type="button" icon={Pencil} variant="accent" onClick={() => openTemplateEditor(detail)}>{L('编辑模板', 'Edit template')}</ActionButton>}
+              <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
                 <button type="button" onClick={loadExamples} className="rounded-lg border border-slate-200 px-2 py-1 text-[10px] font-bold text-slate-600 hover:border-cyan-200 hover:text-cyan-700"><Sparkles size={11} className="mr-1 inline" />{L('加载示例', 'Example')}</button>
-                {availableDefaultCount > 0 && <button type="button" onClick={applyTemplateDefaults} className="rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-1 text-[10px] font-bold text-emerald-700 hover:bg-emerald-100"><Check size={11} className="mr-1 inline" />{L(`应用默认值 (${availableDefaultCount})`, `Apply defaults (${availableDefaultCount})`)}</button>}
-                <button type="button" onClick={resetParameters} className="rounded-lg border border-slate-200 px-2 py-1 text-[10px] font-bold text-slate-600 hover:border-cyan-200 hover:text-cyan-700"><RefreshCw size={11} className="mr-1 inline" />{L('重置参数', 'Reset')}</button>
-                <button type="button" onClick={() => void runRender(true)} className="rounded-lg bg-slate-900 px-2 py-1 text-[10px] font-bold text-white"><WandSparkles size={11} className="mr-1 inline" />{L('刷新预览', 'Refresh preview')}</button>
+                {availableDefaultCount > 0 && <button type="button" onClick={applyTemplateDefaults} className="rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-1 text-[10px] font-bold text-emerald-700 hover:bg-emerald-100"><Check size={11} className="mr-1 inline" />{L(`默认值 (${availableDefaultCount})`, `Defaults (${availableDefaultCount})`)}</button>}
+                <button type="button" onClick={resetParameters} className="rounded-lg border border-slate-200 px-2 py-1 text-[10px] font-bold text-slate-600 hover:border-cyan-200 hover:text-cyan-700"><RefreshCw size={11} className="mr-1 inline" />{L('重置', 'Reset')}</button>
+                {!isOfficialDetail ? (
+                  <ActionButton type="button" icon={Pencil} variant="accent" onClick={() => openTemplateEditor(detail)}>{L('编辑', 'Edit')}</ActionButton>
+                ) : (
+                  <ActionButton type="button" icon={Copy} variant="accent" onClick={() => void copyTemplate(detail)}>{L('复制为自定义', 'Copy')}</ActionButton>
+                )}
               </div>
             )}
           </div>
@@ -897,14 +939,18 @@ const PlatformSettingsTab: React.FC<PlatformSettingsTabProps> = ({t, language, c
                 )}
               </div>
               <div className="min-h-0 flex-1 overflow-y-auto p-3">
-                <div className="mb-3 grid grid-cols-2 gap-1.5 rounded-xl bg-slate-50 p-2 text-center sm:grid-cols-4">
-                  {[[L('总数', 'Total'), schema.length], [L('必填', 'Required'), requiredVariables.length], [L('已填写', 'Filled'), filledParameterCount], [L('未完成', 'Missing'), Math.max(0, requiredVariables.length - completedRequired)]].map(([lbl, v]) => <div key={String(lbl)}><p className="text-sm font-black text-slate-700">{v}</p><p className="text-[9px] text-slate-400">{lbl}</p></div>)}
-                </div>
                 {(detail.compatibility || []).length > 0 && (
-                  <div className="mb-3 rounded-xl border border-cyan-100 bg-cyan-50/50 p-3">
-                    <div className="flex items-center gap-1.5 text-[10px] font-black text-cyan-800"><Layers size={12} /> {L('平台与型号系列适配', 'Platform and model/series compatibility')}</div>
-                    <p className="mt-1 text-[9px] leading-4 text-cyan-700">{L('平台表示命令行/操作系统方言；型号和系列仅用于兼容性预检，不会被误当成新的平台。', 'Platform means the CLI/OS dialect; model and series are used for compatibility pre-checks, not as new platforms.')}</p>
-                    <div className="mt-2 space-y-1.5">{(detail.compatibility || []).map((item, idx) => <div key={`${String(item.platform || '')}-${idx}`} className="flex flex-wrap items-center gap-1.5 text-[8px] text-slate-600"><span className="rounded bg-white px-1.5 py-0.5 font-bold text-cyan-700">{String(item.vendor || detail.vendor || '')}</span><code className="rounded bg-white px-1.5 py-0.5 text-slate-500">{String(item.platform || detail.platform_family || '')}</code>{item.model_pattern && <span className="truncate rounded bg-white px-1.5 py-0.5" title={L('适用型号/系列', 'Supported model/series')}>{L('型号/系列', 'Model/series')}: {formatModelPattern(item.model_pattern)}</span>}</div>)}</div>
+                  <div className="mb-3 rounded-xl border border-cyan-100 bg-cyan-50/50 px-3 py-2">
+                    <div className="flex flex-wrap items-center gap-1.5 text-[9px] text-slate-600">
+                      <Layers size={11} className="text-cyan-700" />
+                      {(detail.compatibility || []).map((item, idx) => (
+                        <React.Fragment key={`${String(item.platform || '')}-${idx}`}>
+                          <span className="rounded bg-white px-1.5 py-0.5 font-bold text-cyan-700">{String(item.vendor || detail.vendor || '')}</span>
+                          <code className="rounded bg-white px-1.5 py-0.5 text-slate-500">{String(item.platform || detail.platform_family || '')}</code>
+                          {item.model_pattern && <span className="truncate rounded bg-white px-1.5 py-0.5">{formatModelPattern(item.model_pattern)}</span>}
+                        </React.Fragment>
+                      ))}
+                    </div>
                   </div>
                 )}
                 {groupedSchema.length === 0 ? <div className="rounded-xl border border-dashed border-slate-200 p-6 text-center"><FileJson size={24} className="mx-auto text-slate-200" /><p className="mt-2 text-[10px] text-slate-400">{L('当前模板没有参数', 'This template has no parameters')}</p></div> : groupedSchema.map(([group, items]) => {
@@ -985,21 +1031,39 @@ const PlatformSettingsTab: React.FC<PlatformSettingsTabProps> = ({t, language, c
             )}
             {previewTab === 'source' && (
               <div className="flex h-full min-h-0 flex-col">
-                <div className="flex shrink-0 items-center gap-2 border-b border-slate-100 bg-amber-50 px-3 py-2 text-[9px] text-amber-800">
-                  <AlertTriangle size={11} /><span className="flex-1">{L('编辑模板源码会重置官方审核状态；保存后请重新校验并发布新版本。', 'Editing source resets review status; validate and publish a new version after saving.')}</span>
-                  <button type="button" onClick={() => void exportTemplate()} className="rounded-lg border border-amber-200 bg-white px-2 py-1 font-bold"><Upload size={10} className="mr-1 inline" />{L('导出', 'Export')}</button>
-                  <button type="button" disabled={!sourceDirty || sourceSaving} onClick={() => void saveSource()} className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2 py-1 font-bold text-white disabled:opacity-30">{sourceSaving ? <Loader2 size={10} className="animate-spin" /> : <Save size={10} />}{L('保存源码', 'Save')}</button>
+                <div className={`flex shrink-0 items-center gap-2 border-b border-slate-100 px-3 py-2 text-[10px] ${isOfficialDetail ? 'bg-slate-50 text-slate-600' : 'bg-amber-50 text-amber-800'}`}>
+                  <AlertTriangle size={11} className={isOfficialDetail ? 'text-slate-400' : ''} />
+                  <span className="flex-1">
+                    {isOfficialDetail
+                      ? L('官方内置模板源码为只读，如需修改请先复制为自定义模板。', 'Official template source is read-only. Copy as a custom template to edit.')
+                      : L('修改源码保存后将重新校验。', 'Saving source updates the custom template and re-validates.')}
+                  </span>
+                  <button type="button" onClick={() => void exportTemplate()} className="rounded-lg border border-slate-200 bg-white px-2 py-1 font-bold text-slate-700"><Upload size={10} className="mr-1 inline" />{L('导出', 'Export')}</button>
+                  {!isOfficialDetail && (
+                    <button type="button" disabled={!sourceDirty || sourceSaving} onClick={() => void saveSource()} className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2 py-1 font-bold text-white disabled:opacity-30">{sourceSaving ? <Loader2 size={10} className="animate-spin" /> : <Save size={10} />}{L('保存源码', 'Save')}</button>
+                  )}
                 </div>
-                <textarea value={sourceContent} onChange={(e) => { const v = e.target.value; setSourceContent(v); setSourceDirty(true); saveDraft(detail?.id, { parameters, source: v }); }} spellCheck={false} className="min-h-0 flex-1 resize-none bg-[#0b1220] p-5 font-mono text-xs leading-6 text-slate-300 outline-none" />
+                <textarea
+                  value={sourceContent}
+                  readOnly={isOfficialDetail}
+                  onChange={(e) => {
+                    if (isOfficialDetail) return;
+                    const v = e.target.value;
+                    setSourceContent(v);
+                    setSourceDirty(true);
+                    saveDraft(detail?.id, { parameters: stripSensitiveParameters(parameters, schema), source: v });
+                  }}
+                  spellCheck={false}
+                  className={`min-h-0 flex-1 resize-none bg-[#0b1220] p-5 font-mono text-xs leading-6 text-slate-300 outline-none ${isOfficialDetail ? 'cursor-default opacity-90' : ''}`}
+                />
               </div>
             )}
             {previewTab === 'json' && <div className="h-full overflow-auto bg-[#0b1220] p-5"><pre className="whitespace-pre-wrap font-mono text-xs leading-6 text-cyan-100">{JSON.stringify({ template_id: detail?.id || null, template_version: detail?.current_version || null, parameter_profile_id: selectedProfileId || null, parameters: safeParameterValues, parameter_sources: effectiveParameterSources }, null, 2)}</pre></div>}
             {previewTab === 'checks' && (
-              <div className="h-full space-y-4 overflow-y-auto bg-slate-50 p-4">
+              <div className="h-full space-y-3 overflow-y-auto bg-slate-50 p-4">
                 <ValidationSection title={L('阻断错误', 'Blocking errors')} items={renderResult?.errors || []} tone="error" empty={L('没有阻断错误', 'No blocking errors')} />
                 <ValidationSection title={L('警告与提示', 'Warnings and advisories')} items={renderResult?.warnings || []} tone="warning" empty={L('没有额外警告', 'No warnings')} />
                 {visibleRender && visibleRender.risk_items.length > 0 && <ValidationSection title={L('高风险命令', 'Risky commands')} items={visibleRender.risk_items.map((i) => ({ ...i, message: `${L('第', 'Line')} ${i.line}: ${i.message} — ${i.command}` }))} tone="error" empty="" />}
-                <div className="rounded-xl border border-blue-100 bg-blue-50 p-4"><p className="text-xs font-black text-blue-800">{L('流程边界', 'Workflow boundary')}</p><p className="mt-1 text-[10px] leading-5 text-blue-700">{L('模板中心只负责参数校验、命令预览、静态检查和创建任务草稿，不会登录设备或直接下发。设备选择、审批、MFA、执行、验证与回滚在任务中心完成。', 'This center validates, previews, checks, and creates drafts only. Device selection, approval, MFA, execution, verification, and rollback happen in Automation.')}</p></div>
               </div>
             )}
             {previewTab === 'versions' && (
@@ -1016,13 +1080,20 @@ const PlatformSettingsTab: React.FC<PlatformSettingsTabProps> = ({t, language, c
               </div>
             )}
           </div>
-          <div className="flex shrink-0 flex-wrap items-center gap-3 border-t border-slate-100 bg-white px-4 py-3">
+          <div className="flex shrink-0 flex-wrap items-center gap-3 border-t border-slate-100 bg-white px-4 py-2.5">
             <div className="min-w-0 flex-1">
-              <p className="text-[9px] font-bold uppercase tracking-wider text-slate-400">{L('下一步', 'Next step')}</p>
-              {requiresReviewAcknowledgement ? <label className="mt-1 flex cursor-pointer items-start gap-2 text-[10px] leading-4 text-slate-600"><input type="checkbox" checked={reviewAcknowledged} onChange={(e) => setReviewAcknowledged(e.target.checked)} className="mt-0.5 accent-cyan-600" /><span>{L(`我已查看并确认 ${warningCount > 0 ? `${warningCount} 条警告` : '高风险命令'}`, `I reviewed and acknowledge ${warningCount > 0 ? `${warningCount} warning(s)` : 'high-risk commands'}`)}</span></label> : <p className="truncate text-[10px] text-slate-600">{L('将当前模板、版本、参数和校验摘要带入任务中心', 'Send the template, version, parameters, and validation summary to Automation')}</p>}
-              {!canCreateTask && taskBlockedReason && <p className="mt-1 truncate text-[10px] text-amber-700">{taskBlockedReason}</p>}
+              {requiresReviewAcknowledgement ? (
+                <label className="flex cursor-pointer items-center gap-2 text-[11px] text-slate-600">
+                  <input type="checkbox" checked={reviewAcknowledged} onChange={(e) => setReviewAcknowledged(e.target.checked)} className="accent-cyan-600" />
+                  <span>{L(`确认 ${warningCount > 0 ? `${warningCount} 条警告` : '高风险命令'}`, `Acknowledge ${warningCount > 0 ? `${warningCount} warning(s)` : 'high-risk commands'}`)}</span>
+                </label>
+              ) : !canCreateTask && taskBlockedReason ? (
+                <p className="truncate text-[11px] text-amber-700">{taskBlockedReason}</p>
+              ) : (
+                <p className="truncate text-[11px] text-slate-500">{L('参数校验通过，可直接创建自动化任务', 'Ready to create an automation task')}</p>
+              )}
             </div>
-            <button type="button" disabled={!canCreateTask} title={taskBlockedReason || undefined} onClick={() => void createTaskDraft()} className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-cyan-600 to-blue-600 px-4 py-2 text-xs font-black text-white shadow-lg shadow-cyan-200 disabled:cursor-not-allowed disabled:opacity-40">{taskCreating ? <Loader2 size={14} className="animate-spin" /> : <ClipboardList size={14} />}{L('基于当前结果创建任务', 'Create task from result')}</button>
+            <button type="button" disabled={!canCreateTask} title={taskBlockedReason || undefined} onClick={() => void createTaskDraft()} className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-cyan-600 to-blue-600 px-4 py-2 text-xs font-black text-white shadow-lg shadow-cyan-200 disabled:cursor-not-allowed disabled:opacity-40">{taskCreating ? <Loader2 size={14} className="animate-spin" /> : <ClipboardList size={14} />}{L('创建任务', 'Create task')}</button>
           </div>
         </section>
       </div>

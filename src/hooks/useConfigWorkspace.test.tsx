@@ -56,5 +56,55 @@ describe('useConfigWorkspace refresh lifecycle', () => {
     expect(result.current.editorContent).toBe('interface {{ interface_name }}');
     expect(showToast).toHaveBeenCalledWith('Template saved', 'success');
   });
+
+  it('does not wipe unsaved editorContent when configTemplates refreshes for the same template', () => {
+    const { result } = renderHook(() => useConfigWorkspace({
+      devices: [],
+      language: 'en',
+      showToast: vi.fn(),
+      currentUser: { username: 'operator' } as any,
+      extractVars: () => [],
+    }));
+    act(() => {
+      result.current.setConfigTemplates([baseTemplate] as any);
+      result.current.setSelectedTemplateId('template-1');
+    });
+    expect(result.current.editorContent).toBe('hostname {{ hostname }}');
+    act(() => {
+      result.current.setEditorContent('hostname edited-unsaved');
+    });
+    act(() => {
+      result.current.setConfigTemplates([{ ...baseTemplate, name: 'Template 1 Updated' }] as any);
+    });
+    expect(result.current.editorContent).toBe('hostname edited-unsaved');
+  });
+
+  it('selects the server-assigned template ID after saving a new draft instead of falling back to index 0', async () => {
+    vi.mocked(fetch).mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === '/api/config-templates') return okResponse({ id: 'server-tpl-42' });
+      if (url.startsWith('/api/config-templates?page=')) {
+        return okResponse({
+          items: [
+            baseTemplate,
+            { ...baseTemplate, id: 'server-tpl-42', name: 'Untitled Template', content: 'vlan 100' },
+          ],
+        });
+      }
+      return okResponse([]);
+    });
+    const { result } = renderHook(() => useConfigWorkspace({
+      devices: [],
+      language: 'en',
+      showToast: vi.fn(),
+      currentUser: { username: 'operator' } as any,
+      extractVars: () => [],
+    }));
+    act(() => result.current.handleNewTemplate());
+    act(() => result.current.setEditorContent('vlan 100'));
+    await act(async () => { await result.current.handleSaveTemplate(); });
+    expect(result.current.selectedTemplateId).toBe('server-tpl-42');
+    expect(result.current.editorContent).toBe('vlan 100');
+  });
 });
 

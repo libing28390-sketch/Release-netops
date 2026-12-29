@@ -4,14 +4,17 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 import difflib
 import json
+import re
 from typing import Any, Literal
 import uuid
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
-from core.rbac import require_permission
+from core.rbac import authorize_resource, require_permission
 from database import get_db_connection
+from services.audit_service import log_audit_event
 from services.config_template_center_service import ( checksum, enrich_variable_schema, infer_variable_schema, json_value, normalize_template_definition, redact_output, redact_parameter_values, render_template_center, template_quality_score, validate_parameters, )
+from services.config_template_validation_service import validate_template
 from services.config_vendor_platform_service import validate_vendor_platform
 router = APIRouter()
 _TEMPLATE_INSERT_SQL = """INSERT INTO templates ( id, name, type, category, vendor, content, rollback, last_used, description, platform_family, software_version, official_reference, validation_status, code, source_type, risk_level, status, current_version, is_official, created_by, created_at, updated_at, variable_schema_json, example_values_json, usage_notes, risk_notes, tags_json, favorite_count, use_count, quality_score ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"""
@@ -76,8 +79,35 @@ class ProfileImportRequest(BaseModel):
     profile: dict[str, Any]
 def _now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+def _invalidate_templates_cache() -> None:
+    from api import templates as templates_api
+    templates_api._invalidate_templates_cache()
+def _audit_template_event(event_type: str, summary: str, user: dict, *, target_type: str = "template", target_id: str = "", target_name: str = "", severity: str = "medium", details: dict[str, Any] | None = None) -> None:
+    log_audit_event(
+        event_type=event_type,
+        category="configuration",
+        severity=severity,
+        status="success",
+        summary=summary,
+        actor_username=str(user.get("username") or "system"),
+        actor_role=str(user.get("role") or "Operator"),
+        target_type=target_type,
+        target_id=target_id,
+        target_name=target_name or target_id,
+        details=details or {},
+    )
+def _assert_mutable_template(template: dict[str, Any]) -> None:
+    if bool(template.get("is_official")) or str(template.get("source_type") or "").lower() == "official":
+        raise HTTPException(status_code=403, detail="官方模板为只读，请先复制为自定义模板后再修改")
+def _check_profile_scope(body: ParameterProfileRequest, user: dict) -> None:
+    role = str(user.get("role") or "")
+    if body.scope == "official_example" and role != "Administrator":
+        raise HTTPException(status_code=403, detail="仅管理员可创建或修改官方示例参数方案")
+    if body.scope in {"team", "global", "official_example"} and role == "Viewer":
+        raise HTTPException(status_code=403, detail="无权创建或修改共享参数方案")
 def _json_download(payload: dict[str, Any], filename: str) -> Response:
-    return Response( content=json.dumps(payload, ensure_ascii=False, indent=2), media_type="application/json; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="{filename}"'}, )
+    safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", str(filename or "download.json")).lstrip(".") or "download.json"
+    return Response( content=json.dumps(payload, ensure_ascii=False, indent=2), media_type="application/json; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="{safe_name}"'}, )
 def _template_row(conn, template_id: str) -> dict[str, Any]:
     row = conn.execute("SELECT * FROM templates WHERE id = ?", (template_id,)).fetchone()
     if not row:
@@ -140,10 +170,11 @@ def _serialize_template( conn, template: dict[str, Any], *, username: str = "", 
             "compatibility": [{ **dict(r), "required_capabilities": json_value(r["required_capabilities_json"], []), "excluded_versions": json_value(r["excluded_versions_json"], []), } for r in compat],
         })
     return payload
-def _render_for_template(conn, template: dict[str, Any], body: TemplateRenderRequest) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]]]:
+def _render_for_template(conn, template: dict[str, Any], body: TemplateRenderRequest, *, extra_options: dict[str, Any] | None = None) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]]]:
     version = _version_row(conn, template, body.version)
     schema = _schema_for(template, version)
-    result = render_template_center( content=version.get("source") or "", rollback=version.get("rollback_source") or "", schema=schema, values=body.parameters, vendor=template.get("vendor") or "", platform=template.get("platform_family") or "", software_version=template.get("software_version") or "", options=body.options.model_dump(), )
+    options = {**body.options.model_dump(), **(extra_options or {})}
+    result = render_template_center( content=version.get("source") or "", rollback=version.get("rollback_source") or "", schema=schema, values=body.parameters, vendor=template.get("vendor") or "", platform=template.get("platform_family") or "", software_version=template.get("software_version") or "", options=options, )
     return result, version, schema
 def _prepare_parameter_profile(conn, template_id: str, body: ParameterProfileRequest, user: dict) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any]]:
     template = _template_row(conn, template_id)
@@ -221,6 +252,7 @@ def render_config_template(template_id: str, body: TemplateRenderRequest, user=r
         quality = template_quality_score(template, schema)["score"]
         conn.execute("UPDATE templates SET last_used = ?, use_count = COALESCE(use_count, 0) + 1, quality_score = ?, updated_at = ? WHERE id = ?", (now, quality, now, template_id))
         conn.commit()
+        _invalidate_templates_cache()
         return {**result, "template_id": template_id, "template_version": version.get("version") or "1.0", "quality_score": quality}
 @router.post("/config-templates/{template_id}/render-per-device")
 def render_config_template_per_device(template_id: str, body: TemplateRenderRequest, user=require_permission("configuration", "read")):
@@ -228,11 +260,28 @@ def render_config_template_per_device(template_id: str, body: TemplateRenderRequ
         raise HTTPException(status_code=422, detail="至少选择一台设备")
     with _db() as conn:
         template = _template_row(conn, template_id)
-        rows = conn.execute( f"SELECT id, hostname, ip_address, vendor, platform, model, version, role, site FROM devices " f"WHERE id IN ({','.join('?' for _ in body.device_ids)}) ORDER BY hostname", tuple(body.device_ids), ).fetchall()
+        rows = conn.execute(
+            f"SELECT id, hostname, ip_address, vendor, platform, model, version, role, site, "
+            f"tenant_id, site_id, device_group_id FROM devices "
+            f"WHERE id IN ({','.join('?' for _ in body.device_ids)}) ORDER BY hostname",
+            tuple(body.device_ids),
+        ).fetchall()
         results = []
+        device_fields = ("hostname", "ip_address", "vendor", "platform", "model", "version", "role", "site")
         for row in rows:
             device = dict(row)
-            merged = {**body.parameters, "device": device, **{f"device.{k}": device.get(k) or "" for k in ("hostname", "ip_address", "model", "version")}}
+            if not authorize_resource(
+                user,
+                "asset",
+                "view",
+                tenant_id=device.get("tenant_id"),
+                site_id=device.get("site_id"),
+                device_group_id=device.get("device_group_id"),
+                conn=conn,
+            ):
+                raise HTTPException(status_code=403, detail=f"无权访问设备 {device.get('hostname') or device.get('id')}")
+            safe_device = {k: device.get(k) for k in ("id", *device_fields)}
+            merged = {**body.parameters, "device": safe_device, **{f"device.{k}": device.get(k) or "" for k in device_fields}}
             res, version, _ = _render_for_template(conn, template, body.model_copy(update={"parameters": merged, "device_ids": []}))
             results.append({ "device_id": device["id"], "hostname": device["hostname"], "success": res["success"], "render_status": res["render_status"], "rendered_output": res["rendered_output"], "warnings": res["warnings"], "errors": res["errors"], "template_version": version.get("version") or "1.0", })
         ok_count = sum(1 for r in results if r["success"])
@@ -246,9 +295,8 @@ def list_parameter_profiles(template_id: str, user=require_permission("configura
 @router.post("/config-templates/{template_id}/parameter-profiles")
 def create_parameter_profile(template_id: str, body: ParameterProfileRequest, user=require_permission("configuration", "read")):
     with _db() as conn:
-        if body.scope in {"team", "global", "official_example"} and user.get("role") == "Viewer":
-            _template_row(conn, template_id)
-            raise HTTPException(status_code=403, detail="无权创建共享参数方案")
+        _template_row(conn, template_id)
+        _check_profile_scope(body, user)
         version, schema, validation = _prepare_parameter_profile(conn, template_id, body, user)
         profile_id, now = str(uuid.uuid4()), _now()
         conn.execute(
@@ -257,10 +305,13 @@ def create_parameter_profile(template_id: str, body: ParameterProfileRequest, us
             ( profile_id, template_id, version.get("version") or "1.0", body.name, body.description, json.dumps(redact_parameter_values(schema, validation["normalized_values"]), ensure_ascii=False), json.dumps(body.value_sources, ensure_ascii=False), body.scope, int(body.is_default), user.get("username") or "", now, now, ),
         )
         conn.commit()
+        _audit_template_event("TEMPLATE_PROFILE_CREATE", f"Created parameter profile {body.name}", user, target_type="template_profile", target_id=profile_id, target_name=body.name, severity="low", details={"template_id": template_id, "scope": body.scope})
         return {"id": profile_id, "success": True, "compatibility": "compatible"}
 @router.put("/config-templates/{template_id}/parameter-profiles/{profile_id}")
 def update_parameter_profile(template_id: str, profile_id: str, body: ParameterProfileRequest, user=require_permission("configuration", "read")):
     with _db() as conn:
+        _template_row(conn, template_id)
+        _check_profile_scope(body, user)
         version, schema, validation = _prepare_parameter_profile(conn, template_id, body, user)
         cursor = conn.execute(
             "UPDATE config_template_parameter_profiles SET template_version = ?, name = ?, description = ?, values_json = ?, "
@@ -270,6 +321,7 @@ def update_parameter_profile(template_id: str, profile_id: str, body: ParameterP
         if cursor.rowcount == 0:
             raise HTTPException(status_code=404, detail="参数方案不存在或无权修改")
         conn.commit()
+        _audit_template_event("TEMPLATE_PROFILE_UPDATE", f"Updated parameter profile {body.name}", user, target_type="template_profile", target_id=profile_id, target_name=body.name, severity="low", details={"template_id": template_id, "scope": body.scope})
         return {"success": True}
 @router.delete("/config-templates/{template_id}/parameter-profiles/{profile_id}")
 def delete_parameter_profile(template_id: str, profile_id: str, user=require_permission("configuration", "read")):
@@ -278,6 +330,7 @@ def delete_parameter_profile(template_id: str, profile_id: str, user=require_per
         if cursor.rowcount == 0:
             raise HTTPException(status_code=404, detail="参数方案不存在或无权删除")
         conn.commit()
+        _audit_template_event("TEMPLATE_PROFILE_DELETE", f"Deleted parameter profile {profile_id}", user, target_type="template_profile", target_id=profile_id, severity="low", details={"template_id": template_id})
         return {"success": True}
 @router.get("/config-templates/{template_id}/parameter-profiles/{profile_id}/export")
 def export_parameter_profile(template_id: str, profile_id: str, user=require_permission("configuration", "export")):
@@ -313,21 +366,37 @@ def get_template_statistics(template_id: str, user=require_permission("configura
 @router.get("/config-templates/{template_id}/tests")
 def list_template_tests(template_id: str, _user=require_permission("configuration", "read")):
     with _db() as conn:
-        _template_row(conn, template_id)
+        template = _template_row(conn, template_id)
         rows = conn.execute("SELECT * FROM config_template_tests WHERE template_id = ? ORDER BY created_at DESC", (template_id,)).fetchall()
-        return [{ **dict(r), "parameters": json_value(r["parameters_json"], {}), "expected_contains": json_value(r["expected_contains_json"], []), "expected_not_contains": json_value(r["expected_not_contains_json"], []), "last_result": json_value(r["last_result_json"], {}), } for r in rows]
+        items = []
+        for r in rows:
+            row_dict = dict(r)
+            ver = _version_row(conn, template, str(row_dict.get("template_version") or ""))
+            schema = _schema_for(template, ver)
+            items.append({
+                **row_dict,
+                "parameters": redact_parameter_values(schema, json_value(row_dict["parameters_json"], {})),
+                "expected_contains": json_value(row_dict["expected_contains_json"], []),
+                "expected_not_contains": json_value(row_dict["expected_not_contains_json"], []),
+                "last_result": json_value(row_dict["last_result_json"], {}),
+            })
+        return items
 @router.post("/config-templates/{template_id}/tests")
 def create_template_test(template_id: str, body: TemplateTestRequest, user=require_permission("configuration", "create")):
     with _db() as conn:
-        _template_row(conn, template_id)
+        template = _template_row(conn, template_id)
+        version = _version_row(conn, template, body.version)
+        schema = _schema_for(template, version)
+        redacted_params = redact_parameter_values(schema, body.parameters)
         test_id, now = str(uuid.uuid4()), _now()
         conn.execute(
             "INSERT INTO config_template_tests (id, template_id, template_version, name, parameters_json, "
             "expected_contains_json, expected_not_contains_json, expected_risk_level, created_by, created_at, updated_at) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            ( test_id, template_id, body.version or "1.0", body.name, json.dumps(body.parameters, ensure_ascii=False), json.dumps(body.expected_contains, ensure_ascii=False), json.dumps(body.expected_not_contains, ensure_ascii=False), body.expected_risk_level, user.get("username") or "", now, now, ),
+            ( test_id, template_id, body.version or version.get("version") or "1.0", body.name, json.dumps(redacted_params, ensure_ascii=False), json.dumps(body.expected_contains, ensure_ascii=False), json.dumps(body.expected_not_contains, ensure_ascii=False), body.expected_risk_level, user.get("username") or "", now, now, ),
         )
         conn.commit()
+        _audit_template_event("TEMPLATE_TEST_CREATE", f"Created template test {body.name}", user, target_type="template_test", target_id=test_id, target_name=body.name, severity="low", details={"template_id": template_id})
         return {"id": test_id, "success": True}
 @router.post("/config-templates/{template_id}/tests/{test_id}/run")
 def run_template_test(template_id: str, test_id: str, user=require_permission("configuration", "read")):
@@ -356,34 +425,93 @@ def list_template_reviews(template_id: str, _user=require_permission("configurat
         return [dict(r) for r in conn.execute("SELECT * FROM config_template_reviews WHERE template_id = ? ORDER BY reviewed_at DESC", (template_id,)).fetchall()]
 @router.post("/config-templates/{template_id}/reviews")
 def review_template(template_id: str, body: TemplateReviewRequest, user=require_permission("configuration", "update")):
-    if body.action in {"approve", "publish", "archive"} and user.get("role") not in {"Administrator", "Operator"}:
+    role = str(user.get("role") or "")
+    role_profile = str(user.get("role_profile") or "")
+    is_reviewer = role == "Administrator" or role_profile == "Release Manager"
+    if body.action in {"approve", "reject", "publish"} and not is_reviewer:
         raise HTTPException(status_code=403, detail="当前角色不能完成模板审核或发布")
+    if body.action == "archive" and role not in {"Administrator", "Operator"}:
+        raise HTTPException(status_code=403, detail="当前角色不能归档模板")
     with _db() as conn:
         template = _template_row(conn, template_id)
-        ver = _version_row(conn, template, body.version).get("version") or "1.0"
+        _assert_mutable_template(template)
+        version_row = _version_row(conn, template, body.version)
+        ver = version_row.get("version") or "1.0"
+        username = str(user.get("username") or "")
+        authors = {str(template.get("created_by") or ""), str(version_row.get("created_by") or "")} - {""}
+        if body.action in {"approve", "publish"} and username and username in authors:
+            raise HTTPException(status_code=403, detail="模板创建者不能自行审核或发布自己的模板")
+        current_status = str(version_row.get("status") or template.get("status") or "draft").lower()
+        current_validation = str(template.get("validation_status") or "draft").lower()
+        allowed_from = {
+            "submit": {"draft"},
+            "approve": {"review"},
+            "reject": {"review"},
+            "publish": {"review"},
+            "archive": {"draft", "review", "published"},
+        }[body.action]
+        if current_status not in allowed_from:
+            raise HTTPException(status_code=409, detail=f"当前状态 {current_status} 不允许执行 {body.action} 操作")
+        if body.action == "publish":
+            approved_row = conn.execute(
+                "SELECT 1 FROM config_template_reviews WHERE template_id = ? AND template_version = ? AND action = 'approve' LIMIT 1",
+                (template_id, ver),
+            ).fetchone()
+            if current_validation != "approved" and not approved_row:
+                raise HTTPException(status_code=409, detail="模板尚未通过审核，不能直接发布")
         now = _now()
         status = {"submit": "review", "approve": "review", "reject": "draft", "publish": "published", "archive": "archived"}[body.action]
-        conn.execute( "INSERT INTO config_template_reviews (id, template_id, template_version, action, note, reviewer, reviewed_at) VALUES (?, ?, ?, ?, ?, ?, ?)", (str(uuid.uuid4()), template_id, ver, body.action, body.note, user.get("username") or "", now), )
-        conn.execute( "UPDATE templates SET status = ?, validation_status = ?, updated_at = ? WHERE id = ?", (status, "approved" if body.action in {"approve", "publish"} else status, now, template_id), )
+        validation_status = "approved" if body.action in {"approve", "publish"} else status
+        conn.execute( "INSERT INTO config_template_reviews (id, template_id, template_version, action, note, reviewer, reviewed_at) VALUES (?, ?, ?, ?, ?, ?, ?)", (str(uuid.uuid4()), template_id, ver, body.action, body.note, username, now), )
+        if body.action == "publish":
+            conn.execute(
+                "UPDATE templates SET current_version = ?, content = ?, rollback = ?, variable_schema_json = ?, "
+                "example_values_json = ?, status = ?, validation_status = ?, updated_at = ? WHERE id = ?",
+                (
+                    ver, version_row.get("source") or template.get("content") or "",
+                    version_row.get("rollback_source") or template.get("rollback") or "",
+                    version_row.get("variable_schema_json") or template.get("variable_schema_json") or "[]",
+                    version_row.get("example_values_json") or template.get("example_values_json") or "{}",
+                    status, validation_status, now, template_id,
+                ),
+            )
+        else:
+            conn.execute( "UPDATE templates SET status = ?, validation_status = ?, updated_at = ? WHERE id = ?", (status, validation_status, now, template_id), )
         conn.execute( "UPDATE config_template_versions SET status = ?, published_at = ? WHERE template_id = ? AND version = ?", (status, now if status == "published" else "", template_id, ver), )
         conn.commit()
+        _invalidate_templates_cache()
+        _audit_template_event("TEMPLATE_REVIEW", f"Template review action {body.action} on {template.get('name') or template_id}", user, target_id=template_id, target_name=str(template.get("name") or template_id), details={"action": body.action, "version": ver, "status": status})
         return {"success": True, "status": status, "version": ver}
 @router.post("/config-templates/{template_id}/versions")
 def create_template_version(template_id: str, body: TemplateVersionRequest, user=require_permission("configuration", "update")):
+    if body.status == "published":
+        raise HTTPException(status_code=403, detail="新建模板版本不能绕过审核直接发布")
+    if body.status == "archived":
+        raise HTTPException(status_code=422, detail="新建模板版本状态不能直接为 archived")
     with _db() as conn:
         template = _template_row(conn, template_id)
+        _assert_mutable_template(template)
+        validation = validate_template(
+            body.source,
+            variables=body.example_values or {},
+            vendor=template.get("vendor") or "",
+            platform=template.get("platform_family") or "",
+            software_version=template.get("software_version") or "",
+            rollback=body.rollback_source or "",
+        )
+        if not validation["syntax_valid"]:
+            raise HTTPException(status_code=422, detail=validation["issues"])
         schema = enrich_variable_schema(body.variable_schema or infer_variable_schema(body.source), body.source)
         now, version_id = _now(), str(uuid.uuid4())
         schema_json, examples_json = json.dumps(schema, ensure_ascii=False), json.dumps(body.example_values, ensure_ascii=False)
         try:
-            conn.execute( _VERSION_INSERT_SQL, ( version_id, template_id, body.version, body.source, body.rollback_source, schema_json, examples_json, json.dumps(body.render_options, ensure_ascii=False), body.change_summary, checksum(body.source), body.status, user.get("username") or "", now, now if body.status == "published" else "", ), )
+            conn.execute( _VERSION_INSERT_SQL, ( version_id, template_id, body.version, body.source, body.rollback_source, schema_json, examples_json, json.dumps(body.render_options, ensure_ascii=False), body.change_summary, checksum(body.source), body.status, user.get("username") or "", now, "", ), )
         except Exception as exc:
             raise HTTPException(status_code=409, detail=f"模板版本已存在或数据无效: {exc}") from exc
-        if body.status == "published":
-            conn.execute( "UPDATE templates SET current_version = ?, content = ?, rollback = ?, variable_schema_json = ?, " "example_values_json = ?, status = 'published', updated_at = ? WHERE id = ?", (body.version, body.source, body.rollback_source, schema_json, examples_json, now, template_id), )
-        else:
-            conn.execute("UPDATE templates SET updated_at = ? WHERE id = ?", (now, template_id))
+        conn.execute("UPDATE templates SET updated_at = ? WHERE id = ?", (now, template_id))
         conn.commit()
+        _invalidate_templates_cache()
+        _audit_template_event("TEMPLATE_VERSION_CREATE", f"Created version {body.version} for template {template.get('name') or template_id}", user, target_id=template_id, target_name=str(template.get("name") or template_id), details={"version": body.version, "status": body.status})
         return {"id": version_id, "success": True, "template_name": template.get("name")}
 @router.get("/config-templates/{template_id}/versions/diff")
 def diff_template_versions( template_id: str, from_version: str = Query(min_length=1, max_length=40), to_version: str = Query(min_length=1, max_length=40), _user=require_permission("configuration", "read"), ):
@@ -412,6 +540,7 @@ def toggle_template_favorite(template_id: str, favorite: bool = Query(default=Tr
         count = int(conn.execute("SELECT COUNT(*) AS count FROM config_template_favorites WHERE template_id = ?", (template_id,)).fetchone()["count"] or 0)
         conn.execute("UPDATE templates SET favorite_count = ? WHERE id = ?", (count, template_id))
         conn.commit()
+        _invalidate_templates_cache()
         return {"success": True, "favorite": favorite, "favorite_count": count}
 @router.post("/config-templates/{template_id}/copy")
 def copy_config_template(template_id: str, user=require_permission("configuration", "create")):
@@ -452,6 +581,8 @@ def copy_config_template(template_id: str, user=require_permission("configuratio
                 ( str(uuid.uuid4()), new_id, r.get("vendor") or "", r.get("platform") or "", r.get("model_pattern") or "", r.get("min_version") or "", r.get("max_version") or "", r.get("required_capabilities_json") or "[]", r.get("excluded_versions_json") or "[]", ),
             )
         conn.commit()
+        _invalidate_templates_cache()
+        _audit_template_event("TEMPLATE_COPY", f"Copied template {source.get('name') or template_id}", user, target_id=new_id, target_name=f"{source.get('name') or 'Template'} - 副本", details={"source_template_id": template_id})
         return {"id": new_id, "success": True}
 @router.get("/config-templates/{template_id}/export")
 def export_config_template(template_id: str, _user=require_permission("configuration", "export")):
@@ -472,30 +603,55 @@ def import_config_template(body: TemplateImportRequest, user=require_permission(
     if body.signature:
         if body.signature != actual_checksum:
             raise HTTPException(status_code=422, detail="模板签名校验失败；请重新导出或联系模板发布者")
-        signature_status = "verified"
-    template_id, now = str(uuid.uuid4()), _now()
-    schema = enrich_variable_schema(body.version.get("variable_schema") or infer_variable_schema(source), source)
+        signature_status = "unverified"
     try:
         template_vendor, template_platform = validate_vendor_platform(body.template.get("vendor") or "", body.template.get("platform_family") or "")
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    rollback_source = str(body.version.get("rollback_source") or body.template.get("rollback") or "")
+    example_values = body.version.get("example_values") if isinstance(body.version.get("example_values"), dict) else {}
+    validation = validate_template(
+        source,
+        variables=example_values,
+        vendor=template_vendor,
+        platform=template_platform,
+        software_version=str(body.template.get("software_version") or ""),
+        rollback=rollback_source,
+    )
+    if not validation["syntax_valid"]:
+        raise HTTPException(status_code=422, detail=validation["issues"])
+    template_id, now = str(uuid.uuid4()), _now()
+    schema = enrich_variable_schema(body.version.get("variable_schema") or infer_variable_schema(source), source)
+    schema_json = json.dumps(schema, ensure_ascii=False)
+    examples_json = json.dumps(example_values, ensure_ascii=False)
+    username = user.get("username") or ""
     with _db() as conn:
         conn.execute(
             _TEMPLATE_INSERT_SQL,
             (
                 template_id, body.template.get("name") or "导入模板", body.template.get("type") or "Jinja2", "custom",
-                template_vendor, source, body.version.get("rollback_source") or body.template.get("rollback") or "", None,
+                template_vendor, source, rollback_source, None,
                 body.template.get("description") or "", template_platform, body.template.get("software_version") or "",
                 body.template.get("official_reference") if user.get("role") == "Administrator" else "", "draft",
                 body.template.get("code") or f"import-{template_id[:8]}", "custom", body.template.get("risk_level") or "low",
-                "draft", "1.0", 0, user.get("username") or "", now, now,
-                json.dumps(schema, ensure_ascii=False), json.dumps(body.version.get("example_values") or {}, ensure_ascii=False),
+                "draft", "1.0", 0, username, now, now,
+                schema_json, examples_json,
                 body.template.get("usage_notes") or "", body.template.get("risk_notes") or "",
                 json.dumps(body.template.get("tags") or [], ensure_ascii=False), 0, 0, 0,
             ),
         )
-        conn.execute( "INSERT INTO config_template_import_audit (id, template_id, source_type, source_name, checksum, " "expected_checksum, signature_status, imported_by, imported_at) VALUES (?, ?, 'custom', ?, ?, ?, ?, ?, ?)", (str(uuid.uuid4()), template_id, body.template.get("name") or "", actual_checksum, body.expected_checksum, signature_status, user.get("username") or "", now), )
+        conn.execute(
+            _VERSION_INSERT_SQL,
+            (
+                str(uuid.uuid4()), template_id, "1.0", source, rollback_source,
+                schema_json, examples_json, json.dumps(body.version.get("render_options") or {}, ensure_ascii=False),
+                "Imported template", actual_checksum, "draft", username, now, "",
+            ),
+        )
+        conn.execute( "INSERT INTO config_template_import_audit (id, template_id, source_type, source_name, checksum, " "expected_checksum, signature_status, imported_by, imported_at) VALUES (?, ?, 'custom', ?, ?, ?, ?, ?, ?)", (str(uuid.uuid4()), template_id, body.template.get("name") or "", actual_checksum, body.expected_checksum, signature_status, username, now), )
         conn.commit()
+        _invalidate_templates_cache()
+        _audit_template_event("TEMPLATE_IMPORT", f"Imported template {body.template.get('name') or '导入模板'}", user, target_id=template_id, target_name=str(body.template.get("name") or "导入模板"), details={"checksum": actual_checksum, "signature_status": signature_status})
         return {"id": template_id, "success": True, "checksum": actual_checksum}
 @router.post("/config-templates/render-comparison")
 def compare_vendor_templates(body: VendorComparisonRequest, _user=require_permission("configuration", "read")):
@@ -510,9 +666,11 @@ def compare_vendor_templates(body: VendorComparisonRequest, _user=require_permis
 @router.post("/automation/tasks/from-template")
 def create_automation_task_from_template(body: TaskDraftRequest, user=require_permission("job", "create")):
     with _db() as conn:
-        result, version, schema = _render_for_template(conn, _template_row(conn, body.template_id), body)
+        template = _template_row(conn, body.template_id)
+        result, version, schema = _render_for_template(conn, template, body, extra_options={"secret_mode": "placeholder"})
         if not result["success"]:
             raise HTTPException(status_code=422, detail={"message": "模板渲染或参数校验未通过，不能创建任务草稿", "errors": result.get("errors", [])})
+        secret_fields = [str(item.get("name")) for item in schema if (item.get("is_secret") or item.get("type") == "password") and item.get("name")]
         draft_id, now = str(uuid.uuid4()), _now()
         conn.execute(
             "INSERT INTO config_template_task_drafts (id, template_id, template_version, parameter_profile_id, "
@@ -521,12 +679,13 @@ def create_automation_task_from_template(body: TaskDraftRequest, user=require_pe
             (
                 draft_id, body.template_id, version.get("version") or "1.0", body.parameter_profile_id,
                 json.dumps(redact_parameter_values(schema, body.parameters), ensure_ascii=False),
-                redact_output(result["rendered_output"]),
-                json.dumps({k: result[k] for k in ("line_count", "command_count", "used_variables", "defaulted_variables")}, ensure_ascii=False),
+                result["rendered_output"],
+                json.dumps({**{k: result[k] for k in ("line_count", "command_count", "used_variables", "defaulted_variables")}, "secret_placeholders": secret_fields}, ensure_ascii=False),
                 result.get("risk_level") or "none",
                 json.dumps({k: result.get(k, []) for k in ("warnings", "errors", "risk_items")}, ensure_ascii=False),
                 user.get("username") or "", now, now,
             ),
         )
         conn.commit()
+        _audit_template_event("TEMPLATE_TASK_DRAFT_CREATE", f"Created automation task draft from template {template.get('name') or body.template_id}", user, target_type="template_task_draft", target_id=draft_id, target_name=str(template.get("name") or body.template_id), details={"template_id": body.template_id, "version": version.get("version") or "1.0"})
         return {"id": draft_id, "status": "draft", "success": True, "redirect_path": f"/automation/tasks?template_draft={draft_id}", "message": "任务草稿已创建；尚未选择设备、审批或执行。"}

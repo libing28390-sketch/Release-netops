@@ -136,6 +136,7 @@ const ConfigBackupTab: React.FC<ConfigBackupTabProps> = ({ language, isTakingSna
   const [storageStatus, setStorageStatus] = useState<StorageStatus | null>(null);
   const [storageStatusLoading, setStorageStatusLoading] = useState(false);
   const [storageExpanded, setStorageExpanded] = useState(false);
+  const [showAllSites, setShowAllSites] = useState(false);
   const [retryRunId, setRetryRunId] = useState<string | null>(null);
   const [retrying, setRetrying] = useState(false);
   const [backingUpDeviceId, setBackingUpDeviceId] = useState<string | null>(null);
@@ -158,7 +159,6 @@ const ConfigBackupTab: React.FC<ConfigBackupTabProps> = ({ language, isTakingSna
   const loadBackupRuns = useCallback(async () => {
     setRunsLoading(true);
     try {
-      if (!localStorage.getItem('netops_token')) { setHistoryRuns([]); setRuns([]); setRunsTotal(0); return; }
       const headers = authHeaders(), params = new URLSearchParams({ page: String(runsPage), page_size: String(runsPageSize) });
       if (backupStartDate) params.set('start_date', backupStartDate);
       if (backupEndDate) params.set('end_date', backupEndDate);
@@ -166,7 +166,7 @@ const ConfigBackupTab: React.FC<ConfigBackupTabProps> = ({ language, isTakingSna
       if (!r.ok) throw new Error('Failed');
       const data = await r.json(), items = data.items || [];
       setHistoryRuns(items);
-      if (runsPage === 1 || backupStartDate || backupEndDate) setRuns(items);
+      if (runsPage === 1 && !backupStartDate && !backupEndDate) setRuns(items);
       setRunsTotal(data.total || 0);
     } catch { showToast(zh ? '备份批次加载失败' : 'Failed to load backup batches', 'error'); }
     finally { setRunsLoading(false); }
@@ -211,11 +211,15 @@ const ConfigBackupTab: React.FC<ConfigBackupTabProps> = ({ language, isTakingSna
   };
 
   useEffect(() => {
-    if (!requestedRunId || runsLoading || openedRunFromQueryRef.current === requestedRunId) return;
-    if (![...runs, ...historyRuns].some((r) => r.id === requestedRunId)) return;
+    if (!requestedRunId || openedRunFromQueryRef.current === requestedRunId) return;
     openedRunFromQueryRef.current = requestedRunId;
-    openBackupRunDetails(requestedRunId, requestedSite, requestedStatus === 'failed' ? 'failed' : 'all');
-  }, [requestedRunId, requestedSite, requestedStatus, runs, historyRuns, runsLoading]);
+    const validStatus: DetailStatusFilter =
+      requestedStatus === 'failed' || requestedStatus === 'unknown' || requestedStatus === 'success' || requestedStatus === 'skipped' || requestedStatus === 'abnormal'
+        ? requestedStatus
+        : 'all';
+    openBackupRunDetails(requestedRunId, requestedSite, validStatus);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [requestedRunId, requestedSite, requestedStatus]);
 
   const applyDetailFilter = (next: { site?: string; status?: DetailStatusFilter; search?: string; page?: number; pageSize?: number }, options: { expand?: boolean } = {}) => {
     if (!selectedRun) return;
@@ -301,6 +305,15 @@ const ConfigBackupTab: React.FC<ConfigBackupTabProps> = ({ language, isTakingSna
   const latestRun = runs[0] || null;
   const latestTotal = Number(latestRun?.total_devices || 0), latestOk = Number(latestRun?.success_count || 0), latestFail = Number(latestRun?.failed_count || 0), latestSkip = Number(latestRun?.skipped_count || 0);
   const latestRate = latestTotal > 0 ? Math.round((latestOk / latestTotal) * 100) : null;
+  const sortedSiteSummaries = useMemo(() => {
+    const list = latestRun?.site_summary || [];
+    return [...list].sort((a, b) => {
+      const attDiff = (Number(b.failed || 0) + Number(b.unknown || 0)) - (Number(a.failed || 0) + Number(a.unknown || 0));
+      if (attDiff !== 0) return attDiff;
+      return a.site.localeCompare(b.site);
+    });
+  }, [latestRun?.site_summary]);
+  const visibleSiteSummaries = showAllSites ? sortedSiteSummaries : sortedSiteSummaries.slice(0, 6);
   const selectedRunSiteGroups = selectedRun ? Object.entries(selectedRun.devices.reduce<Record<string, BackupRunDevice[]>>((g, d) => { (g[d.site || 'Unassigned'] ||= []).push(d); return g; }, {})).sort(([a], [b]) => a.localeCompare(b)) : [];
   const selectedRunSiteSummaries = selectedRun?.run.site_summary || [];
   const selectedRunSiteSummary = detailSiteFilter === 'all' ? null : selectedRunSiteSummaries.find((s) => s.site === detailSiteFilter) || null;
@@ -338,99 +351,123 @@ const ConfigBackupTab: React.FC<ConfigBackupTabProps> = ({ language, isTakingSna
           </div>
         }
       />
-      <div className="flex-1 overflow-auto px-3 py-3 sm:px-6 sm:py-4 space-y-3.5">
-        <div className={`rounded-2xl border px-4 py-2.5 shadow-2xs ${storageNeedsAttention ? 'border-amber-200 bg-amber-50/70' : 'border-cyan-100 bg-cyan-50/40'}`}>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-2 text-xs">
-              {storageNeedsAttention ? <AlertTriangle size={14} className="shrink-0 text-amber-600" /> : <CheckCircle2 size={14} className="shrink-0 text-emerald-600" />}
-              <span className="font-semibold text-[#164e63]">{zh ? '存储状态' : 'Storage'}</span>
-              <span className="truncate text-[11px] text-black/50">
-                {storageStatusLoading ? (zh ? '正在检查…' : 'Checking…') : storageStatus ? (storageStatus.backend === 's3' ? `S3${storageStatus.bucket ? ` · ${storageStatus.bucket}` : ''}` : (zh ? '本地存储' : 'Local')) : (zh ? '状态不可用' : 'Unavailable')}
-              </span>
-              {storageStatus && (
-                <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${storageNeedsAttention ? 'bg-amber-100 text-amber-700' : 'bg-emerald-100 text-emerald-700'}`}>
-                  {!storageStatus.health_ok ? (zh ? '连接失败' : 'Unreachable') : storageStatus.counts.error > 0 ? (zh ? `${storageStatus.counts.error} 项失败` : `${storageStatus.counts.error} failed`) : storageStatus.counts.pending > 0 ? (zh ? `${storageStatus.counts.pending} 项待传` : `${storageStatus.counts.pending} pending`) : (zh ? `正常 · ${storageStatus.counts.ready}` : `Healthy · ${storageStatus.counts.ready}`)}
-                </span>
-              )}
+      <div className="flex-1 overflow-auto px-3 py-3 sm:px-6 sm:py-3.5 space-y-3">
+        {progress && (
+          <div className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-4 py-2.5 ${progress.finished && progress.failed > 0 ? 'border-amber-200 bg-amber-50/70' : progress.finished ? 'border-emerald-200 bg-emerald-50/70' : 'border-cyan-200 bg-cyan-50/70'}`}>
+            <div className="flex items-center gap-2">{progress.finished && progress.failed === 0 ? <CheckCircle2 size={15} className="text-emerald-600" /> : progress.finished ? <AlertTriangle size={15} className="text-amber-600" /> : <RefreshCw size={15} className="animate-spin text-cyan-600" />}<span className="text-xs font-semibold text-[#164e63]">{progress.finished ? (zh ? '最近批次已完成' : 'Latest batch completed') : (zh ? '备份正在执行' : 'Backup in progress')}</span></div>
+            <span className="text-xs text-black/50">{progress.done}/{progress.total} {zh ? '设备' : 'devices'} · {progress.success} {zh ? '成功' : 'success'} · {progress.failed} {zh ? '失败' : 'failed'}</span>
+          </div>
+        )}
+
+        <div className="rounded-2xl border border-black/5 bg-white shadow-[0_8px_20px_rgba(11,35,64,0.04)]">
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2 px-4 py-2.5 text-xs">
+            <div className="flex items-center gap-2 min-w-0">
+              <CalendarDays size={14} className="shrink-0 text-cyan-600" />
+              <span className="text-[10px] font-bold uppercase tracking-wider text-black/40">{zh ? '最近批次' : 'Latest'}</span>
+              <span className="font-bold text-[#164e63] tabular-nums">{latestRun ? formatTime(latestRun.started_at) : '--'}</span>
+              {latestRun && <span className="hidden sm:inline text-[11px] text-black/45">({latestRun.trigger || '--'})</span>}
             </div>
+            <div className="hidden sm:block h-4 w-px bg-black/10" />
             <div className="flex items-center gap-1.5">
-              {storageStatus && (
-                <button type="button" onClick={() => setStorageExpanded((v) => !v)} className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[11px] font-semibold text-[#0e7490] hover:bg-white/80 cursor-pointer">
-                  {showStorageDetail ? <ChevronUp size={12} /> : <ChevronDown size={12} />}{showStorageDetail ? (zh ? '收起' : 'Hide') : (zh ? '详情' : 'Details')}
-                </button>
-              )}
-              <button type="button" onClick={() => void loadStorageStatus()} disabled={storageStatusLoading} className="inline-flex h-7 items-center gap-1 rounded-lg border border-black/10 bg-white px-2 text-[11px] font-semibold text-[#0e7490] hover:bg-cyan-50 disabled:opacity-50 cursor-pointer"><RefreshCw size={11} className={storageStatusLoading ? 'animate-spin' : ''} />{zh ? '检查' : 'Check'}</button>
+              <CheckCircle2 size={14} className="shrink-0 text-emerald-600" />
+              <span className="text-[10px] font-bold uppercase tracking-wider text-black/40">{zh ? '完成率' : 'Rate'}</span>
+              <span className="font-bold text-emerald-600 tabular-nums">{latestRate == null ? '--' : `${latestRate}%`}</span>
+              <span className="text-[11px] text-black/45 tabular-nums">({latestOk}/{latestTotal})</span>
+            </div>
+            <div className="hidden sm:block h-4 w-px bg-black/10" />
+            <div className="flex items-center gap-1.5">
+              <AlertTriangle size={14} className={`shrink-0 ${latestFail > 0 ? 'text-red-500' : 'text-amber-500/70'}`} />
+              <span className="text-[10px] font-bold uppercase tracking-wider text-black/40">{zh ? '异常' : 'Failed'}</span>
+              <span className={`font-bold tabular-nums ${latestFail > 0 ? 'text-red-600' : 'text-slate-700'}`}>{latestFail}</span>
+              <span className="text-[11px] text-black/45 tabular-nums">· {latestSkip} {zh ? '跳过' : 'skip'}</span>
+            </div>
+            <div className="hidden sm:block h-4 w-px bg-black/10" />
+            <div className="flex items-center gap-1.5">
+              <Database size={14} className="shrink-0 text-violet-500" />
+              <span className="text-[10px] font-bold uppercase tracking-wider text-black/40">{zh ? '批次' : 'Batches'}</span>
+              <span className="font-bold text-[#164e63] tabular-nums">{runsTotal}</span>
+            </div>
+            <div className="ml-auto flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setStorageExpanded((v) => !v)}
+                aria-expanded={showStorageDetail}
+                className={`inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-semibold transition cursor-pointer ${storageNeedsAttention ? 'border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100/70' : 'border-emerald-200/80 bg-emerald-50/70 text-emerald-700 hover:bg-emerald-100/60'}`}
+              >
+                {storageNeedsAttention ? <AlertTriangle size={12} className="shrink-0 text-amber-600" /> : <CheckCircle2 size={12} className="shrink-0 text-emerald-600" />}
+                <span>
+                  {storageStatusLoading
+                    ? (zh ? '检查存储…' : 'Checking…')
+                    : storageStatus
+                      ? `${storageStatus.backend === 's3' ? 'S3' : (zh ? '本地存储' : 'Local')} · ${!storageStatus.health_ok ? (zh ? '连接失败' : 'Unreachable') : storageStatus.counts.error > 0 ? (zh ? `${storageStatus.counts.error} 失败` : `${storageStatus.counts.error} err`) : storageStatus.counts.pending > 0 ? (zh ? `${storageStatus.counts.pending} 待传` : `${storageStatus.counts.pending} pending`) : (zh ? `正常 ${storageStatus.counts.ready}` : `OK ${storageStatus.counts.ready}`)}`
+                      : (zh ? '存储不可用' : 'Storage N/A')}
+                </span>
+                {showStorageDetail ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+              </button>
+              <button type="button" onClick={() => void loadStorageStatus()} disabled={storageStatusLoading} title={zh ? '检查存储状态' : 'Check storage status'} className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-black/10 bg-white text-[#0e7490] hover:bg-cyan-50 disabled:opacity-50 cursor-pointer"><RefreshCw size={11} className={storageStatusLoading ? 'animate-spin' : ''} /></button>
             </div>
           </div>
           {storageStatus && showStorageDetail && (
-            <>
-              <div className="mt-2.5 grid grid-cols-2 gap-2 sm:grid-cols-5">
+            <div className={`border-t px-4 py-2.5 ${storageNeedsAttention ? 'border-amber-200/80 bg-amber-50/50' : 'border-black/5 bg-slate-50/60'}`}>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
                 {([
                   [storageStatus.backend === 's3' ? (zh ? '已存入 S3' : 'Stored in S3') : (zh ? '已存储' : 'Stored'), storageStatus.counts.ready, 'text-emerald-700'],
                   [zh ? '上传待处理' : 'Pending', storageStatus.counts.pending, 'text-cyan-700'],
                   [zh ? '上传失败' : 'Failed', storageStatus.counts.error, 'text-rose-700'],
                   [zh ? '旧版本地' : 'Legacy', storageStatus.counts.legacy, 'text-slate-600'],
                   [zh ? '暂存副本' : 'Spool', storageStatus.counts.spool, 'text-amber-700'],
-                ] as const).map(([l, c, tone]) => <div key={l} className="rounded-xl border border-black/5 bg-white/80 px-3 py-1.5"><p className="text-[10px] font-semibold text-black/40">{l}</p><p className={`mt-0.5 text-base font-bold tabular-nums ${tone}`}>{c}</p></div>)}
+                ] as const).map(([l, c, tone]) => <div key={l} className="rounded-xl border border-black/5 bg-white/90 px-3 py-1.5"><p className="text-[10px] font-semibold text-black/40">{l}</p><p className={`mt-0.5 text-sm font-bold tabular-nums ${tone}`}>{c}</p></div>)}
               </div>
               {(!storageStatus.health_ok || storageStatus.recent_errors.length > 0) && (
-                <div className="mt-2 rounded-xl border border-amber-200/80 bg-white/75 px-3 py-2 text-[10px] text-amber-800">
+                <div className="mt-2 rounded-xl border border-amber-200/80 bg-white/80 px-3 py-1.5 text-[10px] text-amber-800">
                   <p className="font-semibold">{storageStatus.health_message}</p>
-                  {storageStatus.recent_errors.slice(0, 3).map((e) => <p key={`${e.kind}-${e.id}`} className="mt-1 truncate">{e.kind}/{e.id}: {e.message}</p>)}
+                  {storageStatus.recent_errors.slice(0, 3).map((e) => <p key={`${e.kind}-${e.id}`} className="mt-0.5 truncate">{e.kind}/{e.id}: {e.message}</p>)}
                 </div>
               )}
-            </>
+            </div>
           )}
         </div>
 
-        <div className="space-y-4">
-          {progress && (
-            <div className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-4 py-3 ${progress.finished && progress.failed > 0 ? 'border-amber-200 bg-amber-50/70' : progress.finished ? 'border-emerald-200 bg-emerald-50/70' : 'border-cyan-200 bg-cyan-50/70'}`}>
-              <div className="flex items-center gap-2">{progress.finished && progress.failed === 0 ? <CheckCircle2 size={16} className="text-emerald-600" /> : progress.finished ? <AlertTriangle size={16} className="text-amber-600" /> : <RefreshCw size={16} className="animate-spin text-cyan-600" />}<span className="text-xs font-semibold text-[#164e63]">{progress.finished ? (zh ? '最近批次已完成' : 'Latest batch completed') : (zh ? '备份正在执行' : 'Backup in progress')}</span></div>
-              <span className="text-xs text-black/50">{progress.done}/{progress.total} {zh ? '设备' : 'devices'} · {progress.success} {zh ? '成功' : 'success'} · {progress.failed} {zh ? '失败' : 'failed'}</span>
+        <div className="rounded-2xl border border-black/5 bg-white px-4 py-3 shadow-[0_8px_20px_rgba(11,35,64,0.04)]">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-black/40">{zh ? '按 Site 汇总最近批次' : 'LATEST BATCH BY SITE'}</p>
+              <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-black/50">{sortedSiteSummaries.length} {zh ? '个 Site' : 'sites'}</span>
             </div>
-          )}
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
-            {[
-              [zh ? '最近批次' : 'LATEST BATCH', CalendarDays, 'text-cyan-500/50', latestRun ? formatTime(latestRun.started_at) : '--', 'text-lg text-[#164e63]', latestRun ? `${latestRun.trigger || '--'} · ${latestRun.author || '--'}` : (zh ? '暂无批次记录' : 'No batch recorded')],
-              [zh ? '最近完成率' : 'LATEST COMPLETION', CheckCircle2, 'text-emerald-500/50', latestRate == null ? '--' : `${latestRate}%`, 'text-3xl text-emerald-600', `${latestOk} ${zh ? '成功' : 'success'} / ${latestTotal} ${zh ? '台设备' : 'devices'}`],
-              [zh ? '最近异常' : 'LATEST EXCEPTIONS', AlertTriangle, 'text-amber-500/50', String(latestFail), `text-3xl ${latestFail > 0 ? 'text-red-500' : 'text-slate-700'}`, `${latestSkip} ${zh ? '台跳过' : 'skipped'} · ${zh ? '失败按设备统计' : 'failed devices'}`],
-              [zh ? '历史批次' : 'RECENT BATCHES', Database, 'text-violet-500/50', String(runsTotal), 'text-3xl text-[#164e63]', zh ? '点击下方批次查看设备结果' : 'Open a batch below for device outcomes'],
-            ].map(([lbl, Icon, icls, val, vcls, sub]) => {
-              const CardIcon = Icon as React.ComponentType<any>;
-              return (
-                <div key={String(lbl)} className="rounded-2xl border border-black/5 bg-white p-5 shadow-[0_12px_28px_rgba(11,35,64,0.05)]">
-                  <div className="flex items-center justify-between"><span className="text-[10px] font-bold uppercase tracking-[0.16em] text-black/35">{lbl as string}</span><CardIcon size={16} className={icls as string} /></div>
-                  <p className={`mt-3 font-bold ${vcls as string}`}>{val as string}</p>
-                  <p className="mt-1 text-xs text-black/40">{sub as string}</p>
-                </div>
-              );
-            })}
+            {sortedSiteSummaries.length > 6 && (
+              <button type="button" onClick={() => setShowAllSites((v) => !v)} className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold text-[#0e7490] hover:bg-cyan-50 cursor-pointer">
+                {showAllSites ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                {showAllSites ? (zh ? '收起' : 'Collapse') : (zh ? `展开全部 ${sortedSiteSummaries.length} 个 Site` : `Show all ${sortedSiteSummaries.length} sites`)}
+              </button>
+            )}
           </div>
-          <div className="rounded-2xl border border-black/5 bg-white px-5 py-4 shadow-[0_12px_28px_rgba(11,35,64,0.05)]">
-            <div className="flex items-center justify-between gap-3">
-              <div><p className="text-[10px] font-bold uppercase tracking-[0.16em] text-black/35">{zh ? '按 Site 汇总最近批次' : 'LATEST BATCH BY SITE'}</p><p className="mt-1 text-xs text-black/40">{zh ? '以 Site 作为第一层业务颗粒度，成功、失败和未知状态分别统计。' : 'Site is the primary business dimension; success, failed and unknown states stay separate.'}</p></div>
-              <span className="text-[11px] text-black/35">{latestRun?.site_summary?.length || 0} {zh ? '个 Site' : 'sites'}</span>
-            </div>
-            <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-3">
-              {latestRun?.site_summary?.length ? latestRun.site_summary.map((site) => {
-                const rate = site.total > 0 ? Math.round((site.success / site.total) * 100) : 0, att = site.failed + site.unknown;
-                return (
-                  <button type="button" key={site.site} onClick={() => latestRun && openBackupRunDetails(latestRun.id, site.site, att > 0 ? 'abnormal' : 'all')} className={`w-full rounded-xl border p-4 text-left transition hover:-translate-y-0.5 hover:shadow-sm ${site.failed > 0 ? 'border-red-200 bg-red-50/60' : site.unknown > 0 ? 'border-amber-200 bg-amber-50/60' : 'border-emerald-100 bg-emerald-50/50'}`}>
-                    <div className="flex items-center justify-between gap-2"><p className="text-sm font-bold text-[#164e63]">{site.site === 'Unassigned' && zh ? '未分配 Site' : site.site}</p><span className="text-[10px] font-semibold text-black/40">{site.total} {zh ? '台' : 'devices'}</span></div>
-                    <div className="mt-3 flex items-center justify-between text-[10px] font-semibold"><span className="text-emerald-700">{zh ? '成功率' : 'Success rate'} {rate}%</span><span className={att > 0 ? 'text-amber-700' : 'text-black/40'}>{zh ? '待处理' : 'Attention'} {att}</span></div>
-                    <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-black/5" aria-label={`${rate}% success rate`}><div className={`h-full rounded-full transition-all ${att > 0 ? 'bg-amber-400' : 'bg-emerald-400'}`} style={{ width: `${rate}%` }} /></div>
-                    <div className="mt-3 flex flex-wrap gap-1.5">
-                      <span className="rounded-full bg-emerald-100 px-2 py-1 text-[10px] font-semibold text-emerald-700">{zh ? '成功' : 'Success'} {site.success}</span>
-                      <span className={`rounded-full px-2 py-1 text-[10px] font-semibold ${site.failed > 0 ? 'bg-red-100 text-red-700' : 'bg-slate-100 text-slate-500'}`}>{zh ? '失败' : 'Failed'} {site.failed}</span>
-                      <span className={`rounded-full px-2 py-1 text-[10px] font-semibold ${site.unknown > 0 ? 'bg-amber-100 text-amber-700' : 'bg-slate-100 text-slate-500'}`}>{zh ? '未知' : 'Unknown'} {site.unknown}</span>
-                      {site.skipped > 0 && <span className="rounded-full bg-slate-100 px-2 py-1 text-[10px] font-semibold text-slate-600">{zh ? '跳过' : 'Skipped'} {site.skipped}</span>}
+          <div className="mt-2.5 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6">
+            {visibleSiteSummaries.length ? visibleSiteSummaries.map((site) => {
+              const rate = site.total > 0 ? Math.round((site.success / site.total) * 100) : 0, att = site.failed + site.unknown;
+              return (
+                <button
+                  type="button"
+                  key={site.site}
+                  onClick={() => latestRun && openBackupRunDetails(latestRun.id, site.site, att > 0 ? 'abnormal' : 'all')}
+                  className={`w-full rounded-xl border p-2.5 text-left transition hover:shadow-xs cursor-pointer ${site.failed > 0 ? 'border-red-200 bg-red-50/60' : site.unknown > 0 ? 'border-amber-200 bg-amber-50/60' : 'border-emerald-100 bg-emerald-50/45'}`}
+                >
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="truncate text-xs font-bold text-[#164e63]" title={site.site === 'Unassigned' && zh ? '未分配 Site' : site.site}>{site.site === 'Unassigned' && zh ? '未分配 Site' : site.site}</span>
+                    <span className="shrink-0 text-[10px] font-semibold text-black/45 tabular-nums">{site.total}</span>
+                  </div>
+                  <div className="mt-1.5 flex items-center gap-1.5 text-[10px] font-semibold tabular-nums">
+                    <span className="text-emerald-700">{site.success}</span>
+                    <span className="text-black/20">/</span>
+                    <span className={site.failed > 0 ? 'text-red-600' : 'text-black/35'}>{site.failed}</span>
+                    <span className="text-black/20">/</span>
+                    <span className={site.unknown > 0 ? 'text-amber-700' : 'text-black/35'}>{site.unknown}</span>
+                    <div className="ml-auto h-1 w-10 overflow-hidden rounded-full bg-black/10" aria-label={`${rate}% success rate`}>
+                      <div className={`h-full rounded-full ${site.failed > 0 ? 'bg-red-400' : site.unknown > 0 ? 'bg-amber-400' : 'bg-emerald-500'}`} style={{ width: `${rate}%` }} />
                     </div>
-                    <div className="mt-3 text-[10px] font-semibold text-[#0e7490]">{att > 0 ? (zh ? '查看异常设备 →' : 'View attention items →') : (zh ? '查看设备 →' : 'View devices →')}</div>
-                  </button>
-                );
-              }) : <div className="col-span-full rounded-xl border border-dashed border-black/10 px-4 py-6 text-center text-xs text-black/35">{zh ? '暂无 Site 汇总数据，请先执行一次备份。' : 'No site summary yet. Run a backup to populate it.'}</div>}
-            </div>
+                  </div>
+                </button>
+              );
+            }) : <div className="col-span-full rounded-xl border border-dashed border-black/10 px-4 py-4 text-center text-xs text-black/35">{zh ? '暂无 Site 汇总数据，请先执行一次备份。' : 'No site summary yet. Run a backup to populate it.'}</div>}
           </div>
         </div>
 
@@ -493,7 +530,7 @@ const ConfigBackupTab: React.FC<ConfigBackupTabProps> = ({ language, isTakingSna
                 </div>
               </div>
             ) : (
-              <div className="max-h-[420px] overflow-auto">
+              <div className="overflow-x-auto">
                 <DataTable className="min-w-full text-left" exportConfig={{ filename: 'config-backup-history', language: zh ? 'zh' : 'en', disabled: runsLoading || historyRuns.length === 0, exportData: exportBackupRuns }}>
                   <thead className="sticky top-0 z-10"><tr className="border-b border-black/5 bg-[#f8fafc] text-[10px] font-bold uppercase tracking-[0.14em] text-black/40">
                     {([['开始时间', 'Started', ''], ['触发方式', 'Trigger', ''], ['执行人', 'Operator', ''], ['Site', 'Sites', ''], ['站点结果', 'Site Results', ''], ['状态', 'Status', ''], ['成功设备数', 'Successful Devices', 'text-right'], ['失败设备数', 'Failed Devices', 'text-right'], ['未知设备数', 'Unknown Devices', 'text-right'], ['跳过设备数', 'Skipped Devices', 'text-right'], ['设备总数', 'Total Devices', 'text-right']] as const).map(([z, e, cls]) => <th key={e} className={`px-5 py-3 ${cls}`}>{zh ? z : e}</th>)}

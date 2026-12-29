@@ -11,13 +11,13 @@ import { resetSystemInfoCache } from '../hooks/useSystem';
 import { jsonResponse, stubFetchRoutes } from '../test/http';
 
 const sysInfo = (edition: string, license: Record<string, unknown>) => ({
-  version: '1.10.0', edition, build_date: '2026-12-22', project_name: 'Nexora', system_name: 'Nexora', license,
+  version: '1.11.0', edition, build_date: '2026-12-22', project_name: 'Nexora', system_name: 'Nexora', license,
 });
 const makeLic = (overrides: Record<string, unknown> = {}) => ({
   valid: true, tier: 'trial', trial_active: true, trial_expired: false, days_remaining: 6,
   license_id: 'NX-TRIAL-30D', customer_id: '30-Day Free Trial', company: '30-Day Free Trial', edition: 'Trial',
   expiration_date: '2026-12-29T00:00:00Z', expire_at: '2026-12-29T00:00:00Z', trial_expires_at: '2026-12-29T00:00:00Z',
-  current_version: '1.10.0', machine_id: 'NXM-TESTFINGERPRINT001',
+  current_version: '1.11.0', machine_id: 'NXM-TESTFINGERPRINT001',
   modules: ['cmdb', 'monitoring', 'config_basic', 'terminal_basic', 'dcim', 'ai', 'ipam', 'topology', 'automation', 'pam', 'enterprise'],
   device_limit: null, device_current: 12, site_limit: null, site_current: 3, rack_limit: null, rack_current: 11,
   odf_frame_limit: null, odf_frame_current: 2, ...overrides,
@@ -81,7 +81,7 @@ describe('LicensePanel and LicenseModuleGuard', () => {
   it('blocks locked paid route and renders Base route in Free degraded mode', async () => {
     stubFetchRoutes(() => jsonResponse(sysInfo('Basic', {
       valid: false, tier: 'free', degraded_to_free: true, trial_expired: true, error_code: 'LICENSE_TRIAL_EXPIRED',
-      customer_id: null, edition: 'Basic', expiration_date: null, current_version: '1.10.0', machine_id: 'NXM-FREEHOST001',
+      customer_id: null, edition: 'Basic', expiration_date: null, current_version: '1.11.0', machine_id: 'NXM-FREEHOST001',
       modules: ['cmdb', 'monitoring', 'config_basic', 'terminal_basic'], device_limit: 50,
     })));
     render(<MemoryRouter initialEntries={['/dcim/racks']}><LicenseModuleGuard language="zh"><div>DCIM_SECRET_CONTENT</div></LicenseModuleGuard></MemoryRouter>);

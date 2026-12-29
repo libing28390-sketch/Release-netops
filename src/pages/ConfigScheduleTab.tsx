@@ -1,17 +1,15 @@
 import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
-import { AnimatePresence, motion } from 'motion/react';
 import {
-  Database, RotateCcw, Calendar, CalendarClock, Server, ChevronDown, Play, Info, Zap,
-  Activity, Timer, TrendingUp, BarChart3, AlertTriangle, RefreshCw,
-  Shield, GitCompareArrows, Hash, Eye, HardDrive, CheckCircle2, XCircle,
+  Database, RotateCcw, Calendar, CalendarClock, Server, Play,
+  Activity, Timer, TrendingUp, BarChart3, RefreshCw,
+  Shield, HardDrive,
 } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts';
 import type { ConfigSnapshot, Device } from '../types';
-import Pagination from '../components/Pagination';
-import PageHero from '../components/PageHero';
 import { DataTable } from '../components/DataTable';
 import { MobileCard, MobileCardField, MobileCardList } from '../components/ui/MobileCardList';
 import { useIsMobile } from '../hooks/useIsMobile';
+import { useSystem } from '../hooks/useSystem';
 import BackupPolicyManager from './ConfigSchedule/BackupPolicyManager';
 import { authHeaders } from '../api/http';
 import { describeCron } from './ScheduledJobs/helpers';
@@ -20,24 +18,12 @@ import { describeCron } from './ScheduledJobs/helpers';
 /*  Constants                                              */
 /* ═══════════════════════════════════════════════════════ */
 
-const CRON_PRESETS = [
-  { label: '每天 02:00', labelEn: 'Daily at 02:00', cron: '0 2 * * *' },
-  { label: '每天 06:00', labelEn: 'Daily at 06:00', cron: '0 6 * * *' },
-  { label: '每天 22:00', labelEn: 'Daily at 22:00', cron: '0 22 * * *' },
-  { label: '每12小时', labelEn: 'Every 12 hours', cron: '0 */12 * * *' },
-  { label: '每6小时', labelEn: 'Every 6 hours', cron: '0 */6 * * *' },
-  { label: '每小时', labelEn: 'Every hour', cron: '0 * * * *' },
-  { label: '工作日 08:00', labelEn: 'Weekdays at 08:00', cron: '0 8 * * 1-5' },
-  { label: '每周一 03:00', labelEn: 'Mon at 03:00', cron: '0 3 * * 1' },
-  { label: '每月1日 02:00', labelEn: '1st of month at 02:00', cron: '0 2 1 * *' },
-];
-
 const CRON_FIELD_LABELS_ZH = ['分钟', '小时', '日', '月', '星期'];
 const CRON_FIELD_LABELS_EN = ['Minute', 'Hour', 'Day', 'Month', 'Weekday'];
-const CRON_FIELD_HINTS_ZH = ['0-59, */5, 0,30', '0-23, */2, 0-6', '1-31, */2', '1-12, */3', '0-6, 1-5'];
-const CRON_FIELD_HINTS_EN = ['0-59, */5, 0,30', '0-23, */2, 0-6', '1-31, */2', '1-12, */3', '0-6 (Sun=0), 1-5'];
-const WEEKDAY_ZH = ['日', '一', '二', '三', '四', '五', '六'];
+const WEEKDAY_ZH = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 const WEEKDAY_EN = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const HOURLY_INTERVALS = [1, 2, 3, 4, 6, 8, 12];
+const PRESET_RETENTION_DAYS = [30, 90, 365, 730];
 
 /* ═══════════════════════════════════════════════════════ */
 /*  Types                                                  */
@@ -123,44 +109,82 @@ const fmtSize = (bytes: number | null): string => {
 /* ═══════════════════════════════════════════════════════ */
 
 const ConfigScheduleTab: React.FC<ConfigScheduleTabProps> = ({
-  t, language, devices, configSnapshots, isTakingSnapshot,
+  language, devices, isTakingSnapshot,
   scheduleEnabled, scheduleCron, scheduleLoading, retentionDays, retentionMaxPerDevice,
   getVendorFromPlatform, onToggleScheduleEnabled, onCronChange,
   onRetentionDaysChange, onRetentionMaxPerDeviceChange, onSaveSchedule, onRunBackupNow, showToast,
 }) => {
   const zh = language === 'zh';
   const isMobile = useIsMobile();
-  const onlineCount = devices.filter(d => d.status === 'online').length;
+  const { hasModule } = useSystem();
+  const automationAllowed = hasModule('automation');
   const cronParts = scheduleCron.split(/\s+/);
   const cronFields = [cronParts[0] ?? '0', cronParts[1] ?? '*', cronParts[2] ?? '*', cronParts[3] ?? '*', cronParts[4] ?? '*'];
   const updateCronField = (index: number, value: string) => { const p = [...cronFields]; p[index] = value || '*'; onCronChange(p.join(' ')); };
+  const userChoseAdvancedRef = useRef(false);
   const [cronMode, setCronMode] = useState<'simple' | 'advanced'>(() => parseSimpleCron(scheduleCron) ? 'simple' : 'advanced');
   const [simpleForm, setSimpleForm] = useState<SimpleForm>(() => parseSimpleCron(scheduleCron) || { freq: 'daily', hour: 2, minute: 0, weekday: 1, monthday: 1, interval: 6 });
+  useEffect(() => {
+    const parsed = parseSimpleCron(scheduleCron);
+    if (parsed) {
+      setSimpleForm(parsed);
+      if (!userChoseAdvancedRef.current) setCronMode('simple');
+    } else {
+      setCronMode('advanced');
+    }
+  }, [scheduleCron]);
   const handleSimpleChange = (upd: Partial<SimpleForm>) => { const next = { ...simpleForm, ...upd }; setSimpleForm(next); onCronChange(buildSimpleCron(next)); };
   const switchToSimple = () => {
+    userChoseAdvancedRef.current = false;
     const parsed = parseSimpleCron(scheduleCron);
     const form = parsed || { freq: 'daily' as CronFreq, hour: 2, minute: 0, weekday: 1, monthday: 1, interval: 6 };
     setSimpleForm(form);
     setCronMode('simple');
     onCronChange(buildSimpleCron(form));
   };
+  const switchToAdvanced = () => {
+    userChoseAdvancedRef.current = true;
+    setCronMode('advanced');
+  };
   const [preview, setPreview] = useState<PreviewData | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
-  const [presetOpen, setPresetOpen] = useState(false);
   const loadPreview = useCallback(async () => {
+    if (!automationAllowed) {
+      setPreview(null);
+      return;
+    }
     setPreviewLoading(true);
-    try { const r = await fetch('/api/configs/schedule/preview?n=10', { headers: authHeaders() }); if (r.ok) setPreview(await r.json()); }
-    catch { /* ignore */ } finally { setPreviewLoading(false); }
-  }, []);
+    try {
+      const r = await fetch('/api/configs/schedule/preview?n=10', { headers: authHeaders() });
+      if (!r.ok) {
+        const body = await r.json().catch(() => ({}));
+        throw new Error(body.detail || `HTTP ${r.status}`);
+      }
+      setPreview(await r.json());
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : (zh ? '加载执行计划预览失败' : 'Failed to load schedule preview'), 'error');
+    } finally { setPreviewLoading(false); }
+  }, [automationAllowed, showToast, zh]);
   const [backupStats, setBackupStats] = useState<BackupStats | null>(null);
   const fetchBackupStats = useCallback(async () => {
     try {
       const r = await fetch('/api/configs/backup-stats', { headers: authHeaders() });
-      if (r.ok) { const j = await r.json(); if (j.success) setBackupStats(j.data); }
-    } catch { /* ignore */ }
-  }, []);
+      if (!r.ok) {
+        const body = await r.json().catch(() => ({}));
+        throw new Error(body.detail || `HTTP ${r.status}`);
+      }
+      const j = await r.json();
+      if (j.success) setBackupStats(j.data);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : (zh ? '加载备份统计失败' : 'Failed to load backup stats'), 'error');
+    }
+  }, [showToast, zh]);
   const [countdown, setCountdown] = useState('--:--:--');
   const countdownRef = useRef<ReturnType<typeof setInterval> | undefined>(undefined);
+  const backupRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (backupRefreshTimerRef.current) clearTimeout(backupRefreshTimerRef.current);
+  }, []);
   useEffect(() => {
     if (countdownRef.current) clearInterval(countdownRef.current);
     if (!preview?.upcoming?.[0]) { setCountdown('--:--:--'); return; }
@@ -177,10 +201,21 @@ const ConfigScheduleTab: React.FC<ConfigScheduleTabProps> = ({
     countdownRef.current = setInterval(tick, 1000);
     return () => { if (countdownRef.current) clearInterval(countdownRef.current); };
   }, [preview, zh]);
-  useEffect(() => { void loadPreview(); void fetchBackupStats(); }, [loadPreview, fetchBackupStats]);
-  const handleSave = async () => { await onSaveSchedule(); void loadPreview(); };
-  const handleRunBackup = async () => { await onRunBackupNow(); setTimeout(() => { void fetchBackupStats(); }, 2000); };
-  const applyPreset = (cron: string) => { onCronChange(cron); setPresetOpen(false); };
+  useEffect(() => {
+    if (automationAllowed) void loadPreview();
+    void fetchBackupStats();
+  }, [automationAllowed, loadPreview, fetchBackupStats]);
+  const handleSave = async () => {
+    if (!automationAllowed) return;
+    await onSaveSchedule();
+    void loadPreview();
+  };
+  const handleRunBackup = async () => {
+    if (!automationAllowed) return;
+    await onRunBackupNow();
+    if (backupRefreshTimerRef.current) clearTimeout(backupRefreshTimerRef.current);
+    backupRefreshTimerRef.current = setTimeout(() => { void fetchBackupStats(); }, 2000);
+  };
   const formatPreviewTime = (iso: string) => {
     try {
       const d = new Date(iso);
@@ -218,15 +253,18 @@ const ConfigScheduleTab: React.FC<ConfigScheduleTabProps> = ({
       </div>
     );
   }, [zh]);
-  const [devicePage, setDevicePage] = useState(1);
-  const DEVICE_PAGE_SIZE = 5;
   const [timelineExpanded, setTimelineExpanded] = useState(false);
-  const displayDeviceStats = useMemo(() => {
-    const stats = backupStats?.device_stats || [];
-    const start = (devicePage - 1) * DEVICE_PAGE_SIZE;
-    return stats.slice(start, start + DEVICE_PAGE_SIZE);
-  }, [backupStats, devicePage]);
-  const sevenDayTotal = backupStats?.daily_history?.reduce((a, d) => a + d.total, 0) ?? 0;
+  const storageBytes = backupStats?.storage_bytes ?? backupStats?.recent_backups?.reduce((a, b) => a + (b.size || 0), 0) ?? 0;
+  const retentionOptions = useMemo(() => {
+    const opts = [...PRESET_RETENTION_DAYS];
+    if (retentionDays > 0 && !opts.includes(retentionDays)) opts.push(retentionDays);
+    return opts.sort((a, b) => a - b);
+  }, [retentionDays]);
+  const hourlyIntervalOptions = useMemo(() => {
+    const opts = [...HOURLY_INTERVALS];
+    if (simpleForm.interval > 0 && !opts.includes(simpleForm.interval)) opts.push(simpleForm.interval);
+    return opts.sort((a, b) => a - b);
+  }, [simpleForm.interval]);
   const exportRecentBackups = useCallback(async () => {
     const backups = backupStats?.recent_backups || [];
     return {
@@ -260,7 +298,8 @@ const ConfigScheduleTab: React.FC<ConfigScheduleTabProps> = ({
           </div>
           <button
             onClick={() => void handleRunBackup()}
-            disabled={isTakingSnapshot}
+            disabled={!automationAllowed || isTakingSnapshot}
+            title={!automationAllowed ? (zh ? '需要自动化模块授权' : 'Requires Automation module') : undefined}
             className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-cyan-600 px-3 text-xs font-bold text-white shadow-xs hover:bg-cyan-700 active:scale-95 disabled:opacity-50 transition-all sm:h-7 sm:min-h-0"
           >
             {isTakingSnapshot ? <RefreshCw size={12} className="animate-spin" /> : <Play size={12} className="fill-current" />}
@@ -324,12 +363,8 @@ const ConfigScheduleTab: React.FC<ConfigScheduleTabProps> = ({
               <HardDrive size={14} className="text-violet-500" />
             </div>
             <p className="text-xl font-bold text-slate-800 tabular-nums">
-              {(() => {
-                const bytes = backupStats?.storage_bytes ?? backupStats?.recent_backups?.reduce((a, b) => a + (b.size || 0), 0) ?? 0;
-                if (bytes < 1048576) return (bytes / 1024).toFixed(1);
-                return (bytes / 1048576).toFixed(1);
-              })()}
-              <span className="text-xs font-semibold text-slate-400 ml-1">{backupStats?.storage_bytes && backupStats.storage_bytes < 1048576 ? 'KB' : 'MB'}</span>
+              {storageBytes < 1048576 ? (storageBytes / 1024).toFixed(1) : (storageBytes / 1048576).toFixed(1)}
+              <span className="text-xs font-semibold text-slate-400 ml-1">{storageBytes < 1048576 ? 'KB' : 'MB'}</span>
             </p>
             <div className="mt-1 flex items-center gap-1">
               <BarChart3 size={10} className="text-slate-400" />
@@ -370,7 +405,8 @@ const ConfigScheduleTab: React.FC<ConfigScheduleTabProps> = ({
                     <Calendar size={13} className="text-cyan-500" />
                     {zh ? '未来执行计划' : 'Upcoming Schedule'}
                   </h3>
-                  <button onClick={() => void loadPreview()} disabled={previewLoading}
+                  <button onClick={() => void loadPreview()} disabled={!automationAllowed || previewLoading}
+                    title={!automationAllowed ? (zh ? '需要自动化模块授权' : 'Requires Automation module') : undefined}
                     className="p-1 rounded-lg text-slate-400 hover:bg-slate-50 transition-colors disabled:opacity-50">
                     <RotateCcw size={12} className={previewLoading ? 'animate-spin' : ''} />
                   </button>
@@ -492,11 +528,13 @@ const ConfigScheduleTab: React.FC<ConfigScheduleTabProps> = ({
                     <p className="text-[10px] text-slate-400">{zh ? '全局定时调度与数据保留' : 'Global cron & retention'}</p>
                   </div>
                   <button onClick={onToggleScheduleEnabled}
-                    className={`relative w-10 h-5 rounded-full transition-colors duration-200 ${scheduleEnabled ? 'bg-cyan-600' : 'bg-slate-200'}`}>
+                    disabled={!automationAllowed}
+                    title={!automationAllowed ? (zh ? '需要自动化模块授权' : 'Requires Automation module') : undefined}
+                    className={`relative w-10 h-5 rounded-full transition-colors duration-200 disabled:opacity-50 ${scheduleEnabled ? 'bg-cyan-600' : 'bg-slate-200'}`}>
                     <div className={`absolute top-0.5 left-0.5 w-4 h-4 bg-white rounded-full shadow-xs transition-transform duration-200 ${scheduleEnabled ? 'translate-x-5' : ''}`} />
                   </button>
                 </div>
-                <div className={`space-y-2.5 transition-all ${scheduleEnabled ? '' : 'opacity-40 grayscale pointer-events-none'}`}>
+                <div className={`space-y-2.5 transition-all ${scheduleEnabled && automationAllowed ? '' : 'opacity-40 grayscale pointer-events-none'}`}>
                   <div>
                     <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider flex items-center gap-1 mb-1">
                       <Timer size={11} className="text-slate-400" />
@@ -507,7 +545,7 @@ const ConfigScheduleTab: React.FC<ConfigScheduleTabProps> = ({
                         className={`py-1 rounded text-xs font-bold transition-all ${cronMode === 'simple' ? 'bg-white text-slate-800 shadow-xs' : 'text-slate-400'}`}>
                         {zh ? '常规' : 'Simple'}
                       </button>
-                      <button onClick={() => setCronMode('advanced')}
+                      <button onClick={switchToAdvanced}
                         className={`py-1 rounded text-xs font-bold transition-all ${cronMode === 'advanced' ? 'bg-white text-slate-800 shadow-xs' : 'text-slate-400'}`}>
                         {zh ? '高级 Cron' : 'Expert'}
                       </button>
@@ -522,18 +560,46 @@ const ConfigScheduleTab: React.FC<ConfigScheduleTabProps> = ({
                             className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1 text-xs font-semibold text-slate-700 outline-none focus:border-cyan-400">
                             <option value="daily">{zh ? '每天' : 'Daily'}</option>
                             <option value="weekly">{zh ? '每周' : 'Weekly'}</option>
+                            <option value="monthly">{zh ? '每月' : 'Monthly'}</option>
                             <option value="hourly">{zh ? '每隔N小时' : 'Every N Hours'}</option>
                           </select>
                         </div>
+                        {simpleForm.freq === 'hourly' && (
+                          <div>
+                            <p className="text-[10px] font-bold text-slate-400 mb-1">{zh ? '间隔小时' : 'INTERVAL'}</p>
+                            <select value={simpleForm.interval} onChange={e => handleSimpleChange({ interval: parseInt(e.target.value, 10) })}
+                              className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1 text-xs font-mono font-bold text-slate-700 outline-none focus:border-cyan-400">
+                              {hourlyIntervalOptions.map(iv => <option key={iv} value={iv}>{zh ? `每 ${iv} 小时` : `Every ${iv}h`}</option>)}
+                            </select>
+                          </div>
+                        )}
+                        {simpleForm.freq === 'weekly' && (
+                          <div>
+                            <p className="text-[10px] font-bold text-slate-400 mb-1">{zh ? '执行星期' : 'WEEKDAY'}</p>
+                            <select value={simpleForm.weekday} onChange={e => handleSimpleChange({ weekday: parseInt(e.target.value, 10) })}
+                              className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1 text-xs font-semibold text-slate-700 outline-none focus:border-cyan-400">
+                              {(zh ? WEEKDAY_ZH : WEEKDAY_EN).map((lbl, idx) => <option key={idx} value={idx}>{lbl}</option>)}
+                            </select>
+                          </div>
+                        )}
+                        {simpleForm.freq === 'monthly' && (
+                          <div>
+                            <p className="text-[10px] font-bold text-slate-400 mb-1">{zh ? '每月日期' : 'DAY OF MONTH'}</p>
+                            <select value={simpleForm.monthday} onChange={e => handleSimpleChange({ monthday: parseInt(e.target.value, 10) })}
+                              className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1 text-xs font-mono font-bold text-slate-700 outline-none focus:border-cyan-400">
+                              {Array.from({ length: 28 }, (_, i) => i + 1).map(d => <option key={d} value={d}>{zh ? `每月 ${d} 日` : `Day ${d}`}</option>)}
+                            </select>
+                          </div>
+                        )}
                         {simpleForm.freq !== 'hourly' && (
                           <div>
                             <p className="text-[10px] font-bold text-slate-400 mb-1">{zh ? '执行时间' : 'START TIME'}</p>
                             <div className="grid grid-cols-2 gap-2">
-                              <select value={simpleForm.hour} onChange={e => handleSimpleChange({ hour: parseInt(e.target.value) })}
+                              <select value={simpleForm.hour} onChange={e => handleSimpleChange({ hour: parseInt(e.target.value, 10) })}
                                 className="bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-mono font-bold text-slate-700">
                                 {Array.from({ length: 24 }, (_, i) => <option key={i} value={i}>{String(i).padStart(2, '0')}:00</option>)}
                               </select>
-                              <select value={simpleForm.minute} onChange={e => handleSimpleChange({ minute: parseInt(e.target.value) })}
+                              <select value={simpleForm.minute} onChange={e => handleSimpleChange({ minute: parseInt(e.target.value, 10) })}
                                 className="bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-mono font-bold text-slate-700">
                                 {[0, 5, 10, 15, 20, 30, 45].map(m => <option key={m} value={m}>{String(m).padStart(2, '0')} {zh ? '分' : 'min'}</option>)}
                               </select>
@@ -563,10 +629,11 @@ const ConfigScheduleTab: React.FC<ConfigScheduleTabProps> = ({
                         <p className="text-[10px] font-bold text-slate-400 mb-0.5">{zh ? '保留天数' : 'RETENTION'}</p>
                         <select value={retentionDays} onChange={e => onRetentionDaysChange(Number(e.target.value))}
                           className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1 text-xs font-semibold text-slate-700 outline-none">
-                          <option value={30}>30 {zh ? '天' : 'Days'}</option>
-                          <option value={90}>90 {zh ? '天' : 'Days'}</option>
-                          <option value={365}>1 {zh ? '年' : 'Year'}</option>
-                          <option value={730}>2 {zh ? '年' : 'Years'}</option>
+                          {retentionOptions.map(days => (
+                            <option key={days} value={days}>
+                              {days === 365 ? (zh ? '1 年' : '1 Year') : days === 730 ? (zh ? '2 年' : '2 Years') : `${days} ${zh ? '天' : 'Days'}`}
+                            </option>
+                          ))}
                         </select>
                       </div>
                       <div>
@@ -586,7 +653,8 @@ const ConfigScheduleTab: React.FC<ConfigScheduleTabProps> = ({
               </div>
               {/* Pinned Bottom Button */}
               <div className="pt-3">
-                <button onClick={() => void handleSave()} disabled={scheduleLoading}
+                <button onClick={() => void handleSave()} disabled={!automationAllowed || scheduleLoading}
+                  title={!automationAllowed ? (zh ? '需要自动化模块授权' : 'Requires Automation module') : undefined}
                   className="w-full h-8 rounded-lg bg-[#123b50] text-white font-bold text-xs shadow-xs transition-all hover:bg-[#0b2d3e] active:scale-95 disabled:opacity-50 flex items-center justify-center gap-1.5">
                   {scheduleLoading ? <RefreshCw size={12} className="animate-spin" /> : <Shield size={12} />}
                   {zh ? '保存并应用策略' : 'Save & Apply'}

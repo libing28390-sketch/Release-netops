@@ -16,47 +16,167 @@ export function normalizeConfigForDiff(content: string): string {
   return `${lines.join('\n').trim()}\n`;
 }
 
+const MAX_MYERS_LINES = 20_000;
+const MAX_MYERS_D = 2_500;
+
 /**
- * Compute a unified diff between two text contents using LCS dynamic programming.
- * Returns an array of DiffLine objects representing context, add, and remove operations.
+ * Compute a unified diff between two text contents using a prefix/suffix-trimmed
+ * Myers diff algorithm with linear memory for common edits and a safe cap/fallback
+ * for very large diffs so the browser never OOMs.
  */
 export function computeDiff(oldText: string, newText: string): DiffLine[] {
-  const oldLines = oldText.replace(/\r\n/g, '\n').split('\n');
-  const newLines = newText.replace(/\r\n/g, '\n').split('\n');
+  const oldLines = oldText.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+  const newLines = newText.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
   const m = oldLines.length;
   const n = newLines.length;
-  // LCS dynamic programming — O(m*n) correctness, handles any offset
-  const dp: number[][] = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
-  for (let i = 1; i <= m; i++) {
-    for (let j = 1; j <= n; j++) {
-      if (oldLines[i - 1] === newLines[j - 1]) {
-        dp[i][j] = dp[i - 1][j - 1] + 1;
-      } else {
-        dp[i][j] = Math.max(dp[i - 1][j], dp[i][j - 1]);
+
+  let prefix = 0;
+  while (prefix < m && prefix < n && oldLines[prefix] === newLines[prefix]) {
+    prefix++;
+  }
+
+  let suffix = 0;
+  while (
+    suffix < m - prefix
+    && suffix < n - prefix
+    && oldLines[m - 1 - suffix] === newLines[n - 1 - suffix]
+  ) {
+    suffix++;
+  }
+
+  const result: DiffLine[] = [];
+  for (let i = 0; i < prefix; i++) {
+    result.push({ type: 'context', lineA: i + 1, lineB: i + 1, content: oldLines[i] });
+  }
+
+  const midOldLen = m - prefix - suffix;
+  const midNewLen = n - prefix - suffix;
+
+  if (midOldLen === 0) {
+    for (let j = 0; j < midNewLen; j++) {
+      result.push({ type: 'add', lineB: prefix + j + 1, content: newLines[prefix + j] });
+    }
+  } else if (midNewLen === 0) {
+    for (let i = 0; i < midOldLen; i++) {
+      result.push({ type: 'remove', lineA: prefix + i + 1, content: oldLines[prefix + i] });
+    }
+  } else {
+    const midOps = computeMyersMiddle(oldLines, newLines, prefix, midOldLen, midNewLen);
+    if (midOps) {
+      for (const op of midOps) result.push(op);
+    } else {
+      // Safe linear-memory fallback when middle diff exceeds cap
+      for (let i = 0; i < midOldLen; i++) {
+        result.push({ type: 'remove', lineA: prefix + i + 1, content: oldLines[prefix + i] });
+      }
+      for (let j = 0; j < midNewLen; j++) {
+        result.push({ type: 'add', lineB: prefix + j + 1, content: newLines[prefix + j] });
       }
     }
   }
-  // Backtrack through dp table to reconstruct edit operations
-  const ops: Array<{ type: 'context' | 'add' | 'remove'; oi?: number; ni?: number }> = [];
-  let i = m, j = n;
-  while (i > 0 || j > 0) {
-    if (i > 0 && j > 0 && oldLines[i - 1] === newLines[j - 1]) {
-      ops.push({ type: 'context', oi: i - 1, ni: j - 1 });
-      i--; j--;
-    } else if (j > 0 && (i === 0 || dp[i][j - 1] >= dp[i - 1][j])) {
-      ops.push({ type: 'add', ni: j - 1 });
-      j--;
+
+  for (let s = 0; s < suffix; s++) {
+    const oi = m - suffix + s;
+    const ni = n - suffix + s;
+    result.push({ type: 'context', lineA: oi + 1, lineB: ni + 1, content: oldLines[oi] });
+  }
+
+  return result;
+}
+
+function computeMyersMiddle(
+  oldLines: string[],
+  newLines: string[],
+  offset: number,
+  N: number,
+  M: number,
+): DiffLine[] | null {
+  if (N + M > MAX_MYERS_LINES) return null;
+
+  const maxD = Math.min(N + M, MAX_MYERS_D);
+  const vOffset = maxD;
+  const v = new Int32Array(2 * maxD + 1);
+  const trace: Int32Array[] = [];
+
+  let found = false;
+  for (let d = 0; d <= maxD; d++) {
+    for (let k = -d; k <= d; k += 2) {
+      let x: number;
+      if (d === 0) {
+        x = 0;
+      } else if (k === -d || (k !== d && v[vOffset + k - 1] < v[vOffset + k + 1])) {
+        x = v[vOffset + k + 1];
+      } else {
+        x = v[vOffset + k - 1] + 1;
+      }
+      let y = x - k;
+      while (x < N && y < M && oldLines[offset + x] === newLines[offset + y]) {
+        x++;
+        y++;
+      }
+      v[vOffset + k] = x;
+      if (x >= N && y >= M) {
+        trace.push(v.slice(vOffset - d, vOffset + d + 1));
+        found = true;
+        break;
+      }
+    }
+    if (found) break;
+    trace.push(v.slice(vOffset - d, vOffset + d + 1));
+  }
+
+  if (!found) return null;
+
+  const ops: DiffLine[] = [];
+  let x = N;
+  let y = M;
+
+  for (let d = trace.length - 1; d > 0; d--) {
+    const prevV = trace[d - 1];
+    const prevBase = d - 1;
+    const k = x - y;
+    let prevK: number;
+    if (k === -d || (k !== d && prevV[k - 1 + prevBase] < prevV[k + 1 + prevBase])) {
+      prevK = k + 1;
     } else {
-      ops.push({ type: 'remove', oi: i - 1 });
-      i--;
+      prevK = k - 1;
+    }
+    const prevX = prevV[prevK + prevBase];
+    const prevY = prevX - prevK;
+
+    while (x > prevX && y > prevY) {
+      x--;
+      y--;
+      ops.push({
+        type: 'context',
+        lineA: offset + x + 1,
+        lineB: offset + y + 1,
+        content: oldLines[offset + x],
+      });
+    }
+
+    if (x === prevX) {
+      y--;
+      ops.push({ type: 'add', lineB: offset + y + 1, content: newLines[offset + y] });
+    } else {
+      x--;
+      ops.push({ type: 'remove', lineA: offset + x + 1, content: oldLines[offset + x] });
     }
   }
+
+  while (x > 0 && y > 0) {
+    x--;
+    y--;
+    ops.push({
+      type: 'context',
+      lineA: offset + x + 1,
+      lineB: offset + y + 1,
+      content: oldLines[offset + x],
+    });
+  }
+
   ops.reverse();
-  return ops.map(op => {
-    if (op.type === 'context') return { type: 'context', lineA: op.oi! + 1, lineB: op.ni! + 1, content: oldLines[op.oi!] };
-    if (op.type === 'add')     return { type: 'add',     lineB: op.ni! + 1, content: newLines[op.ni!] };
-    return                            { type: 'remove',  lineA: op.oi! + 1, content: oldLines[op.oi!] };
-  });
+  return ops;
 }
 
 export interface SideBySideRow {

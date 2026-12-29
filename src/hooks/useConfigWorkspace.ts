@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ConfigTemplate, Device, SessionUser } from '../types';
 import { getVendorFromPlatform } from '../types';
 import type { Language } from '../i18n.tsx';
@@ -36,16 +36,23 @@ export const useConfigWorkspace = ({devices, language, showToast, currentUser, e
   const [configScopeRole, setConfigScopeRole] = useState<string>('all');
   const [configScopeSite, setConfigScopeSite] = useState<string>('all');
   const [serverValidation, setServerValidation] = useState<TemplateValidationResult | null>(null);
+  const lastSyncedTemplateIdRef = useRef<string>('');
+  const validateAbortRef = useRef<AbortController | null>(null);
+  const validateSeqRef = useRef(0);
+  useEffect(() => () => { validateAbortRef.current?.abort(); }, []);
   // Reset per-template scope state when switching templates.
   useEffect(() => { setConfigWorkspaceView('source'); setConfigScopePlatform('all'); setConfigScopeRole('all'); setConfigScopeSite('all'); }, [selectedTemplateId]);
-  // Sync editor content with the selected template.
+  // Sync editor content only when switching templates so background refreshes do not wipe unsaved edits.
   useEffect(() => {
     if (!selectedTemplateId) {
+      lastSyncedTemplateIdRef.current = '';
       setEditorContent('');
       return;
     }
+    if (lastSyncedTemplateIdRef.current === selectedTemplateId) return;
     const template = configTemplates.find((item) => item.id === selectedTemplateId);
     if (template) {
+      lastSyncedTemplateIdRef.current = selectedTemplateId;
       setEditorContent(template.content || '');
     }
   }, [selectedTemplateId, configTemplates]);
@@ -145,7 +152,7 @@ export const useConfigWorkspace = ({devices, language, showToast, currentUser, e
     score -= Math.min(20, configScopedDevices.filter((device) => device.status !== 'online').length * 5);
     return Math.max(0, score);
   }, [editorContent, configMissingVariables, configScopedDevices]);
-  const refreshConfigWorkspace = useCallback(async () => {
+  const refreshConfigWorkspace = useCallback(async (preferredTemplateId?: string) => {
     const [templatesPayload, nextGlobalVars] = await Promise.all([
       apiRequest<{ items: ConfigTemplate[] }>('/api/config-templates?page=1&page_size=200&sort=updated'),
       apiRequest<GlobalVar[]>('/api/vars'),
@@ -153,13 +160,16 @@ export const useConfigWorkspace = ({devices, language, showToast, currentUser, e
     const nextTemplates = templatesPayload.items || [];
     setConfigTemplates(nextTemplates);
     setGlobalVars(nextGlobalVars);
-    const nextSelectedId = nextTemplates.some((template) => template.id === selectedTemplateId) ? selectedTemplateId : (nextTemplates[0]?.id || '');
+    const candidateId = preferredTemplateId ?? selectedTemplateId;
+    const nextSelectedId = nextTemplates.some((template) => template.id === candidateId) ? candidateId : (nextTemplates[0]?.id || '');
+    lastSyncedTemplateIdRef.current = nextSelectedId;
     setSelectedTemplateId(nextSelectedId);
     setEditorContent(nextTemplates.find((template) => template.id === nextSelectedId)?.content || '');
   }, [selectedTemplateId]);
   const handleImportVars = useCallback(async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (!file) return;
+    let mutated = false;
     try {
       const data = await file.arrayBuffer();
       const XLSX = await import('xlsx');
@@ -174,19 +184,23 @@ export const useConfigWorkspace = ({devices, language, showToast, currentUser, e
         return;
       }
       const existingByKey = new Map<string, GlobalVar>(globalVars.map((item) => [item.key, item]));
+      const actorPayload = {
+        ...(currentUser.username ? { actor_username: currentUser.username } : {}),
+        ...(currentUser.role ? { actor_role: currentUser.role } : {}),
+      };
       for (const item of importedVars) {
         const existing = existingByKey.get(item.key);
         const response = await fetch(existing?.id ? `/api/vars/${existing.id}` : '/api/vars', {
           method: existing?.id ? 'PUT' : 'POST',
           headers: authHeaders(true),
-          body: JSON.stringify({ ...item, actor_username: currentUser.username || 'admin', actor_role: currentUser.role || 'Administrator', }),
+          body: JSON.stringify({ ...item, ...actorPayload }),
         });
         if (!response.ok) {
           const error = await response.json().catch(() => ({}));
           throw new Error(error.detail || response.statusText);
         }
+        mutated = true;
       }
-      await refreshConfigWorkspace();
       showToast(
         language === 'zh' ? `已导入 ${importedVars.length} 个变量` : `Imported ${importedVars.length} variables`,
         'success',
@@ -196,8 +210,16 @@ export const useConfigWorkspace = ({devices, language, showToast, currentUser, e
       showToast(language === 'zh' ? `导入变量失败: ${message}` : `Failed to import variables: ${message}`, 'error');
     } finally {
       event.target.value = '';
+      if (mutated) {
+        try {
+          const nextGlobalVars = await apiRequest<GlobalVar[]>('/api/vars');
+          setGlobalVars(nextGlobalVars);
+        } catch {
+          // best effort sync
+        }
+      }
     }
-  }, [globalVars, refreshConfigWorkspace, currentUser, language, showToast]);
+  }, [globalVars, currentUser, language, showToast]);
   const handleNewTemplate = useCallback(() => {
     const templateId = `draft-${Date.now()}`;
     const now = new Date().toISOString().slice(0, 16).replace('T', ' ');
@@ -211,6 +233,7 @@ export const useConfigWorkspace = ({devices, language, showToast, currentUser, e
       lastUsed: now,
     };
     setConfigTemplates((prev) => [nextTemplate, ...prev]);
+    lastSyncedTemplateIdRef.current = templateId;
     setSelectedTemplateId(templateId);
     setEditorContent('');
   }, [language]);
@@ -223,7 +246,12 @@ export const useConfigWorkspace = ({devices, language, showToast, currentUser, e
       const response = await fetch('/api/vars', {
         method: 'POST',
         headers: authHeaders(true),
-        body: JSON.stringify({ key: key.trim(), value, actor_username: currentUser.username || 'admin', actor_role: currentUser.role || 'Administrator', }),
+        body: JSON.stringify({
+          key: key.trim(),
+          value,
+          ...(currentUser.username ? { actor_username: currentUser.username } : {}),
+          ...(currentUser.role ? { actor_role: currentUser.role } : {}),
+        }),
       });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) {
@@ -266,11 +294,16 @@ export const useConfigWorkspace = ({devices, language, showToast, currentUser, e
       showToast(issue, 'error');
       return;
     }
+    validateAbortRef.current?.abort();
+    const controller = new AbortController();
+    validateAbortRef.current = controller;
+    const seq = ++validateSeqRef.current;
     try {
       const response = await apiRequest<{ success: boolean; data: TemplateValidationResult }>(
         '/api/config-templates/validate',
         {
           method: 'POST',
+          signal: controller.signal,
           body: JSON.stringify({
             content: editorContent,
             variables: configVariableMap,
@@ -281,6 +314,7 @@ export const useConfigWorkspace = ({devices, language, showToast, currentUser, e
           }),
         },
       );
+      if (seq !== validateSeqRef.current) return;
       setServerValidation(response.data);
       if (!response.data.valid) {
         showToast(response.data.issues[0]?.message || (language === 'zh' ? '模板校验失败' : 'Validation failed'), 'error');
@@ -295,7 +329,11 @@ export const useConfigWorkspace = ({devices, language, showToast, currentUser, e
         showToast(language === 'zh' ? '服务端语法、变量、渲染和风险检查通过' : 'Server preflight checks passed', 'success');
       }
     } catch (error) {
+      if (seq !== validateSeqRef.current) return;
+      if (error && typeof error === 'object' && 'name' in error && error.name === 'AbortError') return;
       showToast(error instanceof Error ? error.message : (language === 'zh' ? '模板校验失败' : 'Validation failed'), 'error');
+    } finally {
+      if (validateAbortRef.current === controller) validateAbortRef.current = null;
     }
   }, [configPlatformOptions, configScopePlatform, configVariableMap, editorContent, language, selectedConfigTemplate, showToast]);
   const handleSaveTemplate = useCallback(async () => {
@@ -306,11 +344,12 @@ export const useConfigWorkspace = ({devices, language, showToast, currentUser, e
     const payload = { ...selectedConfigTemplate, content: editorContent, lastUsed: new Date().toISOString().slice(0, 16).replace('T', ' '), };
     try {
       const isDraft = selectedConfigTemplate.id.startsWith('draft-');
-      await apiRequest(isDraft ? '/api/config-templates' : `/api/config-templates/${selectedConfigTemplate.id}`, {
+      const saved = await apiRequest<{ id?: string }>(isDraft ? '/api/config-templates' : `/api/config-templates/${selectedConfigTemplate.id}`, {
         method: isDraft ? 'POST' : 'PUT',
         body: JSON.stringify(payload),
       });
-      await refreshConfigWorkspace();
+      const targetId = saved?.id || selectedConfigTemplate.id;
+      await refreshConfigWorkspace(targetId);
       showToast(language === 'zh' ? '模板已保存' : 'Template saved', 'success');
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';

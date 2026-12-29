@@ -379,7 +379,10 @@ def validate_parameters( schema: list[dict[str, Any]],  values: dict[str, Any], 
                 if "." in raw_area:
                     normalized_value = str(ipaddress.IPv4Address(raw_area))
                 else:
-                    normalized_value = str(max(0, min(int(raw_area), 4_294_967_295)))
+                    area_int = int(raw_area)
+                    if not 0 <= area_int <= 4_294_967_295:
+                        raise ValueError("OSPF 区域 ID 必须在 0～4294967295 之间")
+                    normalized_value = str(area_int)
             elif parameter_type == "vlan_list":
                 raw_tokens = value if isinstance(value, list) else re.split(r"[,\s]+", str(value).strip())
                 tokens = [str(token).strip() for token in raw_tokens if str(token).strip()]
@@ -413,14 +416,20 @@ def validate_parameters( schema: list[dict[str, Any]],  values: dict[str, Any], 
                 options = [option.get("value") if isinstance(option, dict) else option for option in item.get("options", [])]
                 if options and value not in options:
                     raise ValueError("不在允许的选项中")
+                if _UNSAFE_VALUE.search(str(value)):
+                    raise ValueError("包含换行、分号、管道符或反引号等禁止字符")
             elif parameter_type == "multi_select":
                 selected = value if isinstance(value, list) else [part.strip() for part in str(value).split(",") if part.strip()]
                 options = [option.get("value") if isinstance(option, dict) else option for option in item.get("options", [])]
                 if options and any(option not in options for option in selected):
                     raise ValueError("包含不允许的选项")
+                if any(_UNSAFE_VALUE.search(str(entry)) for entry in selected):
+                    raise ValueError("包含换行、分号、管道符或反引号等禁止字符")
                 normalized_value = selected
             elif parameter_type == "list":
                 normalized_value = value if isinstance(value, list) else [part.strip() for part in str(value).split(",") if part.strip()]
+                if any(_UNSAFE_VALUE.search(str(entry)) for entry in normalized_value):
+                    raise ValueError("包含换行、分号、管道符或反引号等禁止字符")
             else:
                 normalized_value = str(value)
                 if not item.get("allow_multiline") and _UNSAFE_VALUE.search(normalized_value):
@@ -430,8 +439,13 @@ def validate_parameters( schema: list[dict[str, Any]],  values: dict[str, Any], 
                 if len(normalized_value) < minimum_length or len(normalized_value) > maximum_length:
                     raise ValueError(f"长度必须在 {minimum_length}～{maximum_length} 之间")
                 pattern = str(rules.get("pattern") or "")
-                if pattern and not re.fullmatch(pattern, normalized_value):
-                    raise ValueError("格式不符合模板约束")
+                if pattern:
+                    try:
+                        matched = re.fullmatch(pattern, normalized_value)
+                    except re.error as exc:
+                        raise ValueError(f"模板校验正则无效: {exc}") from exc
+                    if not matched:
+                        raise ValueError("格式不符合模板约束")
         except (ValueError, TypeError) as exc:
             errors.append({"field": name, "code": "invalid", "message": f"{item.get('label') or name}：{exc}"})
             continue
@@ -451,14 +465,16 @@ def validate_parameters( schema: list[dict[str, Any]],  values: dict[str, Any], 
         "platform": platform,
     }
 
-def _mask_secret_values(output: str, schema: list[dict[str, Any]], values: dict[str, Any]) -> str:
+def _mask_secret_values(output: str, schema: list[dict[str, Any]], values: dict[str, Any], *, mode: str = "mask") -> str:
     masked = output
     for item in schema:
         if not item.get("is_secret") and item.get("type") != "password":
             continue
-        value = str(values.get(item.get("name")) or "")
+        name = str(item.get("name") or "")
+        value = str(values.get(name) or "")
         if value:
-            masked = masked.replace(value, "••••••••")
+            replacement = f"{{{{secret:{name}}}}}" if mode == "placeholder" and name else "••••••••"
+            masked = masked.replace(value, replacement)
     return masked
 
 def _source_map( output: str,  schema: list[dict[str, Any]],  values: dict[str, Any],  sources: dict[str, str],) -> list[dict[str, Any]]:
@@ -513,7 +529,8 @@ def render_template_center(
     output = validation.get("rendered") or ""
     if options.get("trim_blank_lines", True):
         output = re.sub(r"\n{3,}", "\n\n", output).strip() + ("\n" if output.strip() else "")
-    masked_output = _mask_secret_values(output, schema, parameter_result["normalized_values"])
+    secret_mode = str(options.get("secret_mode") or "mask")
+    masked_output = _mask_secret_values(output, schema, parameter_result["normalized_values"], mode=secret_mode)
     source_map = _source_map( masked_output,  schema,  parameter_result["normalized_values"],  parameter_result["sources"],) if options.get("include_source_map", True) else []
     errors = [
         { "field": "",  "code": issue.get("code", "render_error"),  "line": issue.get("line"),  "message": issue.get("message", "模板渲染失败"),}
@@ -526,7 +543,7 @@ def render_template_center(
         "success": bool(validation.get("render_valid")) and not errors,
         "render_status": "success" if validation.get("render_valid") and not errors else "render_error",
         "rendered_output": masked_output,
-        "rendered_rollback": _mask_secret_values(validation.get("rendered_rollback") or "", schema, parameter_result["normalized_values"]),
+        "rendered_rollback": _mask_secret_values(validation.get("rendered_rollback") or "", schema, parameter_result["normalized_values"], mode=secret_mode),
         "line_count": len(masked_output.splitlines()),
         "command_count": validation.get("command_count", 0),
         "used_variables": parameter_result["used_variables"],
