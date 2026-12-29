@@ -12,6 +12,7 @@ from services import ip_locator_task_service as _task_service
 from services.audit_service import log_audit_event
 from services.connectivity_service import run_probe_async
 from services.diagnose_service import run_diagnose_async
+from services.diagnosis_scope import DiagnosisScope, DiagnosisScopeError
 from services.ip_locator_service import (
     get_arp_table_async, get_bgp_routes_async, get_ip_inventory_async, get_mac_changes_async,
     get_network_endpoints_async, get_route_cache_async, get_routing_neighbors_async,
@@ -115,18 +116,6 @@ async def _locator_run_is_currently_authorized(run: dict, user: dict) -> bool:
 
 def _scope_for_user(user: dict) -> tuple[str | None, list[str]]:
     return tenant_scope_for_user(user), _authorized_locator_device_ids(user, online_only=False)
-
-def _managed_device_ids_for_ips(ips: list[str]) -> list[str]:
-    clean_ips = sorted({str(ip or '').strip() for ip in ips if str(ip or '').strip()})
-    if not clean_ips:
-        return []
-    conn = get_db_connection()
-    try:
-        marks = ','.join('?' for _ in clean_ips)
-        rows = conn.execute(f"SELECT id FROM devices WHERE ip_address IN ({marks})", tuple(clean_ips)).fetchall()
-        return [str(r['id']) for r in rows if r['id']]
-    finally:
-        conn.close()
 
 async def _run_op_or_404(run_id: str, user: dict, *, cancel: bool = False):
     try:
@@ -338,15 +327,27 @@ async def api_connectivity_probe(body: ConnectivityProbeRequest, user=require_ro
 
 @router.post('/ip-locator/diagnose')
 async def api_path_diagnose(body: PathDiagnoseRequest, user=require_role("Viewer")):
-    _, dev_ids = await asyncio.to_thread(_scope_for_user, user)
-    allowed_set = set(dev_ids)
-    if TENANT_ISOLATION_ENABLED and not allowed_set:
+    if body.protocol not in ('ICMP', 'TCP'):
+        raise HTTPException(status_code=422, detail='暂不支持 UDP 路径诊断')
+    tenant = tenant_scope_for_user(user)
+    if TENANT_ISOLATION_ENABLED and not tenant:
         raise HTTPException(status_code=404, detail='当前授权范围内没有可访问的设备')
-    matched_ids = await asyncio.to_thread(_managed_device_ids_for_ips, [body.source_ip, body.target_ip])
-    if any(dev_id not in allowed_set for dev_id in matched_ids):
-        raise HTTPException(status_code=404, detail='诊断目标或源设备超出当前授权范围')
+
+    def allowed(item):
+        return authorize_resource(user, 'asset', 'read', tenant_id=item.get('tenant_id') or '',
+                                  site_id=item.get('site_id') or item.get('site') or '',
+                                  device_group_id=item.get('device_group_id') or '')
+
+    scope = DiagnosisScope(allowed, tenant if TENANT_ISOLATION_ENABLED else None)
     try:
-        result = await run_diagnose_async( source_ip=body.source_ip, target_ip=body.target_ip, port=body.port,  protocol=body.protocol, vrf=body.vrf, src_vrf=body.src_vrf,)
+        result = await asyncio.wait_for(run_diagnose_async(
+            source_ip=body.source_ip, target_ip=body.target_ip, port=body.port,
+            protocol=body.protocol, vrf=body.vrf, src_vrf=body.src_vrf, scope=scope,
+        ), timeout=120)
+    except DiagnosisScopeError:
+        raise HTTPException(status_code=404, detail='无法在授权范围内唯一确定诊断设备')
+    except asyncio.TimeoutError:
+        raise HTTPException(status_code=504, detail='诊断超时，未获得完整证据')
     except Exception:
         logger.exception("[PathDiagnose] diagnose failed")
         raise HTTPException(status_code=500, detail="路径诊断失败，请检查目标和管理面连通性")

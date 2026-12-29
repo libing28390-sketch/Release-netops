@@ -108,9 +108,17 @@ const EMPTY_NSOT_FILTERS: Record<string, string> = {
   bgpDevice: '', bgpVrf: '', bgpAf: 'all',
   bfdDevice: '', bfdPeer: '', bfdState: 'all',
 };
-const P8_FAIL_RE = /(?:100(?:\.0+)?%\s*(?:packet\s+loss|loss)|丢包率\s*100(?:\.0+)?%|request\s*time\s*out|request\s*timeout|timeout|未收到响应|探测失败|验证失败)/i;
 const findP8Step = (steps?: any[]) => (Array.isArray(steps) ? steps : []).find((s) => /^P8\.(?!5\.)/.test(String(s?.name || '')));
-const isP8Failed = (step: any) => Boolean(step && (step.status !== 'success' || P8_FAIL_RE.test(`${step.message || ''}\n${step.log || ''}`)));
+const diagnosisLabel = (report: any, zh: boolean) => {
+  if (report?.diagnostic_status === 'evidence_conflict') return zh ? '证据冲突' : 'Evidence conflict';
+  if (report?.diagnostic_status === 'incomplete_evidence') {
+    if (report.conclusion === 'interrupted') return zh ? '发现阻断，证据不完整' : 'Block observed, incomplete evidence';
+    return zh ? '证据不完整' : 'Incomplete evidence';
+  }
+  if (report?.conclusion === 'reachable' && report.diagnostic_status === 'confirmed') return zh ? '路径可达' : 'Reachable';
+  if (report?.conclusion === 'interrupted') return zh ? '检测到阻断' : 'Blocked';
+  return zh ? '未确认' : 'Unconfirmed';
+};
 
 const formatPathKind = (k: string, zh: boolean) => (PATH_KIND_LABELS[k] || [k, k])[zh ? 0 : 1];
 const formatVlanSrc = (src: string, zh: boolean) => { const k = String(src || '').trim().toLowerCase(); return !k ? (zh ? '未知' : 'Unknown') : (VLAN_SOURCE_LABELS[k]?.[zh ? 0 : 1] || src); };
@@ -208,51 +216,17 @@ const HistoricalLastSeenBox: React.FC<{ data: HistoricalLastSeen; zh: boolean }>
 );
 
 const generateSequenceEvents = (result: any, lanes?: any[]) => {
-  if (!result?.hops) return [];
   const events: any[] = [];
-  const { hops, protocol: proto = 'ICMP', port = 80 } = result;
-  const probeStep = findP8Step(result.steps);
-  const probeText = `${probeStep?.message || ''}\n${probeStep?.log || ''}`;
-  const probeFailed = isP8Failed(probeStep);
-  const getCol = (id: string, fb: number) => { const idx = lanes ? lanes.findIndex((l) => l.id === id) : -1; return idx !== -1 ? idx : fb; };
-  const targetIdx = lanes ? lanes.length - 1 : hops.length + 1;
-  const lastIsTarget = hops.length > 0 && hops[hops.length - 1].ip === result.target_ip;
-  hops.forEach((hop: any, idx: number) => {
-    if (lastIsTarget && idx === hops.length - 1) return;
-    const hopIdx = getCol(`hop-${idx}`, idx + 1), ttl = idx + 1;
-    events.push({ id: `probe-${idx}`, type: 'probe', startCol: 0, endCol: hopIdx, status: hop.status, direction: 'forward', label: proto === 'TCP' ? `Probe SYN (TTL=${ttl})` : `Probe Ping (TTL=${ttl})` });
-    if (hop.status !== 'blocked' && hop.status !== 'timeout' && !probeFailed) {
-      const lat = hop.rtt_ms?.length ? ` (${Math.round(hop.rtt_ms[0])}ms)` : '';
-      events.push({ id: `response-${idx}`, type: 'response', startCol: 0, endCol: hopIdx, status: 'active', direction: 'backward', label: `ICMP TTL Expired${lat}` });
-    }
-  });
-  const isReachable = Boolean(result.report?.conclusion === 'reachable' && !probeFailed);
-  const isPortFailed = Boolean(probeFailed || result.report?.conclusion === 'interrupted');
-  const isTimeout = isPortFailed && (proto === 'ICMP' || /timeout|超时|no response|request\s*time\s*out|未收到响应/i.test(`${result.report?.reason || ''} ${probeText}`));
-  if (isReachable || isPortFailed) {
-    const finalHop = hops[hops.length - 1] || null;
-    events.push({ id: 'final-probe', type: 'probe', startCol: 0, endCol: targetIdx, status: isTimeout ? 'timeout' : 'active', direction: 'forward', label: isTimeout ? (proto === 'TCP' ? 'TCP SYN (Timeout)' : 'ICMP Request (Timeout)') : (proto === 'TCP' ? `TCP SYN (Port ${port})` : 'ICMP Echo Request') });
-    if (!isTimeout) {
-      const lat = finalHop?.rtt_ms?.length ? ` (${Math.round(finalHop.rtt_ms[0])}ms)` : '';
-      events.push({ id: 'final-response', type: 'response', startCol: 0, endCol: targetIdx, status: isReachable ? 'active' : 'refused', direction: 'backward', label: isReachable ? (proto === 'TCP' ? `TCP SYN-ACK (Reachable)${lat}` : `ICMP Echo Reply${lat}`) : (proto === 'TCP' ? `TCP RST (Closed)${lat}` : `Destination Unreachable${lat}`) });
-    }
+  const last = lanes ? lanes.length - 1 : (result?.hops?.length || 0) + 1;
+  // Route lookups are not traceroute packets. Only draw observed source probes.
+  if (result?.report?.probe_origin !== 'device') return events;
+  for (const attempt of result.report.probe_attempts || []) {
+    events.push({ id: 'probe-' + attempt.attempt, type: 'probe', startCol: 0, endCol: last,
+      status: attempt.success ? 'active' : 'unknown', direction: 'forward', label: 'ICMP #' + attempt.attempt });
+    if (attempt.success) events.push({ id: 'reply-' + attempt.attempt, type: 'response', startCol: 0,
+      endCol: last, status: 'active', direction: 'backward', label: 'ICMP Echo Reply' });
   }
   return events;
-};
-
-const reconcileDiagnosticProbeResult = (raw: any) => {
-  if (!raw || !isP8Failed(findP8Step(raw.steps))) return raw;
-  const targetIp = String(raw.target_ip || '').trim();
-  return {
-    ...raw,
-    hops: (raw.hops || []).map((h: any) => String(h?.ip || '').trim() === targetIp ? { ...h, status: 'timeout', detail: 'P8 当前探测未收到响应；控制平面路径或历史 ARP/MAC 记录不代表目标当前可达。' } : h),
-    report: {
-      ...(raw.report || {}), conclusion: 'interrupted', interrupted_at: raw.report?.interrupted_at || '目标主机/策略层',
-      reason: 'P8 当前源设备探测失败，目标端未返回响应；不能依据历史路由或 ARP/MAC 记录判定路径可达。',
-      impact: `${raw.protocol || 'ICMP'} 探测不可达`,
-      evidence: [...(Array.isArray(raw.report?.evidence) ? raw.report.evidence : []), 'P8 当前探测失败，已覆盖历史控制面可达结论'],
-    },
-  };
 };
 
 const isAbortError = (e: unknown) => e instanceof Error && e.name === 'AbortError';
@@ -303,7 +277,7 @@ const IPLocatorPage: React.FC<IPLocatorPageProps> = ({ language, mode }) => {
   const nsotAbortRef = useRef<AbortController | null>(null);
   const diagReqIdRef = useRef(0);
   const diagAbortRef = useRef<AbortController | null>(null);
-  const diagIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
   const [devices, setDevices] = useState<DeviceLite[]>([]);
@@ -340,9 +314,14 @@ const IPLocatorPage: React.FC<IPLocatorPageProps> = ({ language, mode }) => {
   const [nsotFilters, setNsotFilters] = useState<Record<string, string>>(EMPTY_NSOT_FILTERS);
   const setNf = (k: string, v: string) => { setNsotFilters((p) => ({ ...p, [k]: v })); setNsotPage(1); };
 
-  const [diagHistory, setDiagHistory] = useState<Array<{ source_ip: string; target_ip: string; protocol: string; port: string; vrf: string; conclusion: string; timestamp: string }>>(() => {
-    try { return JSON.parse(localStorage.getItem('nexora_npa_history') || '[]'); } catch { return []; }
-  });
+  // Keep sensitive history in this authenticated page instance only.
+  const [diagHistory, setDiagHistory] = useState<Array<{
+    source_ip: string; target_ip: string; protocol: string; port: string; vrf: string;
+    conclusion: string; diagnostic_status?: string; timestamp: string;
+  }>>([]);
+  useEffect(() => {
+    try { localStorage.removeItem('nexora_npa_history'); } catch { /* storage disabled */ }
+  }, []);
   const [diagSourceIp, setDiagSourceIp] = useState('');
   const [diagTargetIp, setDiagTargetIp] = useState('');
   const [diagPort, setDiagPort] = useState('443');
@@ -351,7 +330,17 @@ const IPLocatorPage: React.FC<IPLocatorPageProps> = ({ language, mode }) => {
   const [diagLoading, setDiagLoading] = useState(false);
   const [diagResult, setDiagResult] = useState<any>(null);
   const [diagError, setDiagError] = useState('');
-  const [diagCurrentStep, setDiagCurrentStep] = useState(-1);
+  useEffect(() => {
+    if (mode !== 'diagnose-only') return;
+    diagReqIdRef.current += 1;
+    diagAbortRef.current?.abort();
+    setDiagLoading(false);
+    setDiagResult(null);
+    setDiagError('');
+    setDiagSourceIp(searchParams.get('source')?.trim() || '');
+    setDiagTargetIp(searchParams.get('destination')?.trim() || '');
+    setDiagVrf(searchParams.get('vrf')?.trim() || '');
+  }, [mode, searchParams]);
   const [copiedCmd, setCopiedCmd] = useState(false);
   const [selectedStepIdx, setSelectedStepIdx] = useState<number | null>(null);
   const [activeHopIdx, setActiveHopIdx] = useState<number | null>(null);
@@ -378,7 +367,6 @@ const IPLocatorPage: React.FC<IPLocatorPageProps> = ({ language, mode }) => {
       macAbortRef.current?.abort();
       nsotAbortRef.current?.abort();
       diagAbortRef.current?.abort();
-      if (diagIntervalRef.current) { clearInterval(diagIntervalRef.current); diagIntervalRef.current = null; }
       if (copyTimerRef.current) { clearTimeout(copyTimerRef.current); copyTimerRef.current = null; }
       document.removeEventListener('mousedown', onDown);
     };
@@ -566,52 +554,51 @@ const IPLocatorPage: React.FC<IPLocatorPageProps> = ({ language, mode }) => {
     ['P8.5. 性能分析 (Performance Analysis)', '收集端口错包(CRC)、丢包与CPU负荷', 'Analyze packet drops, CRC errors and CPU'],
     ['P9. AI 根因推导 (AI Root Cause Engine)', '多维证据链关联与置信度推算', 'Correlate evidence & calculate confidence'],
     ['P9.5. 证据一致性检查 (Evidence Consistency)', '核对实时探测、接口、ARP与路径证据', 'Check probe, interface, ARP and path evidence consistency'],
-    ['P10. 智能报告 (Smart Report)', '生成精确 CLI 配置建议与修复结论', 'Format suggestion report & CLI commands'],
+    ['P10. 智能报告 (Smart Report)', '汇总证据、缺口与建议', 'Summarize evidence, gaps and recommendations'],
   ] as const).map(([name, z, e]) => ({ name, desc: zh ? z : e })), [diagProtocol, zh]);
 
   const doDiagnose = useCallback(async () => {
     const srcIp = diagSourceIp.trim(), tgtIp = diagTargetIp.trim();
     if (!srcIp || !tgtIp) return;
+    const port = diagProtocol === 'ICMP' ? undefined : Number(diagPort.trim());
+    if (port !== undefined && (!/^\d+$/.test(diagPort.trim()) || port < 1 || port > 65535)) {
+      setDiagError(zh ? '请输入 1 到 65535 之间的整数端口。' : 'Enter an integer port from 1 to 65535.');
+      setDiagResult(null);
+      return;
+    }
     diagAbortRef.current?.abort();
     const controller = new AbortController();
     diagAbortRef.current = controller;
     const reqId = ++diagReqIdRef.current;
-    if (diagIntervalRef.current) { clearInterval(diagIntervalRef.current); diagIntervalRef.current = null; }
-    setDiagLoading(true); setDiagError(''); setDiagResult(null); setDiagCurrentStep(0); setSelectedStepIdx(null); setActiveHopIdx(null); setActiveSubHopIdx(0);
-    let idx = 0;
-    const interval = setInterval(() => {
-      if (!mountedRef.current || reqId !== diagReqIdRef.current) { clearInterval(interval); if (diagIntervalRef.current === interval) diagIntervalRef.current = null; return; }
-      if (idx < 5) setDiagCurrentStep(++idx);
-      else { clearInterval(interval); if (diagIntervalRef.current === interval) diagIntervalRef.current = null; }
-    }, 500);
-    diagIntervalRef.current = interval;
+    setDiagLoading(true); setDiagError(''); setDiagResult(null); setSelectedStepIdx(null); setActiveHopIdx(null); setActiveSubHopIdx(0);
     try {
-      const raw = await apiJson('/api/ip-locator/diagnose', { method: 'POST', signal: controller.signal, body: JSON.stringify({ source_ip: srcIp, target_ip: tgtIp, port: parseInt(diagPort, 10) || 443, protocol: diagProtocol, vrf: diagVrf.trim() || undefined }) });
+      const raw = await apiJson('/api/ip-locator/diagnose', { method: 'POST', signal: controller.signal, body: JSON.stringify({ source_ip: srcIp, target_ip: tgtIp, port, protocol: diagProtocol, vrf: diagVrf.trim() || undefined }) });
       if (!mountedRef.current || reqId !== diagReqIdRef.current) return;
-      const data = reconcileDiagnosticProbeResult(raw);
-      clearInterval(interval); if (diagIntervalRef.current === interval) diagIntervalRef.current = null;
-      setDiagCurrentStep(templateSteps.length - 1); setDiagResult(data);
+      if (!raw?.report || !Array.isArray(raw.steps) || !Array.isArray(raw.hops)) {
+        throw new Error(zh ? '诊断报告不完整' : 'Incomplete diagnostic response');
+      }
+      const data = raw;
+      setDiagResult(data);
       setDiagHistory((prev) => {
-        const entry = { source_ip: srcIp, target_ip: tgtIp, protocol: diagProtocol, port: diagProtocol === 'ICMP' ? 'N/A' : diagPort, vrf: diagVrf.trim(), conclusion: data.report?.conclusion || 'unknown', timestamp: new Date().toISOString() };
+        const entry = { source_ip: srcIp, target_ip: tgtIp, protocol: diagProtocol, port: port === undefined ? 'N/A' : String(port), diagnostic_status: data.report?.diagnostic_status, vrf: diagVrf.trim(), conclusion: data.report?.conclusion || 'unknown', timestamp: new Date().toISOString() };
         const updated = [entry, ...prev.filter((h) => !(h.source_ip === srcIp && h.target_ip === tgtIp && h.protocol === diagProtocol && h.port === entry.port && h.vrf === entry.vrf))].slice(0, 10);
-        try { localStorage.setItem('nexora_npa_history', JSON.stringify(updated)); } catch { /* noop */ }
         return updated;
       });
     } catch (e: unknown) {
-      clearInterval(interval); if (diagIntervalRef.current === interval) diagIntervalRef.current = null;
       if (isAbortError(e) || controller.signal.aborted) return;
       if (mountedRef.current && reqId === diagReqIdRef.current) setDiagError(e instanceof Error ? e.message : String(e));
     } finally {
       if (mountedRef.current && reqId === diagReqIdRef.current) setDiagLoading(false);
     }
-  }, [diagSourceIp, diagTargetIp, diagPort, diagProtocol, diagVrf, templateSteps.length]);
+  }, [diagSourceIp, diagTargetIp, diagPort, diagProtocol, diagVrf, zh]);
 
   const exportToMarkdown = (res: any) => {
     if (!res?.report) return;
     const rep = res.report;
+    const origin = rep.probe_origin === 'device' ? '指定源设备' : rep.probe_origin === 'server' ? '平台服务器（仅作参考）' : '未执行';
     const stepsText = (res.steps || []).map((s: any) => `- [${s.status === 'success' ? 'x' : s.status === 'failed' ? '!' : s.status === 'warning' ? '?' : '-'}] **${s.name}**: ${s.message || s.desc || ''}`).join('\n');
     const evText = rep.evidence?.length ? rep.evidence.map((ev: string) => `- ⚠️ ${ev}`).join('\n') : (zh ? '无' : 'None');
-    const md = `# Smart NPA 智能路径诊断报告\n\n- **诊断时间**: ${fmtTs(res.timestamp)}\n- **源 IP 地址**: ${res.source_ip || ''}\n- **目标 IP 地址**: ${res.target_ip || ''}\n- **协议/端口**: ${res.protocol || 'TCP'}${res.protocol !== 'ICMP' ? `:${res.port || '443'}` : ''}\n- **诊断结论**: ${rep.conclusion === 'interrupted' ? (zh ? '检测到阻断' : 'Blocked') : (zh ? '路径可达' : 'Reachable')}\n- **AI 置信度**: ${rep.confidence || 'N/A'}\n\n---\n\n## 🛠 诊断验证清单\n\n${stepsText}\n\n---\n\n## ⚠️ 关键根因证据\n\n${evText}\n\n---\n\n## 📄 诊断结论与分析\n\n### 1. 结论详情\n${rep.conclusion === 'interrupted' ? (zh ? `路径中断于设备：${rep.interrupted_at}` : `Path blocked at device: ${rep.interrupted_at}`) : (zh ? '全路径网络连通性正常' : 'End-to-end connectivity is normal')}\n\n### 2. 根因分析\n${rep.reason || ''}\n\n### 3. 业务影响范围\n${rep.impact || ''}\n\n### 4. 修复与优化建议\n${rep.suggestion || ''}\n${rep.repair_commands ? `\n---\n\n## 💻 修复命令\n\n\`\`\`\n${rep.repair_commands}\n\`\`\`\n` : ''}`;
+    const md = `# Smart NPA 智能路径诊断报告\n\n- **诊断时间**: ${fmtTs(res.timestamp)}\n- **源 IP 地址**: ${res.source_ip || ''}\n- **目标 IP 地址**: ${res.target_ip || ''}\n- **协议/端口**: ${res.protocol || 'TCP'}${res.protocol !== 'ICMP' ? `:${res.port || '443'}` : ''}\n- **探测位置**: ${origin}\n- **诊断结论**: ${diagnosisLabel(rep, zh)}\n- **AI 置信度**: ${rep.confidence || 'N/A'}\n\n---\n\n## 🛠 诊断验证清单\n\n${stepsText}\n\n---\n\n## ⚠️ 关键根因证据\n\n${evText}\n\n---\n\n## 📄 诊断结论与分析\n\n### 1. 结论详情\n${diagnosisLabel(rep, zh)}\n\n### 2. 根因分析\n${rep.reason || ''}\n\n### 3. 业务影响范围\n${rep.impact || ''}\n\n### 4. 修复与优化建议\n${rep.suggestion || ''}\n${rep.repair_commands ? `\n---\n\n## 💻 修复命令\n\n\`\`\`\n${rep.repair_commands}\n\`\`\`\n` : ''}`;
     const url = URL.createObjectURL(new Blob([md], { type: 'text/markdown;charset=utf-8;' }));
     const a = Object.assign(document.createElement('a'), { href: url, download: `NPA_Report_${res.target_ip || 'npa'}_${new Date().toISOString().slice(0, 10)}.md` });
     document.body.appendChild(a); a.click(); document.body.removeChild(a); URL.revokeObjectURL(url);
@@ -1411,7 +1398,7 @@ const IPLocatorPage: React.FC<IPLocatorPageProps> = ({ language, mode }) => {
               <div className="grid grid-cols-1 sm:grid-cols-5 gap-4">
                 {renderCmdbInput('source', zh ? '源 IP 地址' : 'Source IP', diagSourceIp, setDiagSourceIp, 'e.g. 10.1.1.10')}
                 {renderCmdbInput('target', zh ? '目标 IP 地址' : 'Target IP', diagTargetIp, setDiagTargetIp, 'e.g. 172.16.1.100')}
-                <div><label className="block text-xs font-semibold text-black/50 mb-1.5">{zh ? '协议' : 'Protocol'}</label><select value={diagProtocol} onChange={(e) => setDiagProtocol(e.target.value)} className="w-full px-3.5 py-2.5 rounded-xl border border-black/10 text-sm bg-white"><option value="TCP">TCP</option><option value="UDP">UDP</option><option value="ICMP">ICMP</option></select></div>
+                <div><label className="block text-xs font-semibold text-black/50 mb-1.5">{zh ? '协议' : 'Protocol'}</label><select value={diagProtocol} onChange={(e) => setDiagProtocol(e.target.value)} className="w-full px-3.5 py-2.5 rounded-xl border border-black/10 text-sm bg-white"><option value="TCP">TCP</option><option value="UDP" disabled>{zh ? 'UDP（暂不支持）' : 'UDP (unsupported)'}</option><option value="ICMP">ICMP</option></select></div>
                 <div><label className="block text-xs font-semibold text-black/50 mb-1.5">{zh ? '目标端口' : 'Target Port'}</label><input type="text" value={diagProtocol === 'ICMP' ? '' : diagPort} onChange={(e) => setDiagPort(e.target.value)} disabled={diagProtocol === 'ICMP'} placeholder={diagProtocol === 'ICMP' ? 'N/A' : '443'} className="w-full px-3.5 py-2.5 rounded-xl border border-black/10 text-sm bg-white font-mono disabled:opacity-50" /></div>
                 <div><label className="block text-xs font-semibold text-black/50 mb-1.5">{zh ? 'VRF 路由表 (选填)' : 'VRF Context (Optional)'}</label><input type="text" value={diagVrf} onChange={(e) => setDiagVrf(e.target.value)} placeholder="e.g. VRF-Busi" className="w-full px-3.5 py-2.5 rounded-xl border border-black/10 text-sm bg-white font-mono" /></div>
               </div>
@@ -1422,16 +1409,17 @@ const IPLocatorPage: React.FC<IPLocatorPageProps> = ({ language, mode }) => {
             </div>
             {diagHistory.length > 0 && !diagLoading && (
               <div className="bg-white rounded-2xl border border-black/5 shadow-sm p-5">
-                <div className="flex items-center gap-2 mb-3"><Clock size={14} className="text-black/30" /><p className="text-xs font-semibold text-black/40 uppercase tracking-wider">{zh ? '最近路径诊断记录' : 'Recent NPA Diagnostics'}</p><button type="button" onClick={() => { setDiagHistory([]); localStorage.removeItem('nexora_npa_history'); }} className="ml-auto text-[10px] text-black/30 hover:text-black/60 flex items-center gap-1"><RotateCcw size={10} />{zh ? '清空记录' : 'Clear'}</button></div>
+                <div className="flex items-center gap-2 mb-3"><Clock size={14} className="text-black/30" /><p className="text-xs font-semibold text-black/40 uppercase tracking-wider">{zh ? '最近路径诊断记录' : 'Recent NPA Diagnostics'}</p><button type="button" onClick={() => { setDiagHistory([]); }} className="ml-auto text-[10px] text-black/30 hover:text-black/60 flex items-center gap-1"><RotateCcw size={10} />{zh ? '清空记录' : 'Clear'}</button></div>
                 <div className="flex flex-wrap gap-2">
                   {diagHistory.map((h, i) => (
                     <button key={i} type="button" onClick={() => { setDiagSourceIp(h.source_ip); setDiagTargetIp(h.target_ip); setDiagProtocol(h.protocol); setDiagPort(h.port === 'N/A' ? '' : h.port); setDiagVrf(h.vrf || ''); }} className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-mono ${h.conclusion === 'reachable' ? 'border-emerald-200 bg-emerald-50/50 text-emerald-700' : 'border-rose-200 bg-rose-50/50 text-rose-700'}`}>
-                      <span className={`w-1.5 h-1.5 rounded-full ${h.conclusion === 'reachable' ? 'bg-emerald-400' : 'bg-rose-400'}`} /><span>{h.source_ip} ➔ {h.target_ip}</span><span className="text-[10px] text-black/35 font-sans">({h.protocol}{h.protocol !== 'ICMP' ? `:${h.port}` : ''})</span>
+                      <span className={`w-1.5 h-1.5 rounded-full ${h.diagnostic_status !== 'confirmed' ? 'bg-amber-400' : h.conclusion === 'reachable' ? 'bg-emerald-400' : 'bg-rose-400'}`} /><span>{h.source_ip} ➔ {h.target_ip}</span><span>{diagnosisLabel(h, zh)}</span><span className="text-[10px] text-black/35 font-sans">({h.protocol}{h.protocol !== 'ICMP' ? `:${h.port}` : ''})</span>
                     </button>
                   ))}
                 </div>
               </div>
             )}
+            {diagProtocol === 'TCP' && <p className="text-xs text-amber-700">{zh ? 'TCP 连接从平台服务器发起，仅作参考，不能代表指定源设备的连通性。' : 'TCP runs on the platform server and does not verify connectivity from the requested source.'}</p>}
             {diagError && <div className="bg-red-50 border border-red-200 rounded-2xl px-5 py-4 text-xs text-red-600">{diagError}</div>}
             {(diagLoading || diagResult) && (
               <div className="grid grid-cols-1 md:grid-cols-12 gap-5">
@@ -1441,7 +1429,7 @@ const IPLocatorPage: React.FC<IPLocatorPageProps> = ({ language, mode }) => {
                     <div className="absolute left-[9px] top-2 bottom-2 w-0.5 bg-black/5" />
                     {(diagResult?.steps?.length ? diagResult.steps : templateSteps).map((step: any, idx: number) => {
                       const real = diagResult?.steps?.[idx];
-                      const st = real ? real.status : (diagLoading ? (diagCurrentStep > idx ? 'success' : diagCurrentStep === idx ? 'loading' : 'pending') : 'pending');
+                      const st = real?.status || 'pending';
                       return (
                         <div key={idx} onClick={() => real && setSelectedStepIdx(selectedStepIdx === idx ? null : idx)} className={`relative pl-2 pr-1.5 py-1.5 rounded-xl select-none ${real ? 'cursor-pointer hover:bg-neutral-50' : ''} ${selectedStepIdx === idx ? 'bg-[#06b6d4]/10 border border-[#06b6d4]/20' : ''}`}>
                           <div className={`absolute -left-[23px] top-2.5 w-4 h-4 rounded-full flex items-center justify-center border z-10 ${st === 'success' ? 'bg-emerald-500 border-emerald-500 text-white' : st === 'failed' ? 'bg-rose-500 border-rose-500 text-white' : st === 'warning' ? 'bg-amber-500 border-amber-500 text-white' : st === 'loading' ? 'bg-[#ecfeff] border-[#0891b2] text-[#0891b2]' : 'bg-white border-black/10'}`}>
@@ -1470,7 +1458,7 @@ const IPLocatorPage: React.FC<IPLocatorPageProps> = ({ language, mode }) => {
                         </div>
                         <p className="mt-1 text-[11px] text-slate-500 pl-3 border-l border-slate-200">{st.message}</p>
                       </div>
-                    )) : diagLoading && diagCurrentStep >= 0 ? <div className="text-[#0891b2] animate-pulse">&gt; {zh ? '正在执行：' : 'Executing: '} {templateSteps[diagCurrentStep]?.name}...</div>
+                    )) : diagLoading ? <div className="text-[#0891b2] animate-pulse">&gt; {zh ? '等待服务端返回诊断证据…' : 'Waiting for diagnostic evidence…'}</div>
                       : <div className="text-slate-400 italic mt-12 text-center">{zh ? '等待诊断开始...' : 'Waiting for diagnostics...'}</div>}
                   </div>
                 </div>
@@ -1493,28 +1481,35 @@ const IPLocatorPage: React.FC<IPLocatorPageProps> = ({ language, mode }) => {
                       {(['topology', 'sequence'] as const).map((m) => <button key={m} type="button" onClick={() => setViewMode(m)} className={`px-3 py-1.5 rounded-lg font-semibold ${viewMode === m ? 'bg-white shadow-sm text-[#0891b2]' : 'text-slate-500'}`}>{m === 'topology' ? (zh ? '拓扑视图' : 'Topology View') : (zh ? '时序流向' : 'Sequence Flow')}</button>)}
                     </div>
                   </div>
+                  {(diagResult.forward_path?.multipath || diagResult.return_path?.multipath) && (
+                    <p className="rounded-lg bg-amber-50 p-3 text-xs text-amber-800">
+                      {zh ? '图中展示候选路径，当前业务流的实际选路未确认。' : 'Candidate routes only. The actual flow path is unverified.'}
+                    </p>
+                  )}
                   {viewMode === 'topology' ? (
                     <div className="flex flex-col sm:flex-row items-center justify-center gap-2 pt-4 pb-2 overflow-x-auto">
                       <div className="flex flex-col items-center bg-white border border-violet-200 rounded-2xl p-4 w-36 shadow-sm flex-shrink-0"><div className="w-10 h-10 rounded-full bg-violet-100 flex items-center justify-center mb-2"><Monitor className="text-violet-500" size={18} /></div><span className="text-xs font-bold text-[#164e63]">{zh ? '源主机' : 'Source Host'}</span><span className="text-[10px] text-black/35 font-mono mt-0.5">{diagResult.source_ip}</span></div>
                       {hops.map((hop, idx) => (
                         <React.Fragment key={idx}>
-                          <ArrowRight size={18} className={hop.status === 'blocked' ? 'text-rose-400' : hop.status === 'timeout' ? 'text-neutral-300' : 'text-emerald-400'} />
+                          <ArrowRight size={18} className={hop.status === 'blocked' ? 'text-rose-400' : hop.status === 'warning' ? 'text-amber-500' : hop.status === 'timeout' ? 'text-neutral-300' : 'text-emerald-400'} />
                           {hop.is_ecmp ? (
                             <div className="flex flex-col gap-3 flex-shrink-0">
                               {(hop.paths || []).map((sub: any, sIdx: number) => <button key={sIdx} type="button" onClick={() => { setActiveHopIdx(idx); setActiveSubHopIdx(sIdx); }} className={`relative flex flex-col items-center bg-white border rounded-2xl p-3 w-36 shadow-sm ${sub.status === 'blocked' ? 'border-rose-400' : 'border-[#06b6d4]/25'}`}><span className="text-[11px] font-bold truncate w-full">{sub.device_name}</span><span className="text-[9px] text-black/35 font-mono">{sub.ip}</span></button>)}
                             </div>
                           ) : (
-                            <button type="button" onClick={() => { setActiveHopIdx(activeHopIdx === idx ? null : idx); setActiveSubHopIdx(0); }} className={`relative flex flex-col items-center bg-white border rounded-2xl p-4 w-36 shadow-sm flex-shrink-0 hover:shadow-md ${hop.status === 'blocked' ? 'border-rose-400 ring-2 ring-rose-500/20' : hop.status === 'timeout' ? 'border-neutral-200 opacity-60' : 'border-[#06b6d4]/20'}`}>
+                            <button type="button" onClick={() => { setActiveHopIdx(activeHopIdx === idx ? null : idx); setActiveSubHopIdx(0); }} className={`relative flex flex-col items-center bg-white border rounded-2xl p-4 w-36 shadow-sm flex-shrink-0 hover:shadow-md ${hop.status === 'blocked' ? 'border-rose-400 ring-2 ring-rose-500/20' : hop.status === 'warning' ? 'border-amber-400' : hop.status === 'timeout' ? 'border-neutral-200 opacity-60' : 'border-[#06b6d4]/20'}`}>
                               <div className={`w-10 h-10 rounded-full flex items-center justify-center mb-2 ${hop.status === 'blocked' ? 'bg-rose-100 text-rose-500' : 'bg-cyan-50 text-[#0891b2]'}`}>{hop.status === 'blocked' || hop.device_type === 'firewall' ? <ShieldAlert size={18} /> : <Server size={18} />}</div>
                               <span className="text-xs font-bold truncate w-full text-center" title={hop.device_name}>{hop.device_name}</span>
                               <span className="text-[10px] text-black/35 font-mono mt-0.5">{hop.ip}</span>
                               <span className="text-[8px] text-black/40 font-mono mt-1 truncate w-full">in {hop.ingress_interface || '?'} · out {hop.egress_interface || '?'}</span>
+                              {hop.vrf && <span className="text-[10px] break-all">VRF {hop.vrf}</span>}
+                              {hop.status === 'warning' && <span className="text-[10px] text-amber-800">{zh ? '未确认' : 'Unconfirmed'}</span>}
                               {findDeviceByIp(hop.ip) && <Eye size={10} className="absolute top-2 right-2 text-black/25" />}
                             </button>
                           )}
                         </React.Fragment>
                       ))}
-                      {diagResult.report?.conclusion === 'reachable' && (
+                      {!lastIsTarget && diagResult.report?.conclusion === 'reachable' && (
                         <>
                           <ArrowRight size={18} className="text-emerald-400" />
                           <div className="flex flex-col items-center bg-white border border-emerald-200 rounded-2xl p-4 w-36 shadow-sm flex-shrink-0"><div className="w-10 h-10 rounded-full bg-emerald-100 flex items-center justify-center mb-2"><Globe className="text-emerald-500" size={18} /></div><span className="text-xs font-bold text-[#164e63]">{zh ? '目标主机' : 'Target Host'}</span><span className="text-[10px] text-black/35 font-mono mt-0.5">{diagResult.target_ip}</span></div>
@@ -1526,6 +1521,7 @@ const IPLocatorPage: React.FC<IPLocatorPageProps> = ({ language, mode }) => {
                       <div style={{ minWidth: lanes.length * 145, gridTemplateColumns: `repeat(${lanes.length}, minmax(135px, 1fr))` }} className="grid relative">
                         {lanes.map((l) => <div key={l.id} className="flex flex-col items-center pb-6 px-2"><div className="flex flex-col items-center bg-slate-50 border rounded-xl p-2.5 w-full text-center"><span className="text-[11px] font-bold truncate max-w-full">{l.name}</span><span className="text-[9px] text-black/40 font-mono">{l.ip}</span></div></div>)}
                         <div className="col-span-full space-y-2 pb-4">
+                          {!events.length && <p className="p-3 text-xs text-neutral-600">{zh ? '没有指定源设备的实测报文记录。' : 'No observed probe from the requested source.'}</p>}
                           {events.map((ev) => (
                             <div key={ev.id} className="relative h-11 flex items-center">
                               <div className={`absolute h-7 border-b-2 flex items-center justify-center text-[10px] font-semibold ${ev.status === 'blocked' || ev.status === 'refused' ? 'border-rose-400 text-rose-600' : ev.status === 'timeout' ? 'border-dashed border-neutral-300 text-neutral-400' : ev.type === 'response' ? 'border-cyan-400 text-cyan-700' : 'border-emerald-400 text-emerald-700'}`} style={{ left: `${(Math.min(ev.startCol, ev.endCol) + 0.5) * (100 / lanes.length)}%`, width: `${Math.abs(ev.startCol - ev.endCol) * (100 / lanes.length)}%` }}>
@@ -1543,8 +1539,8 @@ const IPLocatorPage: React.FC<IPLocatorPageProps> = ({ language, mode }) => {
             {diagResult?.return_path && (
               <div className="bg-white rounded-2xl border border-black/5 shadow-sm p-5 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div><h3 className="text-sm font-bold text-[#164e63]">{zh ? '回程路径实时验证' : 'Return Path Validation'}</h3><p className="text-[11px] text-black/45 mt-1">{diagResult.return_path.reason}</p></div>
-                  <span className={`text-[10px] px-2.5 py-1 rounded-full border font-bold ${diagResult.return_path.status === 'collected' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-amber-50 text-amber-700 border-amber-200'}`}>{diagResult.return_path.status === 'collected' ? (zh ? '已实时采集' : 'Live collected') : (zh ? '未知 / 未完成' : 'Unknown / incomplete')}</span>
+                  <div><h3 className="text-sm font-bold text-[#164e63]">{zh ? '回程路由分析' : 'Return Route Analysis'}</h3><p className="text-[11px] text-black/45 mt-1">{diagResult.return_path.reason}</p></div>
+                  <span className={`text-[10px] px-2.5 py-1 rounded-full border font-bold ${diagResult.return_path.conclusion === 'reachable' && !diagResult.return_path.multipath ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-amber-50 text-amber-700 border-amber-200'}`}>{diagResult.return_path.conclusion === 'reachable' && !diagResult.return_path.multipath ? (zh ? '回程路由已确认' : 'Return route confirmed') : diagResult.return_path.status === 'collected' ? (zh ? '已采集，未确认可达' : 'Collected, reachability unknown') : (zh ? '未知 / 未完成' : 'Unknown / incomplete')}</span>
                 </div>
                 {diagResult.return_path.hops?.length ? (
                   <div className="grid gap-2 md:grid-cols-3">{diagResult.return_path.hops.map((h: any, i: number) => <div key={i} className="rounded-xl border border-black/5 px-3 py-2 text-xs"><div className="font-semibold">{i + 1}. {h.device_name || h.ip}</div><div className="font-mono text-[10px] text-neutral-500 mt-1">{h.ip} · in {h.ingress_interface || '?'} · out {h.egress_interface || '?'}</div></div>)}</div>
@@ -1555,15 +1551,15 @@ const IPLocatorPage: React.FC<IPLocatorPageProps> = ({ language, mode }) => {
               <div id="npa-report-card" className="bg-white border border-neutral-200 rounded-2xl overflow-hidden shadow-lg">
                 <div className="px-6 py-5 border-b border-neutral-100 bg-neutral-50/50 flex flex-wrap items-center justify-between gap-4">
                   <div className="flex items-center gap-3">
-                    <div className={`w-10 h-10 rounded-full flex items-center justify-center text-white ${diagResult.report.conclusion === 'interrupted' ? 'bg-rose-500' : 'bg-emerald-500'}`}><FileText size={18} /></div>
+                    <div className={`w-10 h-10 rounded-full flex items-center justify-center text-white ${diagResult.report.diagnostic_status !== 'confirmed' ? 'bg-amber-500' : diagResult.report.conclusion === 'interrupted' ? 'bg-rose-500' : 'bg-emerald-500'}`}><FileText size={18} /></div>
                     <div><h3 className="text-base font-bold text-neutral-800">{zh ? 'Smart NPA 智能故障分析报告' : 'Smart NPA Path Diagnostics Report'}</h3><p className="text-xs text-neutral-400">{fmtTs(diagResult.timestamp)}{diagResult.diagnosis_run_id && ` · Run ${diagResult.diagnosis_run_id}`}</p></div>
                   </div>
                   <div className="flex items-center gap-2 flex-wrap">
                     <ActionButton icon={Download} variant="accent" onClick={() => exportToMarkdown(diagResult)}>{zh ? '导出 Markdown' : 'Export MD'}</ActionButton>
                     <ActionButton icon={FileText} variant="default" onClick={() => window.print()}>{zh ? '打印 / 导出 PDF' : 'Print / PDF'}</ActionButton>
                     {diagResult.report.confidence && <span className="text-xs font-bold text-violet-600 bg-violet-50 border border-violet-100 px-3 py-1.5 rounded-full">{zh ? '置信度' : 'Confidence'}: {diagResult.report.confidence}</span>}
-                    <span className={`text-xs px-3 py-1.5 rounded-full font-bold uppercase border ${diagResult.report.conclusion === 'interrupted' ? 'bg-rose-100 text-rose-600 border-rose-200' : 'bg-emerald-100 text-emerald-600 border-emerald-200'}`}>
-                      {diagResult.report.diagnostic_status === 'evidence_conflict' ? (zh ? '证据冲突' : 'Evidence Conflict') : diagResult.report.diagnostic_status === 'incomplete_evidence' ? (zh ? '证据不完整' : 'Incomplete Evidence') : diagResult.report.conclusion === 'interrupted' ? (zh ? '检测到阻断' : 'Blocked') : (zh ? '路径可达' : 'Reachable')}
+                    <span className={`text-xs px-3 py-1.5 rounded-full font-bold uppercase border ${diagResult.report.diagnostic_status !== 'confirmed' ? 'bg-amber-100 text-amber-800 border-amber-200' : diagResult.report.conclusion === 'interrupted' ? 'bg-rose-100 text-rose-600 border-rose-200' : 'bg-emerald-100 text-emerald-600 border-emerald-200'}`}>
+                      {diagnosisLabel(diagResult.report, zh)}
                     </span>
                   </div>
                 </div>
@@ -1586,7 +1582,7 @@ const IPLocatorPage: React.FC<IPLocatorPageProps> = ({ language, mode }) => {
                     </div>
                     <div className="lg:col-span-7 space-y-3">
                       {[
-                        [zh ? '诊断结论' : 'Diagnostic Conclusion', diagResult.report.conclusion === 'interrupted' ? (zh ? `路径中断于设备：${diagResult.report.interrupted_at}` : `Path blocked at device: ${diagResult.report.interrupted_at}`) : (zh ? '全路径网络连通性正常' : 'End-to-end connectivity is normal')],
+                        [zh ? '诊断结论' : 'Diagnostic Conclusion', diagnosisLabel(diagResult.report, zh)],
                         [zh ? '根因分析' : 'Root Cause Analysis', diagResult.report.reason],
                         [zh ? '业务影响范围' : 'Business Impact', diagResult.report.impact],
                         [zh ? '优化与修复建议' : 'Actionable Suggestion', diagResult.report.suggestion],

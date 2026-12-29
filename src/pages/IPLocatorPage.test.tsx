@@ -155,6 +155,37 @@ describe('IPLocatorPage search controls', () => {
     expect(await screen.findByText('ARP sweep failed on core')).toBeTruthy();
   });
 
+  it.each(['0', '80abc', '65536', '1.5', ''])('rejects invalid NPA port %s before submitting', (value) => {
+    render(<MemoryRouter initialEntries={['/assets/diagnose?source=192.0.2.1&destination=192.0.2.2&vrf=QA']}>
+      <IPLocatorPage language="en" t={k => k} mode="diagnose-only" />
+    </MemoryRouter>);
+    expect(screen.getByDisplayValue('192.0.2.1')).toBeTruthy();
+    expect(screen.getByDisplayValue('192.0.2.2')).toBeTruthy();
+    expect(screen.getByDisplayValue('QA')).toBeTruthy();
+    fireEvent.change(screen.getByPlaceholderText('443'), { target: { value } });
+    fireEvent.click(screen.getByRole('button', { name: 'Start Diagnose' }));
+    expect(screen.getByText(/Enter an integer port/)).toBeTruthy();
+    expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).endsWith('/diagnose'))).toBe(false);
+  });
+
+  it('keeps conflicts and device evidence, never reads shared history or creates a fake success', async () => {
+    localStorage.setItem('nexora_npa_history', JSON.stringify([{ source_ip: 'other-account' }]));
+    vi.stubGlobal('fetch', vi.fn(async (url) => ({ ok: true, json: async () => String(url).endsWith('/diagnose') ? {
+      source_ip: '192.0.2.1', target_ip: '192.0.2.2', protocol: 'TCP', port: 443, hops: [],
+      steps: [{ name: 'P8. TCP', status: 'failed', message: 'timeout' }],
+      report: { conclusion: 'unknown', diagnostic_status: 'evidence_conflict', reason: 'Interface evidence retained' },
+    } : { items: [] } })));
+    renderLocator('diagnose-only');
+    expect(localStorage.getItem('nexora_npa_history')).toBeNull();
+    fireEvent.change(screen.getByPlaceholderText('e.g. 10.1.1.10'), { target: { value: '192.0.2.1' } });
+    fireEvent.change(screen.getByPlaceholderText('e.g. 172.16.1.100'), { target: { value: '192.0.2.2' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Start Diagnose' }));
+    expect(await screen.findByText('Interface evidence retained')).toBeTruthy();
+    expect(screen.getAllByText('Evidence Conflict'.toLowerCase(), { exact: false }).length).toBeGreaterThan(0);
+    expect(screen.queryByText('End-to-end connectivity is normal')).toBeNull();
+    expect(localStorage.getItem('nexora_npa_history')).toBeNull();
+  });
+
   it('aborts diagnose request and clears polling timer on unmount', async () => {
     let diagSignal: AbortSignal | undefined;
     vi.stubGlobal('fetch', vi.fn().mockImplementation((url: RequestInfo | URL, init?: RequestInit) => {

@@ -1106,7 +1106,12 @@ const AppMainContent: React.FC = () => {
         return currentUser?.role === 'Administrator' ? <BusinessOwnershipPage language={language} showToast={showToast} /> : null;
       case 'capacity': return <CapacityPlanningTab language={language} t={t} />;
       case 'ipam': return <IPAMManagementTab language={language} t={t} ipamPage={ipamPage} currentUser={currentUser} />;
-      case 'path-diagnose': return <IPLocatorPage language={language} t={t} mode="diagnose-only" />;
+      case 'path-diagnose': {
+        const session = currentUser as (typeof currentUser & { tenant_id?: string });
+        const historyOwner = JSON.stringify([session?.tenant_id, session?.id, session?.username,
+          session?.role, session?.role_profile, session?.group_name]);
+        return <IPLocatorPage key={historyOwner} language={language} t={t} mode="diagnose-only" />;
+      }
       case 'nsot': return <IPLocatorPage language={language} t={t} mode="nsot-only" />;
       case 'ip-locator': return <IPLocatorPage language={language} t={t} mode="toolbox" />;
       case 'assets': return isFeatureEnabled('assets') ? <AssetManagementTab language={language} t={t} setActiveTab={setActiveTab} currentUser={currentUser} /> : null;

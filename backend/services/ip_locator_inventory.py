@@ -69,8 +69,8 @@ def get_network_endpoints(*, authorized_device_ids: Iterable[str] | None = None,
             ).fetchall()
         finally:
             conn.close()
-    except Exception:
-        rows = []
+    except Exception as exc:
+        raise RuntimeError('Network endpoint inventory query failed') from exc
     entries = []
     stats = {}
     for e in _dict_rows(rows):

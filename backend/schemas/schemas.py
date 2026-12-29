@@ -684,8 +684,8 @@ class PathDiagnoseRequest(BaseModel):
     target_ip: _IpStr
     port: Annotated[int, AfterValidator(lambda v: _v_range(v, 1, 65535, 'port must be between 1 and 65535'))] = 443
     protocol: Annotated[str, AfterValidator(lambda v: _v_enum(v, {'TCP', 'UDP', 'ICMP'}, "protocol must be one of {'TCP', 'UDP', 'ICMP'}", mode='upper'))] = 'TCP'
-    vrf: Optional[str] = None
-    src_vrf: Optional[str] = None
+    vrf: Optional[str] = Field(default=None, max_length=100, pattern=r"^[a-zA-Z0-9_.:-]+$")
+    src_vrf: Optional[str] = Field(default=None, max_length=100, pattern=r"^[a-zA-Z0-9_.:-]+$")
 # ─── Credential Vault ───────────────────────────────────
 
 class CredentialCreate(BaseModel):
