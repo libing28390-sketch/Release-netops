@@ -7,6 +7,7 @@ import zlib
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
+from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -215,6 +216,31 @@ class GzipAndBodyCapMiddleware:
         await self.app(new_scope, _replay_receive, send)
 
 
+_OPEN_API_DESCRIPTION = """面向系统集成、资产迁移、第三方监控（Zabbix / Prometheus）与自动化编排的机器对机器（M2M）开放接口（数据面 `/api/v1/*`，严格隔离管理面与 AI 内部路由）。
+
+### 公共接入约定
+- **鉴权方式**：`Authorization: Bearer nxk_live_<token>`（仅接受机器 API Key，显式拒绝用户 JWT）。
+- **请求限额与压缩**：支持 `Content-Encoding: identity` 或 `gzip`；原始与解压后请求体均不得超过 **2 MiB**。
+- **限流与配额**：分钟级滑动窗口限流（响应头 `X-RateLimit-Limit` / `X-RateLimit-Remaining` / `X-RateLimit-Reset`），默认 `120` RPM、并发活跃导入作业上限 `2`。
+- **游标分页**：列表接口统一返回 `items` / `has_more` / `next_cursor`，`limit` 范围 `1..200`（默认 `50`）。
+- **幂等与并发控制**：单条与批量写 `POST` 必传 `Idempotency-Key`（7 天有效）；`PATCH` 必传强 `If-Match`（来自 `GET` 返回的 `ETag`）。
+- **零明文凭据红线**：所有响应、错误明细与审计日志永不返回密码、私钥、SNMP 团体字或 API Key 原文。
+
+### 零依赖 Python SDK 快速上手
+```bash
+pip install -e sdk/python
+```
+```python
+from nexora_sdk import NexoraOpenClient
+
+client = NexoraOpenClient(base_url="https://<nexora-host>", api_key="nxk_live_example_token")
+print(client.me())
+for asset in client.iter_assets(updated_after="2026-12-01T00:00:00Z", page_size=200):
+    print(asset["public_id"], asset["hostname"], asset["management_ip"])
+```"""
+
+
+
 def create_open_api_app(
     *,
     repo: OpenAPIRepositoryProtocol | None = None,
@@ -223,9 +249,9 @@ def create_open_api_app(
 ) -> FastAPI:
     """Create the isolated Nexora Open Platform v1 FastAPI sub-application."""
     sub_app = FastAPI(
-        title="Nexora Open Platform API",
+        title="Nexora 开放平台 API v1",
         version="1.0.0",
-        description="Machine-to-machine Open API v1 for asset migration and system integration.",
+        description=_OPEN_API_DESCRIPTION,
         docs_url="/docs",
         redoc_url="/redoc",
         openapi_url="/openapi.json",
@@ -359,9 +385,33 @@ def create_open_api_app(
             request_id=request_id,
         )
 
+
     sub_app.include_router(read_router)
     sub_app.include_router(write_router)
     sub_app.include_router(batch_router)
+
+    def _custom_openapi() -> dict[str, Any]:
+        if sub_app.openapi_schema:
+            return sub_app.openapi_schema
+        schema = get_openapi(
+            title=sub_app.title,
+            version=sub_app.version,
+            description=sub_app.description,
+            routes=sub_app.routes,
+        )
+        components = schema.setdefault("components", {})
+        security_schemes = components.setdefault("securitySchemes", {})
+        security_schemes["BearerAuth"] = {
+            "type": "http",
+            "scheme": "bearer",
+            "bearerFormat": "API Key (nxk_live_*)",
+            "description": "机器 API Key：nxk_live_<token>（显式拒绝用户登录 JWT，仅在后台创建或轮换时一次性明文展示）。",
+        }
+        schema["security"] = [{"BearerAuth": []}]
+        sub_app.openapi_schema = schema
+        return sub_app.openapi_schema
+
+    sub_app.openapi = _custom_openapi
     return sub_app
 
 

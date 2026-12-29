@@ -18,7 +18,7 @@ from services.open_api_batch_service import (
 from .auth import OpenAPIClientContext, OpenAPIError, authenticate_api_key_request, require_scope
 from .schemas import decode_cursor, encode_cursor
 
-router = APIRouter(tags=["Open API v1 Batch"])
+router = APIRouter(tags=["异步批量同步与导入作业"])
 
 
 class BatchUpsertRequest(BaseModel):
@@ -144,7 +144,8 @@ def _accepted_json_response(status_code: int, body: dict[str, Any], headers: dic
     "/sites/batch-upsert",
     status_code=202,
     response_model=BatchJobAcceptedResponse,
-    summary="Batch dry-run or upsert sites asynchronously",
+    summary="站点异步批量写入",
+    description="异步提交站点批量干跑（`dry_run=true`）或写入作业，单次 `1..200` 条，受理返回 `202 Accepted` 与 `batch_id`。\n\n**所需 Scope**：`master_data:write`。\n**特殊请求头**：必传 `Idempotency-Key`。",
 )
 def batch_upsert_sites(
     payload: BatchUpsertRequest,
@@ -167,7 +168,8 @@ def batch_upsert_sites(
     "/racks/batch-upsert",
     status_code=202,
     response_model=BatchJobAcceptedResponse,
-    summary="Batch dry-run or upsert racks asynchronously",
+    summary="机柜异步批量写入",
+    description="异步提交机柜批量干跑或写入作业（单次 `1..200` 条），自动校验所属站点授权与 `total_u` 范围及缩容冲突。\n\n**所需 Scope**：`master_data:write`。\n**特殊请求头**：必传 `Idempotency-Key`。",
 )
 def batch_upsert_racks(
     payload: BatchUpsertRequest,
@@ -190,7 +192,8 @@ def batch_upsert_racks(
     "/tags/batch-upsert",
     status_code=202,
     response_model=BatchJobAcceptedResponse,
-    summary="Batch dry-run or upsert tag definitions asynchronously",
+    summary="标签异步批量写入",
+    description="异步提交标签定义批量干跑或写入作业（单次 `1..200` 条，行内 `external_id` 可选）。\n\n**所需 Scope**：`master_data:write` **或** `tags:create`。\n**特殊请求头**：必传 `Idempotency-Key`。",
 )
 def batch_upsert_tags(
     payload: BatchUpsertRequest,
@@ -213,7 +216,8 @@ def batch_upsert_tags(
     "/assets/batch-upsert",
     status_code=202,
     response_model=BatchJobAcceptedResponse,
-    summary="Batch dry-run or upsert physical assets asynchronously",
+    summary="物理资产异步批量写入与纳管",
+    description="异步提交物理资产批量干跑、入库、设备识别与监控纳管作业（单次 `1..200` 条），按三阶段流水线执行。\n\n**所需 Scope**：`assets:write`（按模式附加 `tags:create` / `credentials:bind` / `identify:trigger` / `monitor:enroll`）。\n**特殊请求头**：必传 `Idempotency-Key`。",
 )
 def batch_upsert_assets(
     payload: AssetBatchUpsertRequest,
@@ -237,7 +241,8 @@ def batch_upsert_assets(
 @router.get(
     "/import-jobs/{batch_id}",
     response_model=ImportJobDetailResponse,
-    summary="Get async import job status, summary counts, and items URL",
+    summary="查询导入作业状态与汇总",
+    description="查询指定异步导入作业的执行状态、起止时间、各结果分类统计汇总及明细列表入口（作业保留 7 天）。\n\n**所需 Scope**：`import_jobs:read`。",
 )
 def get_import_job_detail(
     batch_id: str,
@@ -261,7 +266,8 @@ def get_import_job_detail(
 @router.get(
     "/import-jobs/{batch_id}/items",
     response_model=ImportJobItemsPageResponse,
-    summary="List cursor-paginated per-row import job results",
+    summary="查询导入作业逐行明细",
+    description="游标分页查询导入作业逐行处理结果、变更字段、三阶段状态及错误码，支持按 `action` 与 `stage` 过滤。\n\n**所需 Scope**：`import_jobs:read`。",
 )
 def get_import_job_items(
     batch_id: str,
@@ -323,7 +329,8 @@ def get_import_job_items(
     "/import-jobs/{batch_id}/retry",
     status_code=202,
     response_model=BatchJobAcceptedResponse,
-    summary="Retry only retryable failed items or stages in place (increments attempt)",
+    summary="原地重试导入作业失败项",
+    description="仅将 `retryable=true` 的失败项或失败阶段重置为 `pending` 并重新入队，原地递增 `attempt` 计数（无需 `Idempotency-Key`）。\n\n**所需 Scope**：`import_jobs:write`。",
 )
 def retry_import_job_route(
     batch_id: str,

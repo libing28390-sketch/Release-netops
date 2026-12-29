@@ -1,7 +1,6 @@
 import { DataTable } from './DataTable';
 import React, { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import Pagination from './Pagination';
-import PageHero from './PageHero';
 import { motion } from 'motion/react';
 import {
   RefreshCw, Shield, Loader2, Search, ShieldCheck, ShieldAlert, ShieldX,
@@ -505,113 +504,212 @@ export default function PasswordRotationPanel({ language, currentUser }: Passwor
   const roleName = (k: RoleKey) => k === 'normal' ? (zh ? '普通账号' : 'Normal') : k === 'admin' ? (zh ? '特权账号' : 'Admin') : 'Enable';
 
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-hidden bg-slate-50/60">
-      <PageHero
-        icon={Key} eyebrow={zh ? '安全运营 · 凭据中心' : 'SECURITY OPERATIONS · CREDENTIAL VAULT'}
-        title={zh ? '凭据轮换' : 'Credential Rotation'} subtitle={zh ? '管理并轮换设备的特权凭据，确保密码周期合规' : 'Manage and rotate privileged credentials across all devices'}
-        accent="var(--ui-accent)"
-        actions={isAdmin ? (
-          <div className="flex flex-wrap items-center justify-end gap-2">
-            <span className="hidden items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[10px] font-bold text-emerald-700 sm:inline-flex"><ShieldCheck size={12} />{zh ? '管理员操作已启用' : 'Administrator actions enabled'}</span>
-            <select value={bulkRole} onChange={(e) => setBulkRole(e.target.value as RoleKey)} className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-600 shadow-sm outline-none transition focus:border-cyan-400 focus:ring-2 focus:ring-cyan-400/10" aria-label={zh ? '批量轮换账号类型' : 'Bulk rotation account type'}>
-              <option value="normal">{zh ? '普通账号' : 'Normal'}</option><option value="admin">{zh ? '特权账号' : 'Privileged'}</option><option value="enable">Enable</option>
-            </select>
-            <button type="button" onClick={() => setShowBulkConfirm(true)} disabled={bulkProgress?.status === 'running' || bulkProgress?.status === 'starting'} className="inline-flex h-10 items-center gap-2 rounded-xl bg-cyan-600 px-4 text-xs font-bold text-white shadow-sm shadow-cyan-600/20 transition hover:bg-cyan-700 disabled:cursor-wait disabled:opacity-50">
-              <RefreshCw size={14} className={bulkProgress?.status === 'running' ? 'animate-spin' : ''} />{zh ? '批量轮换' : 'Bulk Rotate'}
-            </button>
-          </div>
-        ) : undefined}
-      />
-      <div className="min-h-0 flex-1 space-y-4 overflow-auto px-3 pt-3 pb-[calc(0.75rem+var(--safe-bottom))] sm:px-6 sm:py-5 lg:px-8">
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-xs shadow-sm" role="region" aria-label={zh ? '自动轮换生效策略' : 'Effective rotation policy'}>
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-slate-600">
-            <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${policy.auto_rotate_enabled ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-amber-200 bg-amber-50 text-amber-800'}`}>
-              {policy.auto_rotate_enabled ? (zh ? '定时自动更新：已开启' : 'Auto Rotation: ON') : (zh ? '定时自动更新：已关闭（到期后需手动轮换）' : 'Auto Rotation: OFF (manual rotation required)')}
+    <div className="flex h-full min-h-0 flex-col overflow-hidden bg-slate-50/70">
+      <div className="min-h-0 flex-1 space-y-3 overflow-auto px-3 py-3 pb-[calc(1rem+var(--safe-bottom))] sm:px-6 sm:py-4 lg:px-7">
+        {/* Top Control & Policy Bar */}
+        <div
+          className="flex flex-col gap-3 rounded-xl border border-slate-200/90 bg-white px-4 py-3 shadow-xs xl:flex-row xl:items-center xl:justify-between"
+          role="region"
+          aria-label={zh ? '自动轮换生效策略' : 'Effective rotation policy'}
+        >
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold ${
+                policy.auto_rotate_enabled
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                  : 'border-amber-200 bg-amber-50 text-amber-800'
+              }`}
+            >
+              <span className={`h-1.5 w-1.5 rounded-full ${policy.auto_rotate_enabled ? 'bg-emerald-500' : 'bg-amber-500'}`} />
+              {policy.auto_rotate_enabled
+                ? (zh ? '定时自动更新：已开启' : 'Auto Rotation: ON')
+                : (zh ? '定时自动更新：已关闭（到期后需手动轮换）' : 'Auto Rotation: OFF (manual rotation required)')}
             </span>
-            <span>{zh ? `轮换周期：${policy.interval_days} 天` : `Interval: ${policy.interval_days}d`}</span>
-            <span>{zh ? `提醒提前量：${policy.notify_days} 天` : `Notify: ${policy.notify_days}d ahead`}</span>
-            <span>{zh ? `纳入账号：${policy.included_roles.join(' / ')}` : `Roles: ${policy.included_roles.join(', ')}`}</span>
-            <span>{policy.auto_rotate_enabled ? (zh ? `调度窗口：每日 ${String(policy.schedule_hour).padStart(2, '0')}:${String(policy.schedule_minute).padStart(2, '0')} UTC` : `Window: Daily ${String(policy.schedule_hour).padStart(2, '0')}:${String(policy.schedule_minute).padStart(2, '0')} UTC`) : (zh ? '提醒仍按日扫描' : 'Daily expiry reminder active')}</span>
+            <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-slate-600">
+              <span>
+                <span className="text-slate-400">{zh ? '周期 ' : 'Interval '}</span>
+                <strong className="font-semibold text-slate-800">{zh ? `${policy.interval_days} 天` : `${policy.interval_days}d`}</strong>
+              </span>
+              <span className="hidden h-3 w-px bg-slate-200 sm:inline-block" />
+              <span>
+                <span className="text-slate-400">{zh ? '提前提醒 ' : 'Notify '}</span>
+                <strong className="font-semibold text-slate-800">{zh ? `${policy.notify_days} 天` : `${policy.notify_days}d`}</strong>
+              </span>
+              <span className="hidden h-3 w-px bg-slate-200 sm:inline-block" />
+              <span>
+                <span className="text-slate-400">{zh ? '纳入 ' : 'Roles '}</span>
+                <strong className="font-semibold text-slate-800">
+                  {policy.included_roles.map((r) => roleName(r)).join(' / ')}
+                </strong>
+              </span>
+              {policy.auto_rotate_enabled && (
+                <>
+                  <span className="hidden h-3 w-px bg-slate-200 sm:inline-block" />
+                  <span className="text-slate-500">
+                    {zh ? `每日 ${String(policy.schedule_hour).padStart(2, '0')}:${String(policy.schedule_minute).padStart(2, '0')} UTC` : `Daily ${String(policy.schedule_hour).padStart(2, '0')}:${String(policy.schedule_minute).padStart(2, '0')} UTC`}
+                  </span>
+                </>
+              )}
+            </div>
           </div>
           {isAdmin && (
-            <div className="flex flex-wrap items-center gap-2">
-              <button type="button" disabled={policySaving} onClick={() => { setPolicyDraft({ interval_days: policy.interval_days, notify_days: policy.notify_days, included_roles: [...policy.included_roles] }); setCredentialError(''); setShowPolicyEditor(true); }} className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50 sm:h-8 sm:min-h-0">{zh ? '策略配置' : 'Configure Policy'}</button>
-              <button type="button" disabled={policySaving} onClick={() => (policy.auto_rotate_enabled ? toggleAutoRotation(false) : void openEnableAutoDialog())} className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition disabled:opacity-50 sm:h-8 sm:min-h-0 ${policy.auto_rotate_enabled ? 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100' : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'}`}>
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={policySaving}
+                onClick={() => {
+                  setPolicyDraft({ interval_days: policy.interval_days, notify_days: policy.notify_days, included_roles: [...policy.included_roles] });
+                  setCredentialError('');
+                  setShowPolicyEditor(true);
+                }}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 transition hover:border-slate-300 hover:bg-slate-50 disabled:opacity-50"
+              >
+                <SlidersHorizontal size={12} className="text-slate-400" />
+                {zh ? '策略配置' : 'Configure Policy'}
+              </button>
+              <button
+                type="button"
+                disabled={policySaving}
+                onClick={() => (policy.auto_rotate_enabled ? toggleAutoRotation(false) : void openEnableAutoDialog())}
+                className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition disabled:opacity-50 ${
+                  policy.auto_rotate_enabled
+                    ? 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100'
+                    : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                }`}
+              >
                 {policy.auto_rotate_enabled ? (zh ? '关闭自动更新' : 'Disable Auto Rotation') : (zh ? '开启自动更新' : 'Enable Auto Rotation')}
               </button>
+              <span className="hidden h-4 w-px bg-slate-200 sm:inline-block" />
+              <div className="inline-flex items-center overflow-hidden rounded-lg border border-slate-200 bg-white shadow-xs">
+                <select
+                  value={bulkRole}
+                  onChange={(e) => setBulkRole(e.target.value as RoleKey)}
+                  className="h-8 border-r border-slate-200 bg-slate-50/70 px-2.5 text-xs font-medium text-slate-700 outline-none focus:bg-white"
+                  aria-label={zh ? '批量轮换账号类型' : 'Bulk rotation account type'}
+                >
+                  <option value="normal">{zh ? '普通账号' : 'Normal'}</option>
+                  <option value="admin">{zh ? '特权账号' : 'Privileged'}</option>
+                  <option value="enable">Enable</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={() => setShowBulkConfirm(true)}
+                  disabled={bulkProgress?.status === 'running' || bulkProgress?.status === 'starting'}
+                  className="inline-flex h-8 items-center gap-1.5 bg-[#0052D9] px-3 text-xs font-semibold text-white transition hover:bg-[#003CAB] disabled:cursor-wait disabled:opacity-50"
+                >
+                  <RefreshCw size={12} className={bulkProgress?.status === 'running' ? 'animate-spin' : ''} />
+                  {zh ? '批量轮换' : 'Bulk Rotate'}
+                </button>
+              </div>
             </div>
           )}
         </div>
 
-        <div className="flex items-center gap-2.5 rounded-xl border border-cyan-100 bg-cyan-50/60 px-3.5 py-2.5 text-xs leading-5 text-slate-600" role="note">
-          <ShieldAlert size={15} className="shrink-0 text-cyan-700" />
-          <p className="min-w-0"><span className="font-semibold text-slate-700">{zh ? '密码周期与同步状态：' : 'Rotation and sync: '}</span>{zh ? '绑定设备按凭据分组；更新共享凭据会创建同步任务。' : 'Bound devices are grouped by credential; updating one creates a synchronization job.'}</p>
-        </div>
         {error && <NoticeBar tone="rose" role="alert"><div><p className="font-bold">{zh ? '状态加载失败' : 'Unable to load rotation status'}</p><p className="mt-0.5 text-rose-700/80">{error}</p></div></NoticeBar>}
         {notice && <NoticeBar tone="emerald" role="status"><span className="font-medium">{notice}</span></NoticeBar>}
         {bulkProgress && ['starting', 'running'].includes(bulkProgress.status) && (
-          <div className="rounded-2xl border border-cyan-200 bg-cyan-50 px-4 py-3 text-xs text-cyan-800 shadow-sm">
+          <div className="rounded-xl border border-blue-200 bg-blue-50/80 px-4 py-3 text-xs text-blue-900 shadow-xs">
             <div className="flex flex-wrap items-center justify-between gap-2 font-semibold">
               <span>{zh ? '批量轮换进度' : 'Bulk rotation progress'}</span>
               <span className="tabular-nums">{bulkProgress.done || 0}/{bulkProgress.total || 0} · {zh ? '成功' : 'Succeeded'} {bulkProgress.rotated || 0} · {zh ? '失败' : 'Failed'} {bulkProgress.failed || 0}</span>
             </div>
-            <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-cyan-100"><div className="h-full rounded-full bg-cyan-500 transition-all" style={{ width: `${Math.min(100, bulkProgress.total ? ((bulkProgress.done || 0) / bulkProgress.total) * 100 : 0)}%` }} /></div>
+            <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-blue-100"><div className="h-full rounded-full bg-[#0052D9] transition-all" style={{ width: `${Math.min(100, bulkProgress.total ? ((bulkProgress.done || 0) / bulkProgress.total) * 100 : 0)}%` }} /></div>
           </div>
         )}
 
+        {/* KPI Status Cards */}
         <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 xl:grid-cols-5">
           {statCards.map((c) => {
-            const active = statusFilter === c.filter, alert = c.value > 0 && (c.tone === 'expiring' || c.tone === 'expired');
-            const tone = c.tone === 'expired' && alert ? ['border-rose-200 bg-rose-50/60', 'bg-rose-100 text-rose-700', 'text-rose-700']
-              : c.tone === 'expiring' && alert ? ['border-amber-200 bg-amber-50/60', 'bg-amber-100 text-amber-700', 'text-amber-700']
-                : ['border-slate-200 bg-white', c.tone === 'healthy' && c.value > 0 ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500', c.tone === 'healthy' && c.value > 0 ? 'text-emerald-700' : 'text-slate-800'];
+            const active = statusFilter === c.filter;
+            const palette: Record<string, { border: string; accent: string; icon: string; num: string }> = {
+              total: { border: 'border-slate-200/90 bg-white', accent: 'bg-[#0052D9]', icon: 'bg-blue-50 text-[#0052D9]', num: 'text-slate-900' },
+              healthy: { border: 'border-slate-200/90 bg-white', accent: 'bg-emerald-500', icon: 'bg-emerald-50 text-emerald-600', num: c.value > 0 ? 'text-emerald-700' : 'text-slate-800' },
+              expiring: { border: c.value > 0 ? 'border-amber-200 bg-amber-50/40' : 'border-slate-200/90 bg-white', accent: 'bg-amber-500', icon: 'bg-amber-50 text-amber-600', num: c.value > 0 ? 'text-amber-700' : 'text-slate-800' },
+              expired: { border: c.value > 0 ? 'border-rose-200 bg-rose-50/40' : 'border-slate-200/90 bg-white', accent: 'bg-rose-500', icon: 'bg-rose-50 text-rose-600', num: c.value > 0 ? 'text-rose-700' : 'text-slate-800' },
+              unconfigured: { border: 'border-slate-200/90 bg-white', accent: 'bg-slate-400', icon: 'bg-slate-100 text-slate-600', num: 'text-slate-800' },
+            };
+            const p = palette[c.key] || palette.unconfigured;
             return (
-              <motion.button key={c.key} whileHover={{ y: -1 }} whileTap={{ scale: 0.995 }} onClick={() => setStatusFilter(active && c.filter !== 'all' ? 'all' : c.filter)} aria-pressed={active} aria-label={`${c.label}: ${c.value} · ${c.sub}`} className={`flex min-h-[76px] items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-left shadow-sm transition hover:shadow-md ${tone[0]} ${active ? 'ring-2 ring-cyan-500/25 border-cyan-300' : ''}`}>
-                <div className="min-w-0"><p className="truncate text-xs font-medium text-slate-500">{c.label}</p><p className={`mt-1 text-2xl font-bold tabular-nums leading-none ${tone[2]}`}>{c.value}</p></div>
-                <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${tone[1]}`} title={c.sub}><c.Icon size={17} /></span>
+              <motion.button
+                key={c.key}
+                whileHover={{ y: -1 }}
+                whileTap={{ scale: 0.995 }}
+                onClick={() => setStatusFilter(active && c.filter !== 'all' ? 'all' : c.filter)}
+                aria-pressed={active}
+                aria-label={`${c.label}: ${c.value} · ${c.sub}`}
+                className={`relative flex min-h-[66px] items-center justify-between gap-2 overflow-hidden rounded-xl border px-4 py-2.5 text-left shadow-xs transition hover:shadow-sm ${p.border} ${
+                  active ? 'border-[#0052D9] ring-2 ring-[#0052D9]/15' : ''
+                }`}
+              >
+                <span className={`absolute inset-y-0 left-0 w-1 ${active ? 'bg-[#0052D9]' : p.accent} opacity-75`} />
+                <div className="min-w-0 pl-1">
+                  <p className="truncate text-[11px] font-medium text-slate-500">{c.label}</p>
+                  <p className={`mt-1 text-xl font-bold leading-none tabular-nums ${p.num}`}>{c.value}</p>
+                </div>
+                <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${p.icon}`} title={c.sub}>
+                  <c.Icon size={16} />
+                </span>
               </motion.button>
             );
           })}
         </div>
 
-        <div className="flex flex-col gap-3 rounded-2xl border border-slate-200/80 bg-white p-3 shadow-sm lg:flex-row lg:items-center lg:justify-between">
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-            <div className="relative w-full min-w-0 sm:w-auto sm:flex-none">
-              <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-              <input type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder={zh ? '快速搜索设备或账号...' : 'Quick search...'} className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50 pl-9 pr-3 text-sm text-slate-700 outline-none transition placeholder:text-slate-400 focus:border-cyan-400 focus:bg-white focus:ring-2 focus:ring-cyan-400/10 sm:h-9 sm:w-56" />
+        {/* Unified Toolbar + Table Card */}
+        <div className="overflow-hidden rounded-xl border border-slate-200/90 bg-white shadow-xs">
+          <div className="flex flex-col gap-2.5 border-b border-slate-100 bg-white px-4 py-3 lg:flex-row lg:items-center lg:justify-between">
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+              <div className="relative w-full min-w-0 sm:w-56">
+                <Search size={14} className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="search"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder={zh ? '搜索凭据、设备或用户名...' : 'Search credential, device, or user...'}
+                  className="h-8 w-full rounded-lg border border-slate-200 bg-slate-50/70 pr-3 pl-8 text-xs text-slate-700 outline-none transition placeholder:text-slate-400 focus:border-[#0052D9] focus:bg-white focus:ring-2 focus:ring-[#0052D9]/15"
+                />
+              </div>
+              <select value={targetFilter} onChange={(e) => setTargetFilter(e.target.value as TargetFilter)} className="h-8 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-600 outline-none transition focus:border-[#0052D9]">
+                <option value="all">{zh ? '全部目标' : 'All targets'}</option>
+                <option value="credential">{zh ? '共享凭据' : 'Shared credentials'}</option>
+                <option value="unbound">{zh ? '设备本地' : 'Device local'}</option>
+              </select>
+              <select value={roleFilter} onChange={(e) => setRoleFilter(e.target.value as RoleFilter)} className="h-8 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-600 outline-none transition focus:border-[#0052D9]">
+                <option value="all">{zh ? '全部账号类型' : 'All account types'}</option>
+                <option value="normal">{zh ? '普通账号' : 'Normal'}</option>
+                <option value="admin">{zh ? '特权账号' : 'Privileged'}</option>
+                <option value="enable">{zh ? 'Enable 凭据' : 'Enable'}</option>
+              </select>
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  onClick={() => { setSearch(''); setStatusFilter('all'); setTargetFilter('all'); setRoleFilter('all'); }}
+                  className="inline-flex h-8 items-center gap-1 rounded-lg px-2 text-xs font-semibold text-[#0052D9] transition hover:bg-blue-50"
+                >
+                  <X size={13} />{zh ? '清空筛选' : 'Clear'}
+                </button>
+              )}
             </div>
-            <select value={targetFilter} onChange={(e) => setTargetFilter(e.target.value as TargetFilter)} className={`${SELECT_CLS} h-10 min-w-0 flex-1 sm:h-9 sm:flex-none`}>
-              <option value="all">{zh ? '全部目标' : 'All targets'}</option><option value="credential">{zh ? '共享凭据' : 'Shared credentials'}</option><option value="unbound">{zh ? '未绑定设备' : 'Unbound devices'}</option>
-            </select>
-            <select value={roleFilter} onChange={(e) => setRoleFilter(e.target.value as RoleFilter)} className={`${SELECT_CLS} h-10 min-w-0 flex-1 sm:h-9 sm:flex-none`}>
-              <option value="all">{zh ? '全部账号类型' : 'All account types'}</option><option value="normal">{zh ? '普通账号' : 'Normal'}</option><option value="admin">{zh ? '特权账号' : 'Privileged'}</option><option value="enable">{zh ? 'Enable 凭据' : 'Enable'}</option>
-            </select>
-            {hasActiveFilters && <button type="button" onClick={() => { setSearch(''); setStatusFilter('all'); setTargetFilter('all'); setRoleFilter('all'); }} className="inline-flex h-10 items-center gap-1 rounded-xl px-2.5 text-xs font-bold text-cyan-700 transition hover:bg-cyan-50 sm:h-9"><X size={13} />{zh ? '清空筛选' : 'Clear'}</button>}
-          </div>
-          <div className="flex items-center justify-between gap-3 lg:justify-end">
-            <span className="text-xs font-medium text-slate-500">{zh ? `显示 ${rotationGroups.length} 个凭据组` : `${rotationGroups.length} credential groups`}</span>
-            <button onClick={fetchStatus} disabled={loading} className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-500 transition hover:border-cyan-200 hover:bg-cyan-50 hover:text-cyan-700 disabled:cursor-wait disabled:opacity-60" title={zh ? '刷新状态' : 'Refresh status'} aria-label={zh ? '刷新状态' : 'Refresh status'}>
-              <RefreshCw size={13} className={loading ? 'animate-spin' : ''} /><span className="hidden sm:inline">{zh ? '刷新' : 'Refresh'}</span>
-            </button>
-          </div>
-        </div>
-
-        <div className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-sm">
-          <div className="flex flex-col gap-2 border-b border-slate-100 bg-white px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex items-center gap-2">
-              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-100 text-slate-600"><SlidersHorizontal size={15} /></span>
-              <div><h2 className="text-sm font-bold text-slate-800">{zh ? '凭据分组' : 'Credential groups'}</h2><p className="text-xs text-slate-500">{zh ? '按需展开查看完整轮换状态和关联设备' : 'Expand a group for rotation details and linked devices'}</p></div>
-            </div>
-            <div className="flex items-center justify-between gap-3 text-xs text-slate-500">
-              <span className="whitespace-nowrap">{zh ? `${rotationGroups.length} 个凭据组` : `${rotationGroups.length} groups`}</span>
-              <span className="hidden h-4 w-px bg-slate-200 sm:block" /><span className="hidden whitespace-nowrap sm:inline">{zh ? '展开行可查看全部字段' : 'Expand a row to view all fields'}</span>
-              {isMobile && <TableExportMenu filename="password-rotation-credentials" language={zh ? 'zh' : 'en'} disabled={loading || !rotationGroups.length} exportData={getRotationExportData} />}
+            <div className="flex items-center justify-between gap-2 lg:justify-end">
+              <span className="text-xs text-slate-500">
+                {zh ? `共 ${rotationGroups.length} 个凭据组` : `${rotationGroups.length} groups`}
+              </span>
+              <button
+                onClick={fetchStatus}
+                disabled={loading}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-600 transition hover:border-[#0052D9] hover:text-[#0052D9] disabled:cursor-wait disabled:opacity-60"
+                title={zh ? '刷新状态' : 'Refresh status'}
+                aria-label={zh ? '刷新状态' : 'Refresh status'}
+              >
+                <RefreshCw size={12} className={loading ? 'animate-spin' : ''} />
+                <span className="hidden sm:inline">{zh ? '刷新' : 'Refresh'}</span>
+              </button>
+              <TableExportMenu filename="password-rotation-credentials" language={zh ? 'zh' : 'en'} disabled={loading || !rotationGroups.length} exportData={getRotationExportData} />
             </div>
           </div>
           {isMobile ? (
             <div className="p-3">
               {loading && !accountList.length ? (
-                <div className="flex flex-col items-center gap-3 py-16 text-slate-400"><Loader2 className="animate-spin text-cyan-500" size={25} /><span className="text-sm font-medium">{zh ? '正在加载凭据状态…' : 'Loading credential status…'}</span></div>
+                <div className="flex flex-col items-center gap-3 py-16 text-slate-400"><Loader2 className="animate-spin text-[#0052D9]" size={24} /><span className="text-sm font-medium">{zh ? '正在加载凭据状态…' : 'Loading credential status…'}</span></div>
               ) : !accountList.length ? (
                 <div className="mx-auto flex max-w-sm flex-col items-center gap-2 py-16 text-center text-slate-400"><span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-slate-100 text-slate-400"><LockKeyhole size={20} /></span><p className="text-sm font-bold text-slate-600">{zh ? (hasActiveFilters ? '没有符合条件的凭据' : '暂无凭据数据') : (hasActiveFilters ? 'No credentials match these filters' : 'No credential data yet')}</p><p className="text-xs leading-5">{zh ? (hasActiveFilters ? '尝试清空筛选条件，或使用设备名称、IP 和账号搜索。' : '加载设备后，这里会显示凭据周期与同步状态。') : (hasActiveFilters ? 'Clear a filter or search by device, IP, or account.' : 'Credential rotation status will appear after devices are loaded.')}</p></div>
               ) : (
@@ -627,13 +725,13 @@ export default function PasswordRotationPanel({ language, currentUser }: Passwor
                         key={group.key}
                         title={groupName}
                         subtitle={`${group.devices.length} ${zh ? '台设备' : 'devices'}${previewDevices ? ` · ${previewDevices}` : ''}${group.devices.length > 2 ? ` +${group.devices.length - 2}` : ''}`}
-                        badge={<span className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium ${group.isCredential ? 'bg-cyan-50 text-cyan-700' : 'bg-slate-100 text-slate-600'}`}>{group.isCredential ? (zh ? '共享凭据' : 'Shared credential') : (zh ? '设备本地' : 'Device local')}</span>}
+                        badge={<span className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium ${group.isCredential ? 'bg-blue-50 text-[#0052D9]' : 'bg-slate-100 text-slate-600'}`}>{group.isCredential ? (zh ? '共享凭据' : 'Shared credential') : (zh ? '设备本地' : 'Device local')}</span>}
                         actions={(
                           <>
                             <button type="button" aria-expanded={isExpanded} onClick={() => setExpandedId(isExpanded ? null : group.key)} className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700">
                               <ChevronDown size={14} className={`transition-transform ${isExpanded ? 'rotate-180' : ''}`} />{isExpanded ? (zh ? '收起详情' : 'Hide details') : (zh ? '查看详情' : 'View details')}
                             </button>
-                            <button type="button" onClick={() => openDeviceDrawer(group)} className="inline-flex min-h-[38px] items-center rounded-lg border border-cyan-200 bg-cyan-50 px-3 text-xs font-semibold text-cyan-700">{zh ? '查看设备列表' : 'View device list'}</button>
+                            <button type="button" onClick={() => openDeviceDrawer(group)} className="inline-flex min-h-[38px] items-center rounded-lg border border-blue-200 bg-blue-50 px-3 text-xs font-semibold text-[#0052D9]">{zh ? '查看设备列表' : 'View device list'}</button>
                           </>
                         )}
                       >
@@ -643,7 +741,7 @@ export default function PasswordRotationPanel({ language, currentUser }: Passwor
                             const roleAccs = group.accounts.filter((a) => a.roleKey === role.key), acc = roleAccs[0];
                             if (!acc) {
                               return (
-                                <div key={role.key} className="flex items-center justify-between gap-2 rounded-lg border border-dashed border-slate-200 bg-slate-50/70 px-3 py-2 text-xs">
+                                <div key={role.key} className="flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 py-2 text-xs">
                                   <span className="font-medium text-slate-500">{role.label}</span>
                                   <span className="text-slate-400">{role.key === 'enable' && isDevServer ? (zh ? '不适用' : 'Not applicable') : (zh ? '未配置' : 'Not configured')}</span>
                                 </div>
@@ -666,18 +764,18 @@ export default function PasswordRotationPanel({ language, currentUser }: Passwor
                                 </div>
                                 {isAdmin && (
                                   <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                                    <button type="button" onClick={() => void revealSecret(acc, st, isLocal)} disabled={isBusy} className={`inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg border ${isRev ? 'border-cyan-200 bg-cyan-50 text-cyan-700' : 'border-slate-200 bg-white text-slate-500'}`} title={isRev ? (zh ? '隐藏密码' : 'Hide password') : (zh ? '查看凭据密码' : 'View password')} aria-label={isRev ? (zh ? '隐藏密码' : 'Hide password') : (zh ? '查看凭据密码' : 'View password')}>
+                                    <button type="button" onClick={() => void revealSecret(acc, st, isLocal)} disabled={isBusy} className={`inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg border ${isRev ? 'border-blue-200 bg-blue-50 text-[#0052D9]' : 'border-slate-200 bg-white text-slate-500'}`} title={isRev ? (zh ? '隐藏密码' : 'Hide password') : (zh ? '查看凭据密码' : 'View password')} aria-label={isRev ? (zh ? '隐藏密码' : 'Hide password') : (zh ? '查看凭据密码' : 'View password')}>
                                       {isBusy ? <RefreshCw size={13} className="animate-spin" /> : isRev ? <EyeOff size={14} /> : <Eye size={14} />}
                                     </button>
                                     {isRev && <ActionIconButton icon={copied ? Check : Copy} label={zh ? '复制并记录审计' : 'Copy and audit'} size="sm" variant={copied ? 'success' : 'accent'} onClick={() => void copySecret(isLocal)} />}
                                     {cid ? (
-                                      <button type="button" onClick={() => openCredentialEditor(group.isCredential ? { ...acc, hostname: `${group.credentialName || '凭据'}（${group.devices.length}台设备）` } : acc, st)} className="inline-flex min-h-[36px] items-center rounded-lg border border-cyan-200 bg-cyan-50 px-3 text-xs font-semibold text-cyan-700">{zh ? '轮换同步' : 'Rotate'}</button>
+                                      <button type="button" onClick={() => openCredentialEditor(group.isCredential ? { ...acc, hostname: `${group.credentialName || '凭据'}（${group.devices.length}台设备）` } : acc, st)} className="inline-flex min-h-[36px] items-center rounded-lg border border-blue-200 bg-blue-50 px-3 text-xs font-semibold text-[#0052D9]">{zh ? '轮换同步' : 'Rotate'}</button>
                                     ) : (
                                       <button type="button" onClick={() => setPendingRotation(acc)} className="inline-flex min-h-[36px] items-center rounded-lg border border-amber-200 bg-amber-50 px-3 text-xs font-semibold text-amber-700">{zh ? '立即轮换' : 'Rotate now'}</button>
                                     )}
                                   </div>
                                 )}
-                                {secretVal && <div className={`mt-2 break-all rounded-lg bg-slate-900 px-2.5 py-1.5 font-mono text-xs ${isLocal ? 'text-amber-200' : 'text-cyan-200'}`}>{secretVal}</div>}
+                                {secretVal && <div className={`mt-2 break-all rounded-lg bg-slate-900 px-2.5 py-1.5 font-mono text-xs ${isLocal ? 'text-amber-300' : 'text-emerald-300'}`}>{secretVal}</div>}
                               </div>
                             );
                           })}
@@ -709,78 +807,191 @@ export default function PasswordRotationPanel({ language, currentUser }: Passwor
               )}
             </div>
           ) : (
-          <DataTable unstyled exportConfig={{ filename: 'password-rotation-credentials', language: zh ? 'zh' : 'en', disabled: loading || !rotationGroups.length, exportData: getRotationExportData }} className={`nx-data-table nx-data-table--compact w-full table-fixed ${visibleRoleColumns.length === 3 ? 'min-w-[1120px]' : 'min-w-[820px]'}`}>
+          <DataTable unstyled className="nx-data-table nx-data-table--compact w-full min-w-[860px] table-fixed">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50/90">
-                <th data-export="public" className="w-[190px] whitespace-nowrap px-4 py-3 text-left text-xs font-semibold text-slate-500">{zh ? '凭据组' : 'Credential'}</th>
-                <th data-export="public" className="w-[220px] whitespace-nowrap px-4 py-3 text-left text-xs font-semibold text-slate-500">{zh ? '关联设备' : 'Devices'}</th>
-                <th data-export="public" className="w-[140px] whitespace-nowrap px-4 py-3 text-left text-xs font-semibold text-slate-500">{zh ? '平台' : 'Platform'}</th>
-                {visibleRoleColumns.map((r) => <th key={r.key} data-export="public" className="min-w-[190px] whitespace-nowrap px-3 py-3 text-left text-xs font-semibold text-slate-500">{r.label}</th>)}
+                <th className="w-[23%] whitespace-nowrap px-4 py-2.5 text-left text-xs font-semibold text-slate-500">{zh ? '凭据组 / 设备' : 'Credential / Device'}</th>
+                <th className="w-[27%] whitespace-nowrap px-4 py-2.5 text-left text-xs font-semibold text-slate-500">{zh ? '关联设备' : 'Devices'}</th>
+                <th className="w-[17%] whitespace-nowrap px-4 py-2.5 text-left text-xs font-semibold text-slate-500">{zh ? '账号与角色' : 'Account & Role'}</th>
+                <th className="w-[18%] whitespace-nowrap px-4 py-2.5 text-left text-xs font-semibold text-slate-500">{zh ? '轮换状态' : 'Rotation Status'}</th>
+                <th className="w-[15%] whitespace-nowrap px-4 py-2.5 text-right text-xs font-semibold text-slate-500">{zh ? '操作' : 'Actions'}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {loading && !accountList.length ? (
-                <tr><td colSpan={visibleRoleColumns.length + 3} className="py-20 text-center"><div className="flex flex-col items-center gap-3 text-slate-400"><Loader2 className="animate-spin text-cyan-500" size={25} /><span className="text-sm font-medium">{zh ? '正在加载凭据状态…' : 'Loading credential status…'}</span></div></td></tr>
+                <tr><td colSpan={5} className="py-20 text-center"><div className="flex flex-col items-center gap-3 text-slate-400"><Loader2 className="animate-spin text-[#0052D9]" size={24} /><span className="text-sm font-medium">{zh ? '正在加载凭据状态…' : 'Loading credential status…'}</span></div></td></tr>
               ) : !accountList.length ? (
-                <tr><td colSpan={visibleRoleColumns.length + 3} className="py-20 text-center"><div className="mx-auto flex max-w-sm flex-col items-center gap-2 text-slate-400"><span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-slate-100 text-slate-400"><LockKeyhole size={20} /></span><p className="text-sm font-bold text-slate-600">{zh ? (hasActiveFilters ? '没有符合条件的凭据' : '暂无凭据数据') : (hasActiveFilters ? 'No credentials match these filters' : 'No credential data yet')}</p><p className="text-xs leading-5">{zh ? (hasActiveFilters ? '尝试清空筛选条件，或使用设备名称、IP 和账号搜索。' : '加载设备后，这里会显示凭据周期与同步状态。') : (hasActiveFilters ? 'Clear a filter or search by device, IP, or account.' : 'Credential rotation status will appear after devices are loaded.')}</p></div></td></tr>
+                <tr><td colSpan={5} className="py-20 text-center"><div className="mx-auto flex max-w-sm flex-col items-center gap-2 text-slate-400"><span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-slate-100 text-slate-400"><LockKeyhole size={20} /></span><p className="text-sm font-bold text-slate-600">{zh ? (hasActiveFilters ? '没有符合条件的凭据' : '暂无凭据数据') : (hasActiveFilters ? 'No credentials match these filters' : 'No credential data yet')}</p><p className="text-xs leading-5">{zh ? (hasActiveFilters ? '尝试清空筛选条件，或使用设备名称、IP 和账号搜索。' : '加载设备后，这里会显示凭据周期与同步状态。') : (hasActiveFilters ? 'Clear a filter or search by device, IP, or account.' : 'Credential rotation status will appear after devices are loaded.')}</p></div></td></tr>
               ) : rotationGroups.slice((page - 1) * pageSize, page * pageSize).map((group) => {
                 const isDevServer = group.devices.length > 0 && group.devices.every((d) => isServer(d.platform || ''));
                 const exportRow = buildRotationExportRow(group as RotationExportGroup, zh);
                 const isExpanded = expandedId === group.key;
                 const groupName = group.isCredential ? exportRow[0] : group.devices[0]?.hostname || (zh ? '未绑定设备' : 'Unbound device');
                 const previewDevices = group.devices.slice(0, 2).map((d) => d.hostname || d.ip_address || '—').join('、');
+                const activeRoles = visibleRoleColumns
+                  .map((role) => {
+                    const roleAccs = group.accounts.filter((a) => a.roleKey === role.key);
+                    const acc = roleAccs[0];
+                    if (!acc) return null;
+                    const idx = 5 + accountRoleColumns.findIndex((c) => c.key === role.key) * 5;
+                    const cid = credIdFor(acc);
+                    const st: 'password' | 'enable_password' = role.key === 'enable' ? 'enable_password' : 'password';
+                    const isLocal = !cid;
+                    const isRev = isLocal
+                      ? (localRevealedSecret?.deviceId === acc.id && localRevealedSecret.role === acc.roleKey)
+                      : Boolean(revealedSecret?.id === cid && revealedSecret?.type === st);
+                    const isBusy = isLocal ? localSecretLoading === `${acc.id}:${acc.roleKey}` : secretLoading === `${cid}:${st}`;
+                    const secretVal = isRev ? (isLocal ? localRevealedSecret?.secret : revealedSecret?.secret) : '';
+                    const copied = isLocal ? localSecretCopied : secretCopied;
+                    const status = roleRotationStatus(roleAccs, zh, policy.notify_days);
+                    const roleBadgeCls = role.key === 'admin'
+                      ? 'bg-indigo-50 text-indigo-700 ring-1 ring-indigo-200/70'
+                      : role.key === 'enable'
+                        ? 'bg-amber-50 text-amber-700 ring-1 ring-amber-200/70'
+                        : 'bg-slate-100 text-slate-600 ring-1 ring-slate-200/80';
+                    const roleShort = role.key === 'admin' ? (zh ? '特权' : 'Admin') : role.key === 'enable' ? 'Enable' : (zh ? '普通' : 'Normal');
+                    const expiresText = exportRow[idx + 4];
+                    const lastRotatedText = exportRow[idx + 3];
+                    return { role, roleAccs, acc, cid, st, isLocal, isRev, isBusy, secretVal, copied, status, roleBadgeCls, roleShort, expiresText, lastRotatedText };
+                  })
+                  .filter((item): item is NonNullable<typeof item> => item !== null);
                 return (
                   <React.Fragment key={group.key}>
-                    <tr className="transition-colors odd:bg-white even:bg-slate-50/30 hover:bg-cyan-50/30">
-                      <td className="px-4 py-3 align-top"><div className="min-w-0">
-                        <p className="truncate text-sm font-semibold text-slate-800" title={groupName}>{groupName}</p>
-                        <span className={`mt-1 inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium ${group.isCredential ? 'bg-cyan-50 text-cyan-700' : 'bg-slate-100 text-slate-600'}`}>{group.isCredential ? (zh ? '共享凭据' : 'Shared credential') : (zh ? '设备本地' : 'Device local')}</span>
-                        <button type="button" aria-expanded={isExpanded} onClick={() => setExpandedId(isExpanded ? null : group.key)} className="mt-2 inline-flex items-center gap-1 rounded-md text-xs font-semibold text-cyan-700 hover:text-cyan-800 focus:outline-none focus:ring-2 focus:ring-cyan-500/30">
-                          <ChevronDown size={14} className={`transition-transform ${isExpanded ? 'rotate-180' : ''}`} />{isExpanded ? (zh ? '收起详情' : 'Hide details') : (zh ? '查看详情' : 'View details')}
-                        </button>
-                      </div></td>
-                      <td className="px-4 py-3 align-top">
-                        <p className="text-sm font-semibold tabular-nums text-slate-700">{group.devices.length} {zh ? '台设备' : 'devices'}</p>
-                        <p className="mt-1 max-w-[220px] truncate text-xs text-slate-500" title={previewDevices}>{previewDevices || '—'}{group.devices.length > 2 && <span className="ml-1 font-semibold text-cyan-700">+{group.devices.length - 2}</span>}</p>
-                        <button type="button" onClick={() => openDeviceDrawer(group)} className="mt-1 text-xs font-semibold text-cyan-700 hover:text-cyan-800">{zh ? '查看设备列表' : 'View device list'}</button>
-                      </td>
-                      <td className="px-4 py-3 align-top text-sm text-slate-600"><span className="block max-w-[140px] truncate" title={exportRow[4]}>{exportRow[4]}</span></td>
-                      {visibleRoleColumns.map((role) => {
-                        const roleAccs = group.accounts.filter((a) => a.roleKey === role.key), acc = roleAccs[0];
-                        if (!acc) return <td key={role.key} className="px-3 py-3 align-top"><div className="flex min-h-[88px] items-center rounded-xl border border-dashed border-slate-200 bg-slate-50/70 px-3"><span className="text-sm text-slate-400">{role.key === 'enable' && isDevServer ? (zh ? '不适用' : 'Not applicable') : (zh ? '未配置' : 'Not configured')}</span></div></td>;
-                        const cid = credIdFor(acc), st: 'password' | 'enable_password' = role.key === 'enable' ? 'enable_password' : 'password';
-                        const isLocal = !cid, isRev = isLocal ? (localRevealedSecret?.deviceId === acc.id && localRevealedSecret.role === acc.roleKey) : Boolean(revealedSecret?.id === cid && revealedSecret?.type === st);
-                        const isBusy = isLocal ? localSecretLoading === `${acc.id}:${acc.roleKey}` : secretLoading === `${cid}:${st}`;
-                        const secretVal = isRev ? (isLocal ? localRevealedSecret?.secret : revealedSecret?.secret) : '';
-                        const copied = isLocal ? localSecretCopied : secretCopied;
-                        const status = roleRotationStatus(roleAccs, zh, policy.notify_days);
-                        return (
-                          <td key={role.key} className="px-3 py-3 align-top"><div className="min-h-[88px] rounded-xl border border-slate-200 bg-white px-3 py-2.5">
-                            <div className="flex min-w-0 items-start justify-between gap-2"><span className="min-w-0 truncate pt-0.5 font-mono text-sm font-semibold text-slate-700" title={acc.currentUsername || ''}>{acc.currentUsername || '—'}</span><span className={`shrink-0 rounded-full border px-2 py-0.5 text-[11px] font-medium ${status.className}`}>{status.label}</span></div>
-                            {roleAccs.length > 1 && <p className="mt-1 text-xs text-slate-400">{roleAccs.length} {zh ? '台设备使用' : 'linked devices'}</p>}
-                            {isAdmin && (
-                              <div className="mt-2 flex flex-nowrap items-center gap-1.5 whitespace-nowrap">
-                                <button type="button" onClick={() => void revealSecret(acc, st, isLocal)} disabled={isBusy} className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border ${isRev ? 'border-cyan-200 bg-cyan-50 text-cyan-700' : 'border-slate-200 bg-white text-slate-500 hover:border-cyan-200 hover:text-cyan-700'}`} title={isRev ? (zh ? '隐藏密码' : 'Hide password') : (zh ? '查看凭据密码' : 'View password')} aria-label={isRev ? (zh ? '隐藏密码' : 'Hide password') : (zh ? '查看凭据密码' : 'View password')}>
-                                  {isBusy ? <RefreshCw size={13} className="animate-spin" /> : isRev ? <EyeOff size={14} /> : <Eye size={14} />}
-                                </button>
-                                {isRev && <ActionIconButton icon={copied ? Check : Copy} label={zh ? '复制并记录审计' : 'Copy and audit'} size="xs" variant={copied ? 'success' : 'accent'} onClick={() => void copySecret(isLocal)} />}
-                                {cid ? (
-                                  <button type="button" onClick={() => openCredentialEditor(group.isCredential ? { ...acc, hostname: `${group.credentialName || '凭据'}（${group.devices.length}台设备）` } : acc, st)} className="inline-flex h-7 items-center rounded-lg border border-cyan-200 bg-cyan-50 px-2 text-xs font-semibold text-cyan-700 hover:bg-cyan-100" title={zh ? '轮换权威密码并同步关联设备' : 'Rotate the authoritative password and synchronize bound devices'}>{zh ? '轮换同步' : 'Rotate'}</button>
-                                ) : (
-                                  <button type="button" onClick={() => setPendingRotation(acc)} className="inline-flex h-7 items-center rounded-lg border border-amber-200 bg-amber-50 px-2 text-xs font-semibold text-amber-700 hover:bg-amber-100" title={zh ? '在设备上生成新密码、验证后写回权威存储' : 'Generate a new password on the device, verify it, then update authoritative storage'}>{zh ? '立即轮换' : 'Rotate now'}</button>
-                                )}
-                              </div>
+                    <tr className="transition-colors hover:bg-slate-50/80">
+                      <td className="px-4 py-3 align-middle">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <p className="truncate text-[13px] font-semibold text-slate-800" title={groupName}>{groupName}</p>
+                            <span className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${group.isCredential ? 'bg-blue-50 text-[#0052D9]' : 'bg-slate-100 text-slate-600'}`}>
+                              {group.isCredential ? (zh ? '共享凭据' : 'Shared') : (zh ? '设备本地' : 'Local')}
+                            </span>
+                          </div>
+                          <div className="mt-1.5 flex items-center gap-2">
+                            {exportRow[4] && (
+                              <span className="inline-block max-w-[125px] truncate rounded bg-slate-100/90 px-1.5 py-0.5 font-mono text-[10px] text-slate-500" title={exportRow[4]}>
+                                {exportRow[4]}
+                              </span>
                             )}
-                            {secretVal && <div className={`mt-2 truncate rounded-lg bg-slate-900 px-2 py-1.5 font-mono text-xs ${isLocal ? 'text-amber-200' : 'text-cyan-200'}`} title={secretVal}>{secretVal}</div>}
-                          </div></td>
-                        );
-                      })}
+                            <button
+                              type="button"
+                              aria-expanded={isExpanded}
+                              onClick={() => setExpandedId(isExpanded ? null : group.key)}
+                              className="inline-flex items-center gap-0.5 text-[11px] font-medium text-slate-500 transition hover:text-[#0052D9]"
+                            >
+                              <ChevronDown size={12} className={`transition-transform ${isExpanded ? 'rotate-180' : ''}`} />
+                              {isExpanded ? (zh ? '收起详情' : 'Hide') : (zh ? '展开详情' : 'Details')}
+                            </button>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 align-middle">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[13px] font-semibold tabular-nums text-slate-800">{group.devices.length}</span>
+                          <span className="text-xs text-slate-400">{zh ? '台' : 'devices'}</span>
+                          <button type="button" onClick={() => openDeviceDrawer(group)} className="ml-1 text-[11px] font-medium text-[#0052D9] hover:underline">
+                            {zh ? '查看全部' : 'View all'}
+                          </button>
+                        </div>
+                        <p className="mt-1 max-w-[190px] truncate text-xs text-slate-500" title={previewDevices}>
+                          {previewDevices || '—'}
+                          {group.devices.length > 2 && <span className="ml-1 font-medium text-[#0052D9]">+{group.devices.length - 2}</span>}
+                        </p>
+                      </td>
+                      <td className="px-4 py-3 align-middle">
+                        <div className="space-y-2">
+                          {activeRoles.map((item) => (
+                            <div key={item.role.key} className="space-y-1">
+                              <div className="flex min-w-0 items-center gap-2">
+                                <span className={`inline-flex shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold ${item.roleBadgeCls}`}>
+                                  {item.roleShort}
+                                </span>
+                                <span className="min-w-0 truncate font-mono text-[13px] font-semibold text-slate-800" title={item.acc.currentUsername || ''}>
+                                  {item.acc.currentUsername || '—'}
+                                </span>
+                              </div>
+                              {item.secretVal && (
+                                <div className={`inline-block max-w-full truncate rounded-md bg-slate-900 px-2 py-0.5 font-mono text-[11px] ${item.isLocal ? 'text-amber-300' : 'text-emerald-300'}`} title={item.secretVal}>
+                                  {item.secretVal}
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 align-middle">
+                        <div className="space-y-2">
+                          {activeRoles.map((item) => {
+                            const isRealDate = (v?: string) => Boolean(v && /\d{4}[-/]/.test(v));
+                            const subMeta = isRealDate(item.expiresText)
+                              ? (zh ? `${item.expiresText} 到期` : `Exp ${item.expiresText}`)
+                              : isRealDate(item.lastRotatedText)
+                                ? (zh ? `更新于 ${item.lastRotatedText}` : `Updated ${item.lastRotatedText}`)
+                                : '';
+                            return (
+                              <div key={item.role.key} className="flex min-h-[26px] flex-wrap items-center gap-1.5">
+                                <span className={`inline-flex shrink-0 rounded-full border px-2 py-0.5 text-[11px] font-medium ${item.status.className}`}>
+                                  {item.status.label}
+                                </span>
+                                {subMeta && <span className="truncate text-[11px] text-slate-400" title={subMeta}>{subMeta}</span>}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 align-middle text-right">
+                        <div className="space-y-2">
+                          {activeRoles.map((item) => (
+                            <div key={item.role.key} className="flex min-h-[24px] items-center justify-end gap-1.5 whitespace-nowrap">
+                              {isAdmin ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => void revealSecret(item.acc, item.st, item.isLocal)}
+                                    disabled={item.isBusy}
+                                    className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border transition ${
+                                      item.isRev
+                                        ? 'border-blue-200 bg-blue-50 text-[#0052D9]'
+                                        : 'border-slate-200 bg-white text-slate-500 hover:border-[#0052D9] hover:text-[#0052D9]'
+                                    }`}
+                                    title={item.isRev ? (zh ? '隐藏密码' : 'Hide password') : (zh ? '查看凭据密码' : 'View password')}
+                                    aria-label={item.isRev ? (zh ? '隐藏密码' : 'Hide password') : (zh ? '查看凭据密码' : 'View password')}
+                                  >
+                                    {item.isBusy ? <RefreshCw size={12} className="animate-spin" /> : item.isRev ? <EyeOff size={13} /> : <Eye size={13} />}
+                                  </button>
+                                  {item.isRev && <ActionIconButton icon={item.copied ? Check : Copy} label={zh ? '复制并记录审计' : 'Copy and audit'} size="xs" variant={item.copied ? 'success' : 'accent'} onClick={() => void copySecret(item.isLocal)} />}
+                                  {item.cid ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => openCredentialEditor(group.isCredential ? { ...item.acc, hostname: `${group.credentialName || '凭据'}（${group.devices.length}台设备）` } : item.acc, item.st)}
+                                      className="inline-flex h-7 items-center rounded-md border border-blue-200 bg-blue-50/80 px-2.5 text-xs font-semibold text-[#0052D9] transition hover:bg-blue-100/80"
+                                      title={zh ? '轮换权威密码并同步关联设备' : 'Rotate the authoritative password and synchronize bound devices'}
+                                    >
+                                      {zh ? '轮换同步' : 'Rotate'}
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => setPendingRotation(item.acc)}
+                                      className="inline-flex h-7 items-center rounded-md border border-amber-200 bg-amber-50 px-2.5 text-xs font-semibold text-amber-700 transition hover:bg-amber-100"
+                                      title={zh ? '在设备上生成新密码、验证后写回权威存储' : 'Generate a new password on the device, verify it, then update authoritative storage'}
+                                    >
+                                      {zh ? '立即轮换' : 'Rotate now'}
+                                    </button>
+                                  )}
+                                </>
+                              ) : (
+                                <span className="text-xs text-slate-400">—</span>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </td>
                     </tr>
                     {isExpanded && (
-                      <tr className="bg-slate-50/80"><td colSpan={visibleRoleColumns.length + 3} className="px-4 py-4">
-                        <div className="grid gap-4 xl:grid-cols-[minmax(0,1.5fr)_minmax(300px,1fr)]">
+                      <tr className="bg-slate-50/70"><td colSpan={5} className="px-4 py-3.5">
+                        <div className="grid gap-3 xl:grid-cols-[minmax(0,1.6fr)_minmax(260px,1fr)]">
                           <section>
-                            <h3 className="text-sm font-semibold text-slate-700">{zh ? '账号轮换详情' : 'Account rotation details'}</h3>
+                            <h3 className="text-xs font-semibold text-slate-600">{zh ? '账号轮换详情' : 'Account rotation details'}</h3>
                             <div className="mt-2 grid gap-2 sm:grid-cols-2 2xl:grid-cols-3">
                               {visibleRoleColumns.map((role) => {
                                 const roleAccs = group.accounts.filter((a) => a.roleKey === role.key), idx = 5 + accountRoleColumns.findIndex((c) => c.key === role.key) * 5;
@@ -791,20 +1002,20 @@ export default function PasswordRotationPanel({ language, currentUser }: Passwor
                                   [zh ? '最近轮换' : 'Last rotated', exportRow[idx + 3]], [zh ? '到期时间' : 'Expires', exportRow[idx + 4]],
                                 ];
                                 return (
-                                  <article key={role.key} className="rounded-xl border border-slate-200 bg-white p-3">
-                                    <div className="flex items-center justify-between gap-2"><h4 className="text-xs font-semibold text-slate-700">{role.label}</h4>{status && <span className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${status.className}`}>{status.label}</span>}</div>
-                                    <dl className="mt-3 grid grid-cols-2 gap-x-3 gap-y-2">{fields.map(([l, v]) => <div key={l} className="min-w-0"><dt className="text-[11px] text-slate-400">{l}</dt><dd className="mt-0.5 truncate text-xs font-medium text-slate-700" title={v}>{v}</dd></div>)}</dl>
+                                  <article key={role.key} className="rounded-lg border border-slate-200 bg-white p-3">
+                                    <div className="flex items-center justify-between gap-2"><h4 className="text-xs font-semibold text-slate-700">{role.label}</h4>{status && <span className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${status.className}`}>{status.label}</span>}</div>
+                                    <dl className="mt-2.5 grid grid-cols-2 gap-x-3 gap-y-1.5">{fields.map(([l, v]) => <div key={l} className="min-w-0"><dt className="text-[11px] text-slate-400">{l}</dt><dd className="mt-0.5 truncate text-xs font-medium text-slate-700" title={v}>{v}</dd></div>)}</dl>
                                   </article>
                                 );
                               })}
                             </div>
                           </section>
                           <section>
-                            <h3 className="text-sm font-semibold text-slate-700">{zh ? '关联设备' : 'Linked devices'}</h3>
-                            <div className="mt-2 rounded-xl border border-slate-200 bg-white p-3">
-                              <p className="text-sm font-semibold tabular-nums text-slate-700">{group.devices.length} {zh ? '台设备绑定到此凭据' : 'devices bound to this credential'}</p>
-                              <p className="mt-1 truncate text-xs text-slate-500" title={previewDevices}>{previewDevices || '—'}{group.devices.length > 2 && <span className="ml-1 font-semibold text-cyan-700">+{group.devices.length - 2}</span>}</p>
-                              <button type="button" onClick={() => openDeviceDrawer(group)} className="mt-3 inline-flex h-8 items-center rounded-lg border border-cyan-200 bg-cyan-50 px-3 text-xs font-semibold text-cyan-700 hover:bg-cyan-100">{zh ? `搜索或查看全部 ${group.devices.length} 台` : `Search or view all ${group.devices.length}`}</button>
+                            <h3 className="text-xs font-semibold text-slate-600">{zh ? '关联设备' : 'Linked devices'}</h3>
+                            <div className="mt-2 rounded-lg border border-slate-200 bg-white p-3">
+                              <p className="text-xs font-semibold tabular-nums text-slate-800">{group.devices.length} {zh ? '台设备绑定到此凭据' : 'devices bound to this credential'}</p>
+                              <p className="mt-1 truncate text-xs text-slate-500" title={previewDevices}>{previewDevices || '—'}{group.devices.length > 2 && <span className="ml-1 font-semibold text-[#0052D9]">+{group.devices.length - 2}</span>}</p>
+                              <button type="button" onClick={() => openDeviceDrawer(group)} className="mt-2.5 inline-flex h-7 items-center rounded-md border border-blue-200 bg-blue-50 px-2.5 text-xs font-semibold text-[#0052D9] hover:bg-blue-100">{zh ? `搜索或查看全部 ${group.devices.length} 台` : `Search or view all ${group.devices.length}`}</button>
                             </div>
                           </section>
                         </div>
@@ -816,11 +1027,12 @@ export default function PasswordRotationPanel({ language, currentUser }: Passwor
               </tbody>
           </DataTable>
           )}
-          <div className="flex flex-col gap-2 border-t border-slate-200 bg-slate-50/80 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex flex-wrap items-center gap-3">
-              <div className="flex items-center gap-1.5 text-xs font-medium text-slate-500"><span className="h-2 w-2 rounded-full bg-emerald-500" />{zh ? '状态正常' : 'Healthy'}</div>
-              <div className="flex items-center gap-1.5 text-xs font-medium text-slate-500"><span className="h-2 w-2 rounded-full bg-red-500" />{zh ? '凭据过期' : 'Expired'}</div>
-              {isAdmin ? <span className="hidden items-center gap-1.5 text-[10px] font-medium text-slate-400 sm:inline-flex"><ShieldCheck size={12} />{zh ? '可执行轮换操作' : 'Rotation actions available'}</span> : <span className="inline-flex items-center gap-1.5 text-[10px] font-medium text-slate-400"><LockKeyhole size={12} />{zh ? '只读视图' : 'Read-only view'}</span>}
+          <div className="flex flex-col gap-2 border-t border-slate-100 bg-slate-50/70 px-4 py-2.5 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500">
+              <div className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-emerald-500" />{zh ? '状态正常' : 'Healthy'}</div>
+              <div className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-amber-500" />{zh ? '即将过期' : 'Expiring'}</div>
+              <div className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-rose-500" />{zh ? '凭据过期' : 'Expired'}</div>
+              {!isAdmin && <span className="inline-flex items-center gap-1 text-[11px] text-slate-400"><LockKeyhole size={11} />{zh ? '只读视图' : 'Read-only view'}</span>}
             </div>
             <Pagination currentPage={page} totalItems={rotationGroups.length} itemsPerPage={pageSize} onItemsPerPageChange={(v) => { setPage(1); setPageSize(v); }} onPageChange={setPage} language={language} itemLabel={zh ? '个凭据组' : 'groups'} pageUnitLabel={zh ? '组/页' : 'groups/page'} />
           </div>

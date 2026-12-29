@@ -4,12 +4,127 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import json
 import logging
-from typing import Any, Mapping, Protocol, runtime_checkable
+from typing import Any, Mapping, Protocol, Sequence, runtime_checkable
 import uuid
 
 from .schemas import redact_sensitive_data
 
 logger = logging.getLogger(__name__)
+
+ASSET_FILTER_FIELDS: dict[str, tuple[str, bool]] = {
+    "hostname": ("pa.hostname", False),
+    "management_ip": ("pa.management_ip", False),
+    "business_ip": ("pa.business_ip", False),
+    "asset_tag": ("pa.asset_tag", False),
+    "serial_number": ("pa.serial_number", False),
+    "vendor": ("pa.vendor", True),
+    "model": ("pa.model", False),
+    "platform": ("pa.platform", True),
+    "asset_type": ("pa.asset_type", True),
+    "status": ("pa.status", True),
+    "lifecycle_status": ("pa.lifecycle_status", True),
+    "department": ("pa.department", False),
+    "site_id": ("pa.site_id", True),
+    "rack_id": ("pa.rack_id", True),
+    "device_role": ("pa.device_role", False),
+}
+ASSET_KEYWORD_COLS: tuple[str, ...] = (
+    "pa.hostname", "pa.management_ip", "pa.asset_tag", "pa.serial_number",
+    "pa.vendor", "pa.model", "pa.department",
+)
+
+SITE_FILTER_FIELDS: dict[str, tuple[str, bool]] = {
+    "site_code": ("s.site_code", False),
+    "site_name": ("s.site_name", False),
+    "city": ("s.city", False),
+    "status": ("s.status", True),
+}
+SITE_KEYWORD_COLS: tuple[str, ...] = ("s.site_code", "s.site_name", "s.city")
+
+RACK_FILTER_FIELDS: dict[str, tuple[str, bool]] = {
+    "rack_code": ("r.rack_code", False),
+    "rack_name": ("r.rack_name", False),
+    "floor": ("r.floor", False),
+    "room": ("r.room", False),
+    "status": ("r.status", True),
+}
+RACK_KEYWORD_COLS: tuple[str, ...] = ("r.rack_code", "r.rack_name", "r.room", "r.floor")
+
+TAG_FILTER_FIELDS: dict[str, tuple[str, bool]] = {
+    "category": ("category", True),
+    "code": ("code", False),
+    "label": ("label", False),
+    "label_zh": ("label_zh", False),
+}
+TAG_KEYWORD_COLS: tuple[str, ...] = ("code", "label", "label_zh", "category")
+
+CREDENTIAL_FILTER_FIELDS: dict[str, tuple[str, bool]] = {
+    "name": ("credential_name", False),
+    "protocol": ("credential_type", True),
+    "account_role": ("account_role", True),
+}
+CREDENTIAL_KEYWORD_COLS: tuple[str, ...] = ("credential_name", "credential_type", "account_role")
+
+
+def parse_filter_terms(
+    filter_expr: str | None,
+    allowed_fields: Mapping[str, tuple[str, bool]],
+) -> list[tuple[str | None, str]]:
+    """Parse ``filter`` query into [(field_or_None, value), ...].
+
+    Supports keyword search (``sw01``) and comma-separated ``field:value`` / ``field=value`` pairs
+    (e.g. ``vendor:huawei,status:active``). Raises ValueError on unknown field names.
+    """
+    if not filter_expr or not filter_expr.strip():
+        return []
+    terms: list[tuple[str | None, str]] = []
+    for raw_part in filter_expr.split(","):
+        part = raw_part.strip()
+        if not part:
+            continue
+        sep_idx = -1
+        for sep in (":", "="):
+            idx = part.find(sep)
+            if idx > 0 and (sep_idx == -1 or idx < sep_idx):
+                sep_idx = idx
+        if sep_idx > 0:
+            key = part[:sep_idx].strip().lower()
+            val = part[sep_idx + 1:].strip()
+            # Avoid mis-parsing IPv6 literals like 2001:db8::1 as field:value
+            if key in allowed_fields:
+                if val:
+                    terms.append((key, val))
+                continue
+            if all(ch.isalnum() or ch == "_" for ch in key) and not key.isdigit() and ":" not in val:
+                allowed_list = ", ".join(sorted(allowed_fields.keys()))
+                raise ValueError(f"Unsupported filter field '{key}'. Allowed fields: {allowed_list}")
+        terms.append((None, part))
+    return terms
+
+
+def _build_filter_sql(
+    filter_expr: str | None,
+    allowed_fields: Mapping[str, tuple[str, bool]],
+    keyword_cols: Sequence[str],
+) -> tuple[list[str], list[Any]]:
+    terms = parse_filter_terms(filter_expr, allowed_fields)
+    clauses: list[str] = []
+    params: list[Any] = []
+    for field, val in terms:
+        val_lower = val.lower()
+        if field is not None:
+            col, exact = allowed_fields[field]
+            if exact:
+                clauses.append(f"LOWER(COALESCE(CAST({col} AS TEXT), '')) = ?")
+                params.append(val_lower)
+            else:
+                clauses.append(f"LOWER(COALESCE(CAST({col} AS TEXT), '')) LIKE ?")
+                params.append(f"%{val_lower}%")
+        else:
+            or_parts = [f"LOWER(COALESCE(CAST({col} AS TEXT), '')) LIKE ?" for col in keyword_cols]
+            clauses.append(f"({' OR '.join(or_parts)})")
+            params.extend([f"%{val_lower}%"] * len(keyword_cols))
+    return clauses, params
 
 STANDARD_ASSET_TYPES: tuple[dict[str, str], ...] = (
     {"code": "network_device", "name": "Network Device", "description": "Switch, router, firewall, wireless controller, load balancer"},
@@ -95,6 +210,7 @@ class OpenAPIRepositoryProtocol(Protocol):
         asset_type: str | None,
         cursor: tuple[str, str] | None,
         limit: int,
+        filter_expr: str | None = None,
     ) -> tuple[list[dict[str, Any]], bool]: ...
 
     def get_asset(
@@ -116,6 +232,7 @@ class OpenAPIRepositoryProtocol(Protocol):
         updated_after: str | None,
         cursor: tuple[str, str] | None,
         limit: int,
+        filter_expr: str | None = None,
     ) -> tuple[list[dict[str, Any]], bool]: ...
 
     def list_racks(
@@ -128,6 +245,7 @@ class OpenAPIRepositoryProtocol(Protocol):
         updated_after: str | None,
         cursor: tuple[str, str] | None,
         limit: int,
+        filter_expr: str | None = None,
     ) -> tuple[list[dict[str, Any]], bool]: ...
 
     def list_tags(
@@ -136,6 +254,7 @@ class OpenAPIRepositoryProtocol(Protocol):
         category: str | None,
         cursor: tuple[str, str] | None,
         limit: int,
+        filter_expr: str | None = None,
     ) -> tuple[list[dict[str, Any]], bool]: ...
 
     def list_vendors(self) -> list[dict[str, Any]]: ...
@@ -148,6 +267,7 @@ class OpenAPIRepositoryProtocol(Protocol):
         protocol: str | None,
         cursor: tuple[str, str] | None,
         limit: int,
+        filter_expr: str | None = None,
     ) -> tuple[list[dict[str, Any]], bool]: ...
 
 
@@ -531,6 +651,8 @@ class DatabaseOpenAPIRepository:
         asset_type: str | None,
         cursor: tuple[str, str] | None,
         limit: int,
+        filter_expr: str | None = None,
+        offset: int = 0,
     ) -> tuple[list[dict[str, Any]], bool]:
         conn = self._get_conn()
         try:
@@ -549,12 +671,19 @@ class DatabaseOpenAPIRepository:
             if external_id:
                 clauses.append("erm.external_id = ?")
                 params.append(external_id)
+            if filter_expr:
+                f_clauses, f_params = _build_filter_sql(filter_expr, ASSET_FILTER_FIELDS, ASSET_KEYWORD_COLS)
+                clauses.extend(f_clauses)
+                params.extend(f_params)
             if cursor is not None:
                 c_updated, c_id = cursor
                 clauses.append("(pa.updated_at > ? OR (pa.updated_at = ? AND COALESCE(CAST(pa.public_id AS TEXT), pa.id) > ?))")
                 params.extend([c_updated, c_updated, c_id])
             where_sql = " AND ".join(clauses)
+            offset_sql = " OFFSET ?" if (offset > 0 and cursor is None) else ""
             params.append(int(limit) + 1)
+            if offset > 0 and cursor is None:
+                params.append(int(offset))
             sql = f"""
                 SELECT
                     pa.id, COALESCE(CAST(pa.public_id AS TEXT), pa.id) AS public_id,
@@ -575,7 +704,7 @@ class DatabaseOpenAPIRepository:
                     AND CAST(erm.resource_public_id AS TEXT) = COALESCE(CAST(pa.public_id AS TEXT), pa.id)
                 WHERE {where_sql}
                 ORDER BY pa.updated_at ASC, COALESCE(CAST(pa.public_id AS TEXT), pa.id) ASC
-                LIMIT ?
+                LIMIT ?{offset_sql}
             """
             rows = conn.execute(sql, tuple([tenant_id, source_code, *params])).fetchall()
             items = [_row_to_dict(r) for r in rows]
@@ -596,9 +725,9 @@ class DatabaseOpenAPIRepository:
         try:
             clauses = [
                 "COALESCE(s.tenant_id, 'tenant-default') = ?",
-                "(CAST(pa.public_id AS TEXT) = ? OR pa.id = ?)",
+                "(CAST(pa.public_id AS TEXT) = ? OR pa.id = ? OR pa.hostname = ? OR pa.management_ip = ? OR pa.asset_tag = ? OR pa.serial_number = ?)",
             ]
-            params: list[Any] = [tenant_id, asset_id, asset_id]
+            params: list[Any] = [tenant_id, asset_id, asset_id, asset_id, asset_id, asset_id, asset_id]
             if allowed_site_ids is not None:
                 placeholders = ",".join("?" for _ in allowed_site_ids)
                 clauses.append(f"pa.site_id IN ({placeholders})")
@@ -663,6 +792,8 @@ class DatabaseOpenAPIRepository:
         updated_after: str | None,
         cursor: tuple[str, str] | None,
         limit: int,
+        filter_expr: str | None = None,
+        offset: int = 0,
     ) -> tuple[list[dict[str, Any]], bool]:
         conn = self._get_conn()
         try:
@@ -678,12 +809,19 @@ class DatabaseOpenAPIRepository:
             if external_id:
                 clauses.append("erm.external_id = ?")
                 params.append(external_id)
+            if filter_expr:
+                f_clauses, f_params = _build_filter_sql(filter_expr, SITE_FILTER_FIELDS, SITE_KEYWORD_COLS)
+                clauses.extend(f_clauses)
+                params.extend(f_params)
             if cursor is not None:
                 c_updated, c_id = cursor
                 clauses.append("(s.updated_at > ? OR (s.updated_at = ? AND COALESCE(CAST(s.public_id AS TEXT), s.id) > ?))")
                 params.extend([c_updated, c_updated, c_id])
             where_sql = " AND ".join(clauses)
+            offset_sql = " OFFSET ?" if (offset > 0 and cursor is None) else ""
             params.append(int(limit) + 1)
+            if offset > 0 and cursor is None:
+                params.append(int(offset))
             sql = f"""
                 SELECT
                     s.id, COALESCE(CAST(s.public_id AS TEXT), s.id) AS public_id,
@@ -699,7 +837,7 @@ class DatabaseOpenAPIRepository:
                     AND CAST(erm.resource_public_id AS TEXT) = COALESCE(CAST(s.public_id AS TEXT), s.id)
                 WHERE {where_sql}
                 ORDER BY s.updated_at ASC, COALESCE(CAST(s.public_id AS TEXT), s.id) ASC
-                LIMIT ?
+                LIMIT ?{offset_sql}
             """
             rows = conn.execute(sql, tuple([tenant_id, source_code, *params])).fetchall()
             items = [_row_to_dict(r) for r in rows]
@@ -718,6 +856,8 @@ class DatabaseOpenAPIRepository:
         updated_after: str | None,
         cursor: tuple[str, str] | None,
         limit: int,
+        filter_expr: str | None = None,
+        offset: int = 0,
     ) -> tuple[list[dict[str, Any]], bool]:
         conn = self._get_conn()
         try:
@@ -733,6 +873,10 @@ class DatabaseOpenAPIRepository:
             if external_id:
                 clauses.append("erm.external_id = ?")
                 params.append(external_id)
+            if filter_expr:
+                f_clauses, f_params = _build_filter_sql(filter_expr, RACK_FILTER_FIELDS, RACK_KEYWORD_COLS)
+                clauses.extend(f_clauses)
+                params.extend(f_params)
             if cursor is not None:
                 c_updated, c_id = cursor
                 clauses.append(
@@ -740,7 +884,10 @@ class DatabaseOpenAPIRepository:
                 )
                 params.extend([c_updated, c_updated, c_id])
             where_sql = " AND ".join(clauses)
+            offset_sql = " OFFSET ?" if (offset > 0 and cursor is None) else ""
             params.append(int(limit) + 1)
+            if offset > 0 and cursor is None:
+                params.append(int(offset))
             sql = f"""
                 SELECT
                     r.id, COALESCE(CAST(r.public_id AS TEXT), r.id) AS public_id,
@@ -759,7 +906,7 @@ class DatabaseOpenAPIRepository:
                     AND CAST(erm.resource_public_id AS TEXT) = COALESCE(CAST(r.public_id AS TEXT), r.id)
                 WHERE {where_sql}
                 ORDER BY CAST(r.updated_at AS TEXT) ASC, COALESCE(CAST(r.public_id AS TEXT), r.id) ASC
-                LIMIT ?
+                LIMIT ?{offset_sql}
             """
             rows = conn.execute(sql, tuple([tenant_id, source_code, *params])).fetchall()
             items = [_row_to_dict(r) for r in rows]
@@ -774,6 +921,8 @@ class DatabaseOpenAPIRepository:
         category: str | None,
         cursor: tuple[str, str] | None,
         limit: int,
+        filter_expr: str | None = None,
+        offset: int = 0,
     ) -> tuple[list[dict[str, Any]], bool]:
         conn = self._get_conn()
         try:
@@ -782,12 +931,19 @@ class DatabaseOpenAPIRepository:
             if category:
                 clauses.append("category = ?")
                 params.append(category)
+            if filter_expr:
+                f_clauses, f_params = _build_filter_sql(filter_expr, TAG_FILTER_FIELDS, TAG_KEYWORD_COLS)
+                clauses.extend(f_clauses)
+                params.extend(f_params)
             if cursor is not None:
                 c_updated, c_id = cursor
                 clauses.append("(COALESCE(updated_at, '') > ? OR (COALESCE(updated_at, '') = ? AND id > ?))")
                 params.extend([c_updated, c_updated, c_id])
             where_sql = " AND ".join(clauses)
+            offset_sql = " OFFSET ?" if (offset > 0 and cursor is None) else ""
             params.append(int(limit) + 1)
+            if offset > 0 and cursor is None:
+                params.append(int(offset))
             rows = conn.execute(
                 f"""
                 SELECT id, category, code, label, label_zh, color, description,
@@ -795,7 +951,7 @@ class DatabaseOpenAPIRepository:
                 FROM tag_definitions
                 WHERE {where_sql}
                 ORDER BY COALESCE(updated_at, '') ASC, id ASC
-                LIMIT ?
+                LIMIT ?{offset_sql}
                 """,
                 tuple(params),
             ).fetchall()
@@ -833,6 +989,8 @@ class DatabaseOpenAPIRepository:
         protocol: str | None,
         cursor: tuple[str, str] | None,
         limit: int,
+        filter_expr: str | None = None,
+        offset: int = 0,
     ) -> tuple[list[dict[str, Any]], bool]:
         conn = self._get_conn()
         try:
@@ -841,12 +999,19 @@ class DatabaseOpenAPIRepository:
             if protocol:
                 clauses.append("LOWER(credential_type) = ?")
                 params.append(protocol.strip().lower())
+            if filter_expr:
+                f_clauses, f_params = _build_filter_sql(filter_expr, CREDENTIAL_FILTER_FIELDS, CREDENTIAL_KEYWORD_COLS)
+                clauses.extend(f_clauses)
+                params.extend(f_params)
             if cursor is not None:
                 c_created, c_id = cursor
                 clauses.append("(COALESCE(created_at, '') > ? OR (COALESCE(created_at, '') = ? AND id > ?))")
                 params.extend([c_created, c_created, c_id])
             where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+            offset_sql = " OFFSET ?" if (offset > 0 and cursor is None) else ""
             params.append(int(limit) + 1)
+            if offset > 0 and cursor is None:
+                params.append(int(offset))
             # Explicitly select ONLY non-secret columns from credentials table.
             rows = conn.execute(
                 f"""
@@ -854,12 +1019,181 @@ class DatabaseOpenAPIRepository:
                 FROM credentials
                 {where_sql}
                 ORDER BY COALESCE(created_at, '') ASC, id ASC
-                LIMIT ?
+                LIMIT ?{offset_sql}
                 """,
                 tuple(params),
             ).fetchall()
             items = [_row_to_dict(r) for r in rows]
             has_more = len(items) > limit
             return items[:limit], has_more
+        finally:
+            conn.close()
+
+    def delete_asset(
+        self,
+        *,
+        tenant_id: str,
+        asset_id: str,
+        allowed_site_ids: tuple[str, ...] | None,
+        hard: bool = False,
+    ) -> dict[str, Any] | None:
+        conn = self._get_conn()
+        try:
+            clauses = [
+                "COALESCE(s.tenant_id, 'tenant-default') = ?",
+                "(CAST(pa.public_id AS TEXT) = ? OR pa.id = ? OR pa.hostname = ? OR pa.management_ip = ? OR pa.asset_tag = ? OR pa.serial_number = ?)",
+            ]
+            params: list[Any] = [tenant_id, asset_id, asset_id, asset_id, asset_id, asset_id, asset_id]
+            if allowed_site_ids is not None:
+                placeholders = ",".join("?" for _ in allowed_site_ids)
+                clauses.append(f"pa.site_id IN ({placeholders})")
+                params.extend(allowed_site_ids)
+            row = conn.execute(
+                f"""
+                SELECT pa.id, COALESCE(CAST(pa.public_id AS TEXT), pa.id) AS public_id, pa.site_id
+                FROM physical_assets pa
+                LEFT JOIN sites s ON s.id = pa.site_id
+                WHERE {' AND '.join(clauses)}
+                LIMIT 1
+                """,
+                tuple(params),
+            ).fetchone()
+            if not row:
+                return None
+            rec = _row_to_dict(row)
+            now = _utc_now_iso()
+            if hard:
+                conn.execute(
+                    "DELETE FROM external_resource_mappings WHERE resource_type = 'asset' AND CAST(resource_public_id AS TEXT) = ?",
+                    (str(rec["public_id"]),),
+                )
+                conn.execute("DELETE FROM physical_assets WHERE id = ?", (str(rec["id"]),))
+            else:
+                conn.execute(
+                    "UPDATE physical_assets SET status = 'decommissioned', lifecycle_status = 'retired', updated_at = ? WHERE id = ?",
+                    (now, str(rec["id"])),
+                )
+            conn.commit()
+            return {"deleted": True, "mode": "hard" if hard else "soft", "id": str(rec["id"]), "public_id": str(rec["public_id"])}
+        finally:
+            conn.close()
+
+    def resolve_site_id(self, *, tenant_id: str, site_ref: str) -> str:
+        """Resolve human-readable site_code / site_name / public_id to internal sites.id."""
+        conn = self._get_conn()
+        try:
+            row = conn.execute(
+                """
+                SELECT id FROM sites
+                WHERE COALESCE(tenant_id, 'tenant-default') = ?
+                  AND (id = ? OR CAST(public_id AS TEXT) = ? OR site_code = ? OR site_name = ?)
+                LIMIT 1
+                """,
+                (tenant_id, site_ref, site_ref, site_ref, site_ref),
+            ).fetchone()
+            return str(_row_to_dict(row)["id"]) if row else site_ref
+        finally:
+            conn.close()
+
+    def delete_site(
+        self,
+        *,
+        tenant_id: str,
+        site_id: str,
+        allowed_site_ids: tuple[str, ...] | None,
+    ) -> tuple[str, dict[str, Any] | None]:
+        conn = self._get_conn()
+        try:
+            clauses = [
+                "COALESCE(tenant_id, 'tenant-default') = ?",
+                "(CAST(public_id AS TEXT) = ? OR id = ? OR site_code = ? OR site_name = ?)",
+            ]
+            params: list[Any] = [tenant_id, site_id, site_id, site_id, site_id]
+            if allowed_site_ids is not None:
+                placeholders = ",".join("?" for _ in allowed_site_ids)
+                clauses.append(f"id IN ({placeholders})")
+                params.extend(allowed_site_ids)
+            row = conn.execute(
+                f"SELECT id, COALESCE(CAST(public_id AS TEXT), id) AS public_id FROM sites WHERE {' AND '.join(clauses)} LIMIT 1",
+                tuple(params),
+            ).fetchone()
+            if not row:
+                return "not_found", None
+            rec = _row_to_dict(row)
+            sid = str(rec["id"])
+            rack_cnt = conn.execute("SELECT COUNT(*) AS cnt FROM racks WHERE site_id = ?", (sid,)).fetchone()
+            asset_cnt = conn.execute("SELECT COUNT(*) AS cnt FROM physical_assets WHERE site_id = ?", (sid,)).fetchone()
+            if int((_row_to_dict(rack_cnt).get("cnt") or 0)) > 0 or int((_row_to_dict(asset_cnt).get("cnt") or 0)) > 0:
+                return "in_use", {"id": sid}
+            conn.execute(
+                "DELETE FROM external_resource_mappings WHERE resource_type = 'site' AND CAST(resource_public_id AS TEXT) = ?",
+                (str(rec["public_id"]),),
+            )
+            conn.execute("DELETE FROM sites WHERE id = ?", (sid,))
+            conn.commit()
+            return "deleted", {"deleted": True, "id": sid, "public_id": str(rec["public_id"])}
+        finally:
+            conn.close()
+
+    def delete_rack(
+        self,
+        *,
+        tenant_id: str,
+        rack_id: str,
+        allowed_site_ids: tuple[str, ...] | None,
+    ) -> tuple[str, dict[str, Any] | None]:
+        conn = self._get_conn()
+        try:
+            clauses = [
+                "COALESCE(s.tenant_id, 'tenant-default') = ?",
+                "(CAST(r.public_id AS TEXT) = ? OR r.id = ? OR r.rack_code = ? OR r.rack_name = ?)",
+            ]
+            params: list[Any] = [tenant_id, rack_id, rack_id, rack_id, rack_id]
+            if allowed_site_ids is not None:
+                placeholders = ",".join("?" for _ in allowed_site_ids)
+                clauses.append(f"r.site_id IN ({placeholders})")
+                params.extend(allowed_site_ids)
+            row = conn.execute(
+                f"""
+                SELECT r.id, COALESCE(CAST(r.public_id AS TEXT), r.id) AS public_id
+                FROM racks r
+                JOIN sites s ON s.id = r.site_id
+                WHERE {' AND '.join(clauses)}
+                LIMIT 1
+                """,
+                tuple(params),
+            ).fetchone()
+            if not row:
+                return "not_found", None
+            rec = _row_to_dict(row)
+            rid = str(rec["id"])
+            asset_cnt = conn.execute("SELECT COUNT(*) AS cnt FROM physical_assets WHERE rack_id = ?", (rid,)).fetchone()
+            if int((_row_to_dict(asset_cnt).get("cnt") or 0)) > 0:
+                return "in_use", {"id": rid}
+            conn.execute(
+                "DELETE FROM external_resource_mappings WHERE resource_type = 'rack' AND CAST(resource_public_id AS TEXT) = ?",
+                (str(rec["public_id"]),),
+            )
+            conn.execute("DELETE FROM racks WHERE id = ?", (rid,))
+            conn.commit()
+            return "deleted", {"deleted": True, "id": rid, "public_id": str(rec["public_id"])}
+        finally:
+            conn.close()
+
+    def delete_tag(self, *, tag_id: str) -> dict[str, Any] | None:
+        conn = self._get_conn()
+        try:
+            row = conn.execute(
+                "SELECT id, code FROM tag_definitions WHERE id = ? OR code = ? OR label = ? OR label_zh = ? LIMIT 1",
+                (tag_id, tag_id, tag_id, tag_id),
+            ).fetchone()
+            if not row:
+                return None
+            rec = _row_to_dict(row)
+            tid = str(rec["id"])
+            conn.execute("DELETE FROM tag_assignments WHERE tag_id = ?", (tid,))
+            conn.execute("DELETE FROM tag_definitions WHERE id = ?", (tid,))
+            conn.commit()
+            return {"deleted": True, "id": tid, "code": str(rec.get("code") or "")}
         finally:
             conn.close()

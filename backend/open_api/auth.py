@@ -25,8 +25,10 @@ VALID_SCOPES: frozenset[str] = frozenset(
     {
         "assets:read",
         "assets:write",
+        "assets:delete",
         "master_data:read",
         "master_data:write",
+        "master_data:delete",
         "tags:create",
         "credentials:read",
         "credentials:bind",

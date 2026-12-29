@@ -12,8 +12,10 @@ export interface OpenAPIScopeOption {
 export const OPEN_API_SCOPE_OPTIONS: readonly OpenAPIScopeOption[] = [
   { value: 'assets:read', labelZh: '资产读取', labelEn: 'Assets Read' },
   { value: 'assets:write', labelZh: '资产写入', labelEn: 'Assets Write' },
+  { value: 'assets:delete', labelZh: '资产删除', labelEn: 'Assets Delete' },
   { value: 'master_data:read', labelZh: '主数据读取', labelEn: 'Master Data Read' },
   { value: 'master_data:write', labelZh: '主数据写入', labelEn: 'Master Data Write' },
+  { value: 'master_data:delete', labelZh: '主数据删除', labelEn: 'Master Data Delete' },
   { value: 'tags:create', labelZh: '创建标签', labelEn: 'Tags Create' },
   { value: 'credentials:read', labelZh: '凭据摘要读取', labelEn: 'Credentials Read' },
   { value: 'credentials:bind', labelZh: '绑定凭据', labelEn: 'Credentials Bind' },

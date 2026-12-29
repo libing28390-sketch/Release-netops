@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Building2,
+  Cable,
   Check,
   CheckCircle2,
   Clock,
@@ -8,8 +10,10 @@ import {
   Eye,
   FileKey2,
   KeyRound,
+  Layers,
   Lock,
   RefreshCw,
+  Server,
   ShieldCheck,
   Sparkles,
   Upload,
@@ -572,26 +576,35 @@ const LicenseManagementPage: React.FC<LicenseManagementPageProps> = ({ language,
           </button>
         </div>
 
-        {/* Summary Row: Unified Clean License Card + Compact Machine Fingerprint Card */}
-        <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-12">
+        {/* Summary Row: Refined Certificate Hero Card + Sleek Machine Fingerprint Card */}
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
           {/* Left: Current Authorization Status */}
-          <div className="relative overflow-hidden lg:col-span-7 rounded-2xl border border-[var(--header-border)] bg-[var(--card-bg)] p-4 sm:p-5 shadow-xs">
-            <div
-              className={`absolute inset-x-0 top-0 h-[3px] ${
-                tier === 'commercial' ? 'bg-emerald-500' : tier === 'trial' ? 'bg-sky-500' : 'bg-amber-500'
-              }`}
+          <div
+            className={`relative overflow-hidden lg:col-span-7 rounded-2xl border p-5 shadow-xs ${
+              tier === 'commercial'
+                ? 'border-emerald-200/80 bg-gradient-to-br from-emerald-50/70 via-[var(--card-bg)] to-teal-50/40 dark:border-emerald-500/25 dark:from-emerald-950/30 dark:via-[var(--card-bg)] dark:to-teal-950/20'
+                : tier === 'trial'
+                  ? 'border-sky-200/80 bg-gradient-to-br from-sky-50/70 via-[var(--card-bg)] to-blue-50/40 dark:border-sky-500/25 dark:from-sky-950/30 dark:via-[var(--card-bg)] dark:to-blue-950/20'
+                  : 'border-amber-200/80 bg-gradient-to-br from-amber-50/70 via-[var(--card-bg)] to-orange-50/30 dark:border-amber-500/25 dark:from-amber-950/30 dark:via-[var(--card-bg)] dark:to-orange-950/20'
+            }`}
+          >
+            <ShieldCheck
+              size={110}
               aria-hidden="true"
+              className={`pointer-events-none absolute -right-4 -top-4 opacity-[0.06] ${
+                tier === 'commercial' ? 'text-emerald-600' : tier === 'trial' ? 'text-sky-600' : 'text-amber-600'
+              }`}
             />
-            <div className="flex items-start justify-between gap-3">
-              <div className="min-w-0 space-y-1">
+            <div className="relative flex items-start justify-between gap-4">
+              <div className="min-w-0 space-y-1.5">
                 <div className="flex flex-wrap items-center gap-2">
                   <span
-                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold shadow-2xs ${
                       tier === 'commercial'
-                        ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+                        ? 'bg-emerald-600 text-white'
                         : tier === 'trial'
-                          ? 'bg-sky-50 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300'
-                          : 'bg-amber-50 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300'
+                          ? 'bg-sky-600 text-white'
+                          : 'bg-amber-500 text-white'
                     }`}
                   >
                     {tier === 'commercial' ? (
@@ -608,17 +621,19 @@ const LicenseManagementPage: React.FC<LicenseManagementPageProps> = ({ language,
                         : isZh ? '基础免费版 · 高级已锁定' : 'Basic (Free) · Paid Locked'}
                   </span>
                   {lic?.license_id && (
-                    <span className="break-all font-mono text-[11px] text-[var(--muted-text)]">{lic.license_id}</span>
+                    <span className="break-all rounded-md border border-[var(--header-border)] bg-[var(--card-bg)]/80 px-2 py-0.5 font-mono text-[11px] text-[var(--muted-text)]">
+                      {lic.license_id}
+                    </span>
                   )}
                 </div>
-                <div className="truncate text-lg font-bold tracking-tight text-[var(--text-primary)]">
+                <div className="truncate text-xl font-bold tracking-tight text-[var(--text-primary)]">
                   {tier === 'commercial'
                     ? lic?.company || lic?.customer_id || 'Enterprise Customer'
                     : tier === 'trial'
                       ? isZh ? '初次部署 30 天全功能免费体验' : 'Initial 30-Day Full-Feature Trial'
                       : isZh ? '基础免费版 (Basic)' : 'Basic Free Edition'}
                 </div>
-                <p className="text-[11px] text-[var(--muted-text)]">
+                <p className="text-xs text-[var(--muted-text)]">
                   {tier === 'commercial'
                     ? isZh
                       ? `${lic?.edition || 'Enterprise'} · 已解锁 ${unlockedPaidCount}/${PAID_MODULE_LIST.length} 个高级模块`
@@ -630,27 +645,41 @@ const LicenseManagementPage: React.FC<LicenseManagementPageProps> = ({ language,
                       : formatLicenseErrorMessage(lic?.error_code, lic?.error, isZh)}
                 </p>
               </div>
-              <div className="shrink-0 text-right">
-                <div className="text-[11px] text-[var(--muted-text)]">
-                  {tier === 'free' ? (isZh ? '设备上限' : 'Free Cap') : isZh ? '剩余' : 'Remaining'}
+              <div
+                className={`shrink-0 rounded-2xl border px-4 py-2.5 text-center backdrop-blur-xs ${
+                  tier === 'commercial'
+                    ? 'border-emerald-200/80 bg-white/80 dark:border-emerald-500/30 dark:bg-emerald-500/10'
+                    : tier === 'trial'
+                      ? 'border-sky-200/80 bg-white/80 dark:border-sky-500/30 dark:bg-sky-500/10'
+                      : 'border-amber-200/80 bg-white/80 dark:border-amber-500/30 dark:bg-amber-500/10'
+                }`}
+              >
+                <div className="text-[10px] font-medium text-[var(--muted-text)]">
+                  {tier === 'free' ? (isZh ? '设备上限' : 'Free Cap') : isZh ? '剩余有效期' : 'Remaining'}
                 </div>
-                <div className="mt-0.5 text-2xl font-extrabold tabular-nums tracking-tight text-[var(--text-primary)]">
-                  {tier === 'free'
-                    ? isZh ? `${lic?.device_limit ?? 50}` : `${lic?.device_limit ?? 50}`
-                    : `${lic?.days_remaining ?? 0}`}
-                  <span className="ml-0.5 text-xs font-semibold text-[var(--muted-text)]">
+                <div
+                  className={`mt-0.5 text-2xl font-extrabold tabular-nums tracking-tight ${
+                    tier === 'commercial'
+                      ? 'text-emerald-700 dark:text-emerald-300'
+                      : tier === 'trial'
+                        ? 'text-sky-700 dark:text-sky-300'
+                        : 'text-amber-700 dark:text-amber-300'
+                  }`}
+                >
+                  {tier === 'free' ? `${lic?.device_limit ?? 50}` : `${lic?.days_remaining ?? 0}`}
+                  <span className="ml-0.5 text-xs font-semibold opacity-75">
                     {tier === 'free' ? (isZh ? '台' : 'devs') : (isZh ? '天' : 'd')}
                   </span>
                 </div>
               </div>
             </div>
 
-            <div className="mt-4 grid grid-cols-2 gap-3 border-t border-[var(--header-border)] pt-3 sm:grid-cols-4">
-              <div>
+            <div className="relative mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+              <div className="rounded-xl border border-[var(--header-border)]/70 bg-[var(--card-bg)]/80 px-3 py-2">
                 <div className="text-[10px] text-[var(--muted-text)]">{isZh ? '版本等级' : 'Edition'}</div>
-                <div className="mt-0.5 text-xs font-semibold text-[var(--text-primary)]">{lic?.edition || 'Basic'}</div>
+                <div className="mt-0.5 text-xs font-bold text-[var(--text-primary)]">{lic?.edition || 'Basic'}</div>
               </div>
-              <div>
+              <div className="rounded-xl border border-[var(--header-border)]/70 bg-[var(--card-bg)]/80 px-3 py-2">
                 <div className="text-[10px] text-[var(--muted-text)]">
                   {tier === 'trial' ? (isZh ? '试用开始' : 'Trial Start') : isZh ? '签发时间' : 'Issued'}
                 </div>
@@ -658,7 +687,7 @@ const LicenseManagementPage: React.FC<LicenseManagementPageProps> = ({ language,
                   {formatIsoDate(tier === 'trial' ? lic?.trial_started_at : lic?.issued_at)}
                 </div>
               </div>
-              <div>
+              <div className="rounded-xl border border-[var(--header-border)]/70 bg-[var(--card-bg)]/80 px-3 py-2">
                 <div className="text-[10px] text-[var(--muted-text)]">
                   {tier === 'trial' ? (isZh ? '试用截止' : 'Trial Ends') : isZh ? '到期时间' : 'Expires'}
                 </div>
@@ -666,43 +695,44 @@ const LicenseManagementPage: React.FC<LicenseManagementPageProps> = ({ language,
                   {formatIsoDate(tier === 'trial' ? lic?.trial_expires_at || lic?.expire_at : lic?.expire_at)}
                 </div>
               </div>
-              <div className="flex items-end justify-between gap-2">
-                <div>
-                  <div className="text-[10px] text-[var(--muted-text)]">{isZh ? '系统版本' : 'Version'}</div>
-                  <div className="mt-0.5 font-mono text-[11px] font-medium text-[var(--text-primary)]">
-                    v{lic?.current_version || systemInfo?.version || '-'}
-                    {lic?.max_version ? ` / ≤v${lic.max_version}` : ''}
-                  </div>
+              <div className="rounded-xl border border-[var(--header-border)]/70 bg-[var(--card-bg)]/80 px-3 py-2">
+                <div className="flex items-center justify-between gap-1 text-[10px] text-[var(--muted-text)]">
+                  <span>{isZh ? '系统版本' : 'Version'}</span>
+                  {(effectiveState || typeof lic?.policy_revision === 'number') && (
+                    <span className="font-mono text-[9px] opacity-80">
+                      {effectiveState && <span data-testid="license-effective-state">{effectiveState}</span>}
+                      {effectiveState && typeof lic?.policy_revision === 'number' ? ' · ' : ''}
+                      {typeof lic?.policy_revision === 'number' && <span data-testid="license-policy-revision">rev {lic.policy_revision}</span>}
+                    </span>
+                  )}
                 </div>
-                {(effectiveState || typeof lic?.policy_revision === 'number') && (
-                  <div className="hidden items-center gap-1.5 font-mono text-[9px] text-[var(--muted-text)]/80 sm:flex">
-                    {effectiveState && <span data-testid="license-effective-state">{effectiveState}</span>}
-                    {typeof lic?.policy_revision === 'number' && <span data-testid="license-policy-revision">rev {lic.policy_revision}</span>}
-                  </div>
-                )}
+                <div className="mt-0.5 font-mono text-[11px] font-semibold text-[var(--text-primary)]">
+                  v{lic?.current_version || systemInfo?.version || '-'}
+                  {lic?.max_version ? ` / ≤v${lic.max_version}` : ''}
+                </div>
               </div>
             </div>
           </div>
 
-          {/* Right: Compact Host Machine Fingerprint Card */}
-          <div className="lg:col-span-5 flex flex-col justify-between rounded-2xl border border-[var(--header-border)] bg-[var(--card-bg)] p-4 sm:p-5 shadow-xs">
-            <div className="space-y-3">
-              <div className="flex items-center gap-2">
-                <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-slate-100 text-slate-600 dark:bg-white/10 dark:text-slate-300">
-                  <KeyRound size={14} />
+          {/* Right: Sleek Host Machine Fingerprint Card */}
+          <div className="lg:col-span-5 flex flex-col justify-between rounded-2xl border border-[var(--header-border)] bg-[var(--card-bg)] p-5 shadow-xs">
+            <div className="space-y-3.5">
+              <div className="flex items-center gap-2.5">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-600 dark:bg-blue-500/15 dark:text-blue-300">
+                  <KeyRound size={15} />
                 </span>
                 <div>
-                  <h2 className="text-xs font-bold text-[var(--text-primary)]">
+                  <h2 className="text-sm font-bold text-[var(--text-primary)]">
                     {isZh ? '本机唯一机器码' : 'Unique Host Machine ID'}
                   </h2>
                   <p className="text-[11px] text-[var(--muted-text)]">
-                    {isZh ? '签发离线商业证书 (.lic) 时绑定此指纹' : 'Bind offline .lic files to this fingerprint'}
+                    {isZh ? '签发离线商业证书 (.lic) 时绑定此硬件指纹' : 'Bind offline .lic files to this fingerprint'}
                   </p>
                 </div>
               </div>
 
-              <div className="rounded-xl border border-[var(--header-border)] bg-[var(--app-bg)] px-3.5 py-2.5">
-                <code className="block break-all font-mono text-[13px] font-bold tracking-wide text-[var(--text-primary)] select-all">
+              <div className="rounded-xl border border-slate-800/10 bg-slate-900 px-4 py-3 dark:border-white/10">
+                <code className="block break-all font-mono text-[13px] font-semibold tracking-wider text-emerald-300 select-all">
                   {lic?.machine_id || 'NXM-...'}
                 </code>
               </div>
@@ -710,10 +740,10 @@ const LicenseManagementPage: React.FC<LicenseManagementPageProps> = ({ language,
               <button
                 type="button"
                 onClick={handleCopyMachineId}
-                className={`inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold transition-colors sm:min-h-0 ${
+                className={`inline-flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold transition-all sm:min-h-0 ${
                   copiedMid
                     ? 'border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-300'
-                    : 'border-[var(--header-border)] bg-[var(--card-bg)] text-[var(--text-primary)] hover:border-blue-400 hover:text-blue-600'
+                    : 'border-blue-200 bg-blue-50/70 text-blue-700 hover:border-blue-400 hover:bg-blue-100/70 dark:border-blue-500/30 dark:bg-blue-500/10 dark:text-blue-300'
                 }`}
               >
                 {copiedMid ? <Check size={14} /> : <Copy size={14} />}
@@ -732,18 +762,38 @@ const LicenseManagementPage: React.FC<LicenseManagementPageProps> = ({ language,
           </div>
         </div>
 
-        {/* Compact Unified Quota Strip (only shows progress bar when a limit is configured) */}
-        <div className="grid grid-cols-2 divide-y divide-[var(--header-border)] overflow-hidden rounded-2xl border border-[var(--header-border)] bg-[var(--card-bg)] shadow-xs lg:grid-cols-4 lg:divide-x lg:divide-y-0">
-          {quotaCards.map((q) => {
+        {/* Elevated Quota KPI Cards with colored icons */}
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          {quotaCards.map((q, idx) => {
             const isUnavailable = q.current === null;
             const safeCurrent = q.current ?? 0;
             const hasLimit = q.limit !== null;
             const pct = !isUnavailable && hasLimit && q.limit! > 0 ? Math.min(100, Math.round((safeCurrent / q.limit!) * 100)) : 0;
             const isFull = !isUnavailable && hasLimit && safeCurrent >= q.limit!;
+            const iconMeta = [
+              { Icon: Server, cls: 'bg-blue-50 text-blue-600 dark:bg-blue-500/15 dark:text-blue-300' },
+              { Icon: Building2, cls: 'bg-emerald-50 text-emerald-600 dark:bg-emerald-500/15 dark:text-emerald-300' },
+              { Icon: Layers, cls: 'bg-violet-50 text-violet-600 dark:bg-violet-500/15 dark:text-violet-300' },
+              { Icon: Cable, cls: 'bg-amber-50 text-amber-600 dark:bg-amber-500/15 dark:text-amber-300' },
+            ][idx % 4];
+            const CardIcon = iconMeta.Icon;
             return (
-              <div key={q.label} className="px-5 py-3.5">
-                <div className="flex items-center justify-between text-[11px] text-[var(--muted-text)]">
-                  <span>{q.label}</span>
+              <div key={q.label} className="rounded-2xl border border-[var(--header-border)] bg-[var(--card-bg)] p-4 shadow-xs transition-shadow hover:shadow-sm">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-[var(--muted-text)]">{q.label}</span>
+                  <span className={`flex h-7 w-7 items-center justify-center rounded-lg ${iconMeta.cls}`}>
+                    <CardIcon size={14} />
+                  </span>
+                </div>
+                <div className="mt-2 flex items-baseline justify-between gap-2">
+                  <div className="flex items-baseline gap-1.5">
+                    <span className={`font-extrabold tabular-nums ${isUnavailable ? 'text-xs text-rose-600 dark:text-rose-400' : 'text-2xl text-[var(--text-primary)]'}`}>
+                      {isUnavailable ? (isZh ? '读取失败' : 'Read failed') : safeCurrent}
+                    </span>
+                    <span className="text-xs text-[var(--muted-text)]">
+                      / {hasLimit ? `${q.limit} ${q.unit}` : (isZh ? '不限' : 'Unlimited')}
+                    </span>
+                  </div>
                   {hasLimit && !isUnavailable && (
                     <span
                       className={`font-mono text-[10px] font-bold ${
@@ -754,16 +804,8 @@ const LicenseManagementPage: React.FC<LicenseManagementPageProps> = ({ language,
                     </span>
                   )}
                 </div>
-                <div className="mt-1 flex items-baseline gap-1.5">
-                  <span className={`font-bold tabular-nums ${isUnavailable ? 'text-xs text-rose-600 dark:text-rose-400' : 'text-xl text-[var(--text-primary)]'}`}>
-                    {isUnavailable ? (isZh ? '读取失败' : 'Read failed') : safeCurrent}
-                  </span>
-                  <span className="text-[11px] text-[var(--muted-text)]">
-                    / {hasLimit ? `${q.limit} ${q.unit}` : (isZh ? '不限' : 'Unlimited')}
-                  </span>
-                </div>
                 {(hasLimit || isUnavailable) && (
-                  <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-white/10">
+                  <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-white/10">
                     <div
                       className={`h-full rounded-full transition-all ${
                         isUnavailable ? 'bg-rose-400/50' : isFull ? 'bg-rose-500' : pct >= 80 ? 'bg-amber-500' : 'bg-blue-600'
@@ -889,19 +931,21 @@ const LicenseManagementPage: React.FC<LicenseManagementPageProps> = ({ language,
               </div>
             )}
 
-            <div className="divide-y divide-[var(--header-border)]">
-              {/* Core required module row */}
-              <div className="flex flex-col items-start gap-2 bg-emerald-50/25 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-5 dark:bg-emerald-500/[0.04]">
+            <div className="grid grid-cols-1 gap-3 p-4 md:grid-cols-2">
+              {/* Core required module card */}
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-emerald-200/80 bg-emerald-50/35 px-4 py-3 dark:border-emerald-500/25 dark:bg-emerald-500/[0.06]">
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-xs font-bold text-[var(--text-primary)]">{isZh ? coreModule.zh : coreModule.en}</span>
-                    <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
+                    <span className="rounded-md bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
                       {isZh ? '核心必开' : 'Required'}
                     </span>
                   </div>
-                  <p className="mt-0.5 break-words text-[11px] text-[var(--muted-text)] sm:truncate">{isZh ? coreModule.descZh : coreModule.descEn}</p>
+                  <p className="mt-1 truncate text-[11px] text-[var(--muted-text)]" title={isZh ? coreModule.descZh : coreModule.descEn}>
+                    {isZh ? coreModule.descZh : coreModule.descEn}
+                  </p>
                 </div>
-                <div className="flex shrink-0 items-center gap-3 self-end sm:self-auto">
+                <div className="flex shrink-0 items-center gap-2.5">
                   <span data-testid="module-badge-cmdb" className="inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-bold text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
                     <CheckCircle2 size={11} />
                     {isZh ? '已启用' : 'Active'}
@@ -912,7 +956,7 @@ const LicenseManagementPage: React.FC<LicenseManagementPageProps> = ({ language,
                 </div>
               </div>
 
-              {/* Optional purchased modules: compact single-column rows with toggle switches */}
+              {/* Optional purchased modules: sleek 2-column card grid */}
               {purchasedOptionalModules.map((mod) => {
                 const liveEnabled = isV2Active ? isModuleUnlocked(mod.key) : (mod.group === 'base' || isModuleUnlocked(mod.key));
                 const enabledDraft = isV2Active ? effectiveOptionalEnabled.has(mod.key) : liveEnabled;
@@ -921,28 +965,34 @@ const LicenseManagementPage: React.FC<LicenseManagementPageProps> = ({ language,
                 return (
                   <div
                     key={mod.key}
-                    className={`flex flex-col items-start gap-2 px-4 py-3 transition-colors sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-5 ${
+                    className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-3 transition-all ${
                       changed
                         ? (enabledDraft
-                          ? 'bg-emerald-50/60 dark:bg-emerald-500/10'
-                          : 'bg-rose-50/55 dark:bg-rose-500/10')
-                        : 'hover:bg-[var(--app-bg)]/50'
+                          ? 'border-emerald-300 bg-emerald-50/70 dark:border-emerald-500/40 dark:bg-emerald-500/15'
+                          : 'border-rose-300 bg-rose-50/60 dark:border-rose-500/40 dark:bg-rose-500/15')
+                        : enabledDraft
+                          ? 'border-[var(--header-border)] bg-[var(--card-bg)] hover:border-emerald-300/80 hover:shadow-2xs'
+                          : 'border-[var(--header-border)] bg-[var(--app-bg)]/50 opacity-85 hover:opacity-100'
                     }`}
                   >
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="text-xs font-bold text-[var(--text-primary)]">{isZh ? mod.zh : mod.en}</span>
-                        {mod.group === 'base' && (
-                          <span className="rounded bg-slate-200/80 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:bg-white/10 dark:text-slate-300">
-                            {isZh ? '基础' : 'Base'}
-                          </span>
-                        )}
+                        <span
+                          className={`rounded-md px-1.5 py-0.5 text-[10px] font-medium ${
+                            mod.group === 'base'
+                              ? 'bg-slate-100 text-slate-600 dark:bg-white/10 dark:text-slate-300'
+                              : 'bg-blue-50 text-blue-600 dark:bg-blue-500/15 dark:text-blue-300'
+                          }`}
+                        >
+                          {mod.group === 'base' ? (isZh ? '基础' : 'Base') : (isZh ? '高级' : 'Enterprise')}
+                        </span>
                       </div>
-                      <p className="mt-0.5 break-words text-[11px] text-[var(--muted-text)] sm:truncate" title={isZh ? mod.descZh : mod.descEn}>
+                      <p className="mt-1 truncate text-[11px] text-[var(--muted-text)]" title={isZh ? mod.descZh : mod.descEn}>
                         {isZh ? mod.descZh : mod.descEn}
                       </p>
                     </div>
-                    <div className="flex shrink-0 items-center gap-3 self-end sm:self-auto">
+                    <div className="flex shrink-0 items-center gap-2.5">
                       <span
                         data-testid={`module-badge-${mod.key}`}
                         className={`inline-flex whitespace-nowrap rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
