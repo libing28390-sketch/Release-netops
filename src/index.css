@@ -1305,7 +1305,7 @@ input[type="search"]:hover::-webkit-search-cancel-button {
 }
 
 :is(.nx-form-dialog-shell, .nx-form-dialog-surface) :is(
-	input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not(:disabled):not([aria-invalid="true"]):not([class*="border-red"]):not([class*="border-rose"]):not([class*="border-amber"]),
+	input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([data-bare-input="true"]):not(:disabled):not([aria-invalid="true"]):not([class*="border-red"]):not([class*="border-rose"]):not([class*="border-amber"]),
 	select:not(:disabled):not([class*="border-red"]):not([class*="border-rose"]):not([class*="border-amber"]),
 	textarea:not(:disabled):not([aria-invalid="true"]):not([class*="border-red"]):not([class*="border-rose"]):not([class*="border-amber"])
 ) {
@@ -1316,7 +1316,7 @@ input[type="search"]:hover::-webkit-search-cancel-button {
 }
 
 :is(.nx-form-dialog-shell, .nx-form-dialog-surface) :is(
-	input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not(:disabled):not([aria-invalid="true"]):not([class*="border-red"]):not([class*="border-rose"]):not([class*="border-amber"]),
+	input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([data-bare-input="true"]):not(:disabled):not([aria-invalid="true"]):not([class*="border-red"]):not([class*="border-rose"]):not([class*="border-amber"]),
 	select:not(:disabled):not([class*="border-red"]):not([class*="border-rose"]):not([class*="border-amber"]),
 	textarea:not(:disabled):not([aria-invalid="true"]):not([class*="border-red"]):not([class*="border-rose"]):not([class*="border-amber"])
 ):focus {

@@ -377,10 +377,10 @@ const SearchableGeoSelect: React.FC<{ value: string; options: GeoSelectOption[];
   const choose = (next: string) => { onChange(next); setOpen(false); setQuery(''); };
   return (
     <div ref={rootRef} className="relative">
-      <div className={`flex items-center rounded-xl border bg-white transition-all ${open ? 'border-[#06b6d4]/60 ring-2 ring-[#06b6d4]/10' : 'border-black/10'} ${disabled ? 'bg-slate-50' : ''}`}>
+      <div className={`flex items-center rounded-xl border bg-white transition-all ${open ? 'border-[#0052D9] ring-2 ring-[#0052D9]/15' : 'border-black/10'} ${disabled ? 'bg-slate-50' : ''}`}>
         <Search size={14} className="ml-3 shrink-0 text-black/35" />
-        <input type="search" value={open ? query : displayValue} placeholder={open ? '输入名称或拼音搜索…' : placeholder} disabled={disabled} onFocus={() => { setOpen(true); setQuery(''); }} onChange={e => { setOpen(true); setQuery(e.target.value); }} onKeyDown={e => { if (e.key === 'Escape') { setOpen(false); setQuery(''); } if (e.key === 'Enter' && (filtered[0] || (allowCustom && query.trim()))) choose(filtered[0]?.value || query.trim()); }} className="min-w-0 flex-1 bg-transparent px-2 py-2 text-sm text-[#164e63] outline-none disabled:cursor-not-allowed disabled:text-black/35" />
-        <button type="button" disabled={disabled} onClick={() => { setOpen(p => !p); setQuery(''); }} className="px-3 py-2 text-black/35 hover:text-[#0891b2] disabled:cursor-not-allowed" aria-label="打开选项"><span className="text-xs">⌄</span></button>
+        <input data-bare-input="true" type="search" value={open ? query : displayValue} placeholder={open ? '输入名称或拼音搜索…' : placeholder} disabled={disabled} onFocus={() => { setOpen(true); setQuery(''); }} onChange={e => { setOpen(true); setQuery(e.target.value); }} onKeyDown={e => { if (e.key === 'Escape') { setOpen(false); setQuery(''); } if (e.key === 'Enter' && (filtered[0] || (allowCustom && query.trim()))) choose(filtered[0]?.value || query.trim()); }} className="min-w-0 flex-1 border-0 bg-transparent px-2 py-2 text-sm text-slate-800 shadow-none outline-none focus:border-0 focus:shadow-none focus:ring-0 disabled:cursor-not-allowed disabled:text-black/35" />
+        <button type="button" disabled={disabled} onClick={() => { setOpen(p => !p); setQuery(''); }} className="px-3 py-2 text-black/35 hover:text-[#0052D9] disabled:cursor-not-allowed" aria-label="打开选项"><span className="text-xs">⌄</span></button>
       </div>
       {open && !disabled && (
         <div className="absolute left-0 right-0 top-[calc(100%+6px)] z-[120] max-h-60 overflow-y-auto rounded-xl border border-black/10 bg-white p-1.5 shadow-xl">
@@ -674,7 +674,7 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
     return { countryMap, cnStateMap };
   }, [geoCatalog]);
   const vrfOptions = useMemo(() => [{ value: '', label: 'Default', labelEn: '(default)' }, ...vrfs.map(v => ({ value: v.id, label: v.vrf_name, labelEn: v.vrf_name }))], [vrfs]);
-  const siteOptions = useMemo(() => [{ value: '', label: '（无）', labelEn: '(none)' }, ...sites.map(s => ({ value: s.id, label: `${s.site_code} · ${s.site_name}`, labelEn: `${s.site_code} · ${s.site_name}` }))], [sites]);
+  const siteOptions = useMemo(() => [{ value: '', label: '（无）', labelEn: '(none)' }, ...sites.map(s => { const name = s.site_name || s.site_code || s.id; return { value: s.id, label: name, labelEn: name }; })], [sites]);
   const vlanBusinessOptions = useMemo(() => {
     const selectedSite = String(form.site_id || ''), map = new Map<string, any>();
     vlanCatalog.filter(v => String(v.site_id || '') === selectedSite).forEach(v => { const k = `${selectedSite}:${v.vlan_id}`; if (!map.has(k)) map.set(k, v); });
