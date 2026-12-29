@@ -13,7 +13,8 @@ import { TicketDialog, TicketFacts } from '../../components/tickets/TicketUI';
 import { formatBandwidth, monitoringStatusLabel } from '../../domain/businessProfile';
 import { businessApi, classifyFailure, type LoadFailure, type MyServiceItem, type QualityPoint, type ServiceChangeRow } from './api';
 import { useIsMobile } from '../../hooks/useIsMobile';
-import { FailureState, LoadingState, PageShell, Section, StaleNotice, segmentedClass, usePagedList } from './components';
+import { MobileCard, MobileCardField, MobileCardList } from '../../components/ui/MobileCardList';
+import { BUSINESS_DIALOG_CLASS, FailureState, LoadingState, PageShell, Section, StaleNotice, segmentedClass, usePagedList } from './components';
 import { fmtNumber, formatDateTime, monitoringTone, serviceTypeLabel } from './labels';
 
 type QualityRange = '1h' | '24h' | '7d' | '30d';
@@ -104,53 +105,38 @@ export const MyServicesPage: React.FC<{ language: string }> = ({ language }) => 
               : <a className="text-sm font-medium text-[var(--ui-accent)] underline" href="/business/activations">{zh ? '查看开通进度' : 'Check activations'}</a>} />
         )}
         {phase === 'ready' && rows.length > 0 && isMobile && (
-          <div className="divide-y divide-[var(--ui-border)]">
+          <MobileCardList className="p-3" >
             {rows.map((item) => (
-              <div
+              <MobileCard
                 key={item.id}
                 onClick={() => setSelectedId(item.id)}
-                className="cursor-pointer space-y-2.5 p-3.5 active:bg-[var(--ui-surface-muted)]"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="truncate text-sm font-semibold text-[var(--ui-fg)]">{item.name}</div>
-                    <div className="mt-0.5 font-mono text-[11px] text-[var(--ui-fg-muted)]">
-                      {item.service_code} · {serviceTypeLabel(item.service_type, zh)}
-                    </div>
-                  </div>
+                title={item.name}
+                subtitle={<span className="font-mono text-[11px]">{item.service_code} · {serviceTypeLabel(item.service_type, zh)}</span>}
+                badge={(
                   <StatusBadge tone={monitoringTone(item.monitoring_status)} dot>
                     {monitoringStatusLabel(item.monitoring_status, zh)}
                   </StatusBadge>
-                </div>
-                <div className="grid grid-cols-2 gap-2 rounded-lg bg-[var(--ui-surface-muted)]/50 p-2.5 text-xs">
-                  <div className="min-w-0">
-                    <div className="text-[10px] text-[var(--ui-fg-muted)]">{zh ? '客户' : 'Customer'}</div>
-                    <div className="truncate font-medium">{item.customer_name || (zh ? '未关联' : 'Not linked')}</div>
-                  </div>
-                  <div className="min-w-0">
-                    <div className="text-[10px] text-[var(--ui-fg-muted)]">{zh ? '签约带宽' : 'Bandwidth'}</div>
-                    <div className="truncate font-mono font-medium">
-                      {formatBandwidth(item.contracted_down_bps, zh)} / {formatBandwidth(item.contracted_up_bps, zh)}
+                )}
+                actions={(
+                  <div className="flex w-full flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--ui-fg-muted)]">
+                    <div className="flex flex-wrap items-center gap-2 font-mono">
+                      <span>RTT: {fmtNumber(item.latest_rtt_ms, ' ms')}</span>
+                      <span>{zh ? '丢包' : 'Loss'}: {fmtNumber(item.latest_loss_percent, '%')}</span>
                     </div>
+                    <span className="inline-flex min-h-[36px] items-center gap-1 font-medium text-[var(--ui-accent)]">
+                      <Eye size={13} aria-hidden="true" />
+                      {zh ? '质量与履历' : 'Details'}
+                    </span>
                   </div>
-                  <div className="col-span-2 min-w-0">
-                    <div className="text-[10px] text-[var(--ui-fg-muted)]">{zh ? '端点' : 'Endpoints'}</div>
-                    <div className="truncate">{endpointText(item)}</div>
-                  </div>
-                </div>
-                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--ui-fg-muted)]">
-                  <div className="flex flex-wrap items-center gap-2 font-mono">
-                    <span>RTT: {fmtNumber(item.latest_rtt_ms, 'ms')}</span>
-                    <span>{zh ? '丢包' : 'Loss'}: {fmtNumber(item.latest_loss_percent, '%')}</span>
-                  </div>
-                  <span className="inline-flex items-center gap-1 font-medium text-[var(--ui-accent)]">
-                    <Eye size={13} aria-hidden="true" />
-                    {zh ? '质量与履历' : 'Details'}
-                  </span>
-                </div>
-              </div>
+                )}
+              >
+                <MobileCardField label={zh ? '客户' : 'Customer'} value={item.customer_name || (zh ? '未关联' : 'Not linked')} />
+                <MobileCardField label={zh ? '签约带宽' : 'Bandwidth'} value={<span className="font-mono">{formatBandwidth(item.contracted_down_bps, zh)} / {formatBandwidth(item.contracted_up_bps, zh)}</span>} />
+                <MobileCardField label={zh ? '端点' : 'Endpoints'} value={endpointText(item)} />
+                <MobileCardField label={zh ? '交付状态' : 'Delivery'} value={deliveryLabel(item.delivery_status, zh)} />
+              </MobileCard>
             ))}
-          </div>
+          </MobileCardList>
         )}
         {phase === 'ready' && rows.length > 0 && !isMobile && (
           <div className="overflow-x-auto">
@@ -238,7 +224,7 @@ const ServiceDialog: React.FC<{ item: MyServiceItem; language: string; onClose: 
   }, [item.id, range, attempt]);
   const summary = points ? summarizeQuality(points) : null;
   return (
-    <TicketDialog title={item.name} description={<span className="font-mono">{item.service_code}</span>} onClose={onClose} language={language} widthClassName="max-w-3xl" bodyClassName="space-y-4">
+    <TicketDialog title={item.name} description={<span className="font-mono">{item.service_code}</span>} onClose={onClose} language={language} widthClassName="max-w-3xl" className={BUSINESS_DIALOG_CLASS} bodyClassName="space-y-4">
       <Section title={zh ? '业务信息' : 'Service'}>
         <TicketFacts items={[
           { label: zh ? '客户' : 'Customer', value: item.customer_name || (zh ? '未关联' : 'Not linked') },
@@ -252,7 +238,7 @@ const ServiceDialog: React.FC<{ item: MyServiceItem; language: string; onClose: 
         <p className="mt-3 text-sm text-[var(--ui-fg-muted)]">{monitoringAdvice(item.monitoring_status, zh)}</p>
       </Section>
       <Section title={zh ? '线路质量' : 'Path quality'} actions={(
-        <div role="group" aria-label={zh ? '时间范围' : 'Range'} className="flex gap-1">
+        <div role="group" aria-label={zh ? '时间范围' : 'Range'} className="flex flex-wrap gap-1">
           {(['1h', '24h', '7d', '30d'] as QualityRange[]).map((value) => (
             <button key={value} type="button" aria-pressed={range === value} className={segmentedClass(range === value)} onClick={() => setRange(value)}>{value}</button>
           ))}

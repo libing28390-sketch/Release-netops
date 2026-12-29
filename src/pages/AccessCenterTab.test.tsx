@@ -13,7 +13,10 @@ vi.mock('framer-motion', () => ({
 }));
 vi.mock('../components/PageHero', () => ({ default: ({ title, actions, extras }: { title: string; actions?: React.ReactNode; extras?: React.ReactNode }) => <header><h1>{title}</h1>{actions}{extras}</header> }));
 vi.mock('../components/DataTable', () => ({ DataTable: ({ children }: { children: React.ReactNode }) => <table>{children}</table> }));
-vi.mock('../components/Pagination', () => ({ default: () => null }));
+vi.mock('../components/Pagination', () => ({
+  default: ({ onPageChange }: { onPageChange: (page: number) => void }) =>
+    <button type="button" onClick={() => onPageChange(2)}>Next test page</button>,
+}));
 vi.mock('../components/access/TerminalWindow', () => ({ default: () => null }));
 vi.mock('./AccessCenterTab/components/DeviceMfaModal', () => ({ default: () => null }));
 vi.mock('./AssetManagement/components/WebAccessRequestModal', () => ({ WebAccessRequestModal: () => null }));
@@ -32,6 +35,32 @@ const renderTab = (devices: any[], showToast = vi.fn()) => render(
 describe('AccessCenterTab controls', () => {
   beforeEach(() => { vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 200 }))); });
   afterEach(() => { cleanup(); localStorage.removeItem('local_terminal_path'); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+  it('recovers from a vanished page and reuses the current signed-in identity', async () => {
+    vi.mocked(listAccessEndpointSummariesBatch).mockResolvedValue([]);
+    const devices = Array.from({length: 21}, (_, i) => ({
+      id: 'id-' + i, asset_id: 'asset-' + i, hostname: 'host-' + i, ip_address: '192.0.2.1', status: 'pending',
+    }));
+    const page = (items: any[]) => <AccessCenterTab devices={items} assetsTotal={items.length}
+      username="operator" assetsTotalError={null} language="en" showToast={vi.fn()} />;
+    const view = render(page(devices));
+    fireEvent.click(screen.getByText('Next test page'));
+    expect(await screen.findByText('host-20')).toBeTruthy();
+    view.rerender(page(devices.slice(0, 1)));
+    expect(await screen.findByText('host-0')).toBeTruthy();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('offers retry instead of showing old devices after a list failure', async () => {
+    vi.mocked(listAccessEndpointSummariesBatch).mockResolvedValue([]);
+    const retry = vi.fn();
+    render(<AccessCenterTab devices={[{ id: 'old', hostname: 'stale-host' } as any]} assetsTotal={1}
+      devicesError="service unavailable" onRetryDevices={retry} language="en" assetsTotalError={null} showToast={vi.fn()} />);
+    expect(await screen.findByText('Filtered results unavailable')).toBeTruthy();
+    expect(screen.queryByText('stale-host')).toBeNull();
+    fireEvent.click(screen.getByText('Retry'));
+    expect(retry).toHaveBeenCalledTimes(1);
+  });
 
   it('uses endpoint summaries for allowed SSH actions and shows connection actions directly in the table', async () => {
     const showToast = vi.fn();

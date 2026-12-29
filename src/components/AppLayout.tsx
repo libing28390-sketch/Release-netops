@@ -10,6 +10,7 @@ import VersionUpdateNotifier from './VersionUpdateNotifier';
 import ToastNotification, { type ToastState } from './ToastNotification';
 import type { NotificationItem, ThemeMode, User as UserType } from '../types';
 import { useSystem } from '../hooks/useSystem';
+import { useIsMobile } from '../hooks/useIsMobile';
 
 interface CommandItem { path: string; label: string; group: string;}
 
@@ -106,15 +107,19 @@ const AppLayout: React.FC<AppLayoutProps> = ({
 }) => {
   const location = useLocation();
   const { systemInfo } = useSystem();
+  const isMobile = useIsMobile();
   React.useEffect(() => {
     const baseTitle = systemInfo?.system_name || 'Nexora';
     document.title = pageTitle ? `${pageTitle} | ${baseTitle}` : baseTitle;
   }, [systemInfo?.system_name, pageTitle]);
   const handleCloseCmdPalette = useCallback(() => setCmdPaletteOpen(false), [setCmdPaletteOpen]);
   const handleCmdNavigate = useCallback((path: string) => { onNavigate(path); setCmdPaletteOpen(false); }, [onNavigate, setCmdPaletteOpen]);
+  const handleCloseSidebar = useCallback(() => {
+    if (!sidebarCollapsed) onToggleSidebar();
+  }, [sidebarCollapsed, onToggleSidebar]);
   return (
-    <div className="app-shell flex h-screen overflow-hidden">
-      <div className="flex-1 flex flex-col overflow-hidden">
+    <div className="app-shell flex h-screen h-[100dvh] overflow-hidden">
+      <div className="flex-1 flex flex-col overflow-hidden min-w-0">
         <VersionBanner />
         <LicenseBanner language={language} />
         <TopHeader
@@ -151,15 +156,21 @@ const AppLayout: React.FC<AppLayoutProps> = ({
           onNotificationClick={onNotificationClick}
           onNavigate={onNavigate}
         />
-        <div className="flex flex-1 overflow-hidden min-h-0">
+        <div className="flex flex-1 overflow-hidden min-h-0 min-w-0">
           {activeTab !== 'dashboard' && !sidebarCollapsed && (
-            <ModuleSubNav language={language} userRole={currentUserRole} currentUser={currentUser} />
+            <ModuleSubNav
+              language={language}
+              userRole={currentUserRole}
+              currentUser={currentUser}
+              isMobile={isMobile}
+              onClose={handleCloseSidebar}
+            />
           )}
-          <div className="flex-1 overflow-hidden flex flex-col min-h-0">
+          <div className="flex-1 overflow-hidden flex flex-col min-h-0 min-w-0">
             <LicenseModuleGuard language={language}>{children}</LicenseModuleGuard>
           </div>
         </div>
-        <footer className="h-10 px-8 border-t flex items-center justify-between nx-micro-text border-[var(--header-border)] text-[var(--muted-text)] bg-[var(--sidebar-bg)]">
+        <footer className="hidden md:flex h-10 px-8 border-t items-center justify-between nx-micro-text border-[var(--header-border)] text-[var(--muted-text)] bg-[var(--sidebar-bg)]">
           <span>Copyright (c) {new Date().getFullYear()} {systemInfo?.system_name || 'Nexora'}. All rights reserved.</span>
           <span className="font-mono">{systemInfo?.version || 'v1.0.9'}</span>
         </footer>

@@ -65,7 +65,7 @@ export function formatAssetExportValue(
       return raw;
     }
     case 'status': {
-      const status = asset.online_status || (asset.status === 'active' ? 'online' : asset.status === 'inactive' ? 'offline' : 'pending');
+      const status = asset.online_status || 'pending';
       if (status === 'online') return zh ? '在线' : 'Online';
       if (status === 'offline') return zh ? '离线' : 'Offline';
       if (status === 'unmonitored') return zh ? '未监控' : 'Unmonitored';
@@ -119,7 +119,13 @@ export async function fetchAllAssetPages(
   for (let firstPageInBatch = 2; firstPageInBatch <= pageCount; firstPageInBatch += safeConcurrency) {
     const pages = Array.from( { length: Math.min(safeConcurrency, pageCount - firstPageInBatch + 1) }, (_unused, index) => firstPageInBatch + index, );
     const results = await Promise.all(pages.map((page) => loadPage(page, pageSize)));
-    results.forEach((result) => allAssets.push(...result.items));
+    for (const result of results) {
+      if (result.total !== firstPage.total) throw new Error('资产清单已变化，请刷新后重新导出。');
+      allAssets.push(...result.items);
+    }
+  }
+  if (allAssets.length !== firstPage.total || new Set(allAssets.map(asset => asset.id)).size !== allAssets.length) {
+    throw new Error('资产清单不完整或有重复记录，请刷新后重新导出。');
   }
   return allAssets;
 }

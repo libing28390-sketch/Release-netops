@@ -39,16 +39,16 @@ const ImportInventoryModal: React.FC<ImportInventoryModalProps> = ({open, langua
     URL.revokeObjectURL(url);
   };
   return (
-    <div className="fixed inset-0 bg-black/40 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-      <motion.div initial={{ scale: 0.95, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} className="bg-white w-full max-w-md rounded-3xl shadow-2xl overflow-hidden" >
-        <div className="p-8 space-y-6">
+    <div className="fixed inset-0 bg-black/40 backdrop-blur-sm z-50 flex items-center justify-center p-2 sm:p-4">
+      <motion.div initial={{ scale: 0.95, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} className="bg-white w-full max-w-md max-h-[92dvh] overflow-y-auto rounded-2xl sm:rounded-3xl shadow-2xl" >
+        <div className="p-5 sm:p-8 space-y-5 sm:space-y-6">
           <div className="flex justify-between items-center">
             <h3 className="text-xl font-medium">{t('importInventory')}</h3>
             <button onClick={onClose} title={language === 'zh' ? '关闭导入窗口' : 'Close import dialog'} className="text-black/40 hover:text-black"> <XCircle size={24} /> </button>
           </div>
           <div className="space-y-4">
             <p className="text-sm text-black/40">{t('importDesc')}</p>
-            <div className="border-2 border-dashed border-black/10 rounded-2xl p-10 flex flex-col items-center justify-center gap-4 hover:border-black/20 transition-all cursor-pointer bg-black/[0.01]">
+            <div className="border-2 border-dashed border-black/10 rounded-2xl p-6 sm:p-10 flex flex-col items-center justify-center gap-4 hover:border-black/20 transition-all cursor-pointer bg-black/[0.01]">
               <div className="w-12 h-12 bg-black/5 rounded-full flex items-center justify-center text-black/40"> <Upload size={24} /> </div>
               <div className="text-center">
                 <p className="text-sm font-medium">{t('clickToUpload')}</p>

@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpRight, Globe, Layers, Network, Plus, RefreshCw, Search, ShieldCheck, Sparkles, Trash2 } from 'lucide-react';
 import PageHero from '../../components/PageHero';
+import { MobileCard, MobileCardField, MobileCardList } from '../../components/ui/MobileCardList';
+import { useIsMobile } from '../../hooks/useIsMobile';
 
 interface Props { language: string; t?: (key: string) => string;}
 
@@ -36,6 +38,7 @@ const unwrapList = <T,>(payload: any): T[] => {
 };
 
 const IPAMNativeModelsTab: React.FC<Props> = ({ language }) => {
+  const isMobile = useIsMobile();
   const zh = language === 'zh';
   const [subTab, setSubTab] = useState<SubTab>('vlan-groups');
   const [loading, setLoading] = useState(false);
@@ -592,13 +595,13 @@ const IPAMNativeModelsTab: React.FC<Props> = ({ language }) => {
       )}
       {subTab === 'vlan-groups' && (
         <div className="space-y-4">
-          <form onSubmit={handleCreateVlanGroup} className={`grid grid-cols-1 gap-3 p-4 md:grid-cols-6 ${cardCls}`}>
+          <form onSubmit={handleCreateVlanGroup} className={`grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 md:grid-cols-6 ${cardCls}`}>
             <input
               required
               placeholder={zh ? '分组名称（如 DC1-Prod）' : 'Group name'}
               value={vgForm.name}
               onChange={(e) => setVgForm((p) => ({ ...p, name: e.target.value }))}
-              className={`${inputCls} md:col-span-2`}
+              className={`${inputCls} sm:col-span-2 md:col-span-2`}
             />
             <select
               aria-label={zh ? '作用域站点' : 'Scope site'}
@@ -638,6 +641,38 @@ const IPAMNativeModelsTab: React.FC<Props> = ({ language }) => {
             />
             <button type="submit" className={primaryBtnCls}> <Plus size={13} /> {zh ? '新增分组' : 'Add Group'} </button>
           </form>
+          {isMobile ? (
+            filteredVlanGroups.length > 0 ? (
+              <MobileCardList>
+                {filteredVlanGroups.map((g) => (
+                  <MobileCard
+                    key={g.id}
+                    title={g.name}
+                    subtitle={g.scope_type === 'site' ? siteLabel(g.scope_id) : (zh ? '全局' : 'Global')}
+                    badge={<span className="inline-flex rounded-lg border border-cyan-200/80 dark:border-cyan-900/60 bg-cyan-50/70 dark:bg-cyan-950/40 px-2 py-0.5 font-mono text-[10px] font-semibold text-cyan-700 dark:text-cyan-300">{g.min_vid} - {g.max_vid}</span>}
+                    actions={
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteVlanGroup(g.id)}
+                        className="inline-flex items-center gap-1 rounded-lg p-2 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                        aria-label={zh ? `删除分组 ${g.name}` : `Delete ${g.name}`}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    }
+                  >
+                    <MobileCardField label={zh ? '关联 VLAN 数' : 'VLANs'} value={<span className="font-mono">{g.vlan_count ?? 0}</span>} />
+                    {g.description && <MobileCardField label={zh ? '说明' : 'Description'} value={g.description} />}
+                  </MobileCard>
+                ))}
+              </MobileCardList>
+            ) : (
+              <div className={`px-4 py-10 text-center text-xs text-slate-400 dark:text-zinc-500 ${cardCls}`}>
+                <Layers size={24} className="mx-auto mb-2 opacity-40" />
+                <p className="font-medium">{normalizedQuery ? (zh ? '未找到匹配的 VLAN 分组' : 'No matching VLAN groups') : (zh ? '暂无 VLAN 分组' : 'No VLAN groups yet')}</p>
+              </div>
+            )
+          ) : (
           <div className={`overflow-auto ${cardCls}`}>
             <table className="w-full text-left text-xs">
               <thead className="border-b border-slate-200/80 dark:border-zinc-800 bg-slate-50/80 dark:bg-zinc-800/50 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400">
@@ -689,6 +724,7 @@ const IPAMNativeModelsTab: React.FC<Props> = ({ language }) => {
               </tbody>
             </table>
           </div>
+          )}
         </div>
       )}
       {subTab === 'route-targets' && (
@@ -716,6 +752,33 @@ const IPAMNativeModelsTab: React.FC<Props> = ({ language }) => {
               />
               <button type="submit" className={primaryBtnCls}> <Plus size={13} /> {zh ? '新增 RT' : 'Add RT'} </button>
             </form>
+            {isMobile ? (
+              filteredRouteTargets.length > 0 ? (
+                <MobileCardList>
+                  {filteredRouteTargets.map((rt) => (
+                    <MobileCard
+                      key={rt.id}
+                      title={<span className="font-mono text-indigo-700 dark:text-indigo-300">{rt.name}</span>}
+                      subtitle={rt.description || '—'}
+                      actions={
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteRouteTarget(rt.id)}
+                          className="rounded-lg p-2 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                          aria-label={zh ? `删除 ${rt.name}` : `Delete ${rt.name}`}
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      }
+                    />
+                  ))}
+                </MobileCardList>
+              ) : (
+                <div className="rounded-xl border border-slate-100 dark:border-zinc-800 px-3.5 py-8 text-center text-xs text-slate-400 dark:text-zinc-500">
+                  {normalizedQuery ? (zh ? '未找到匹配的 Route Target' : 'No matching Route Targets') : (zh ? '暂无 Route Target' : 'No Route Targets yet')}
+                </div>
+              )
+            ) : (
             <div className="overflow-hidden rounded-xl border border-slate-100 dark:border-zinc-800">
               <table className="w-full text-left text-xs">
                 <thead className="border-b border-slate-200/80 dark:border-zinc-800 bg-slate-50/80 dark:bg-zinc-800/50 text-[11px] font-semibold text-slate-500 dark:text-zinc-400">
@@ -756,6 +819,7 @@ const IPAMNativeModelsTab: React.FC<Props> = ({ language }) => {
                 </tbody>
               </table>
             </div>
+            )}
           </div>
           <div className={`space-y-3.5 p-5 ${cardCls}`}>
             <h3 className="text-sm font-bold text-slate-900 dark:text-zinc-100">{zh ? 'VRF 导入 / 导出策略绑定' : 'VRF Import / Export Binding'}</h3>
@@ -775,7 +839,7 @@ const IPAMNativeModelsTab: React.FC<Props> = ({ language }) => {
                     {vrfRtError}
                   </div>
                 )}
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div className="rounded-xl border border-slate-200/80 dark:border-zinc-800 bg-slate-50/60 dark:bg-zinc-800/40 p-3.5">
                     <div className="mb-2.5 text-xs font-bold text-emerald-700 dark:text-emerald-400">Import Targets</div>
                     <div className="space-y-2">
@@ -889,7 +953,7 @@ const IPAMNativeModelsTab: React.FC<Props> = ({ language }) => {
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             <div className={`space-y-3.5 p-5 ${cardCls}`}>
               <h3 className="text-sm font-bold text-slate-900 dark:text-zinc-100">{zh ? '顶层地址块 (Aggregates)' : 'Aggregates'}</h3>
-              <form onSubmit={handleCreateAggregate} className="grid grid-cols-1 gap-2 sm:grid-cols-4">
+              <form onSubmit={handleCreateAggregate} className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-4">
                 <input
                   required
                   placeholder="10.0.0.0/8"
@@ -915,6 +979,30 @@ const IPAMNativeModelsTab: React.FC<Props> = ({ language }) => {
                 />
                 <button type="submit" className={primaryBtnCls}> <Plus size={13} /> {zh ? '新增' : 'Add'} </button>
               </form>
+              {isMobile ? (
+                filteredAggregates.length > 0 ? (
+                  <MobileCardList>
+                    {filteredAggregates.map((a) => (
+                      <MobileCard
+                        key={a.id}
+                        title={<span className="font-mono text-emerald-700 dark:text-emerald-300">{a.prefix}</span>}
+                        subtitle={a.rir_name}
+                        actions={
+                          <button type="button" onClick={() => void handleDeleteAggregate(a.id)} className="rounded-lg p-2 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40" aria-label={`Delete ${a.prefix}`}>
+                            <Trash2 size={14} />
+                          </button>
+                        }
+                      >
+                        <MobileCardField label={zh ? '下辖网段' : 'Prefixes'} value={<span className="font-mono">{a.child_prefix_count ?? 0}</span>} />
+                      </MobileCard>
+                    ))}
+                  </MobileCardList>
+                ) : (
+                  <div className="rounded-xl border border-slate-100 dark:border-zinc-800 px-3.5 py-8 text-center text-xs text-slate-400 dark:text-zinc-500">
+                    {normalizedQuery ? (zh ? '未找到匹配的顶层地址块' : 'No matching aggregates') : (zh ? '暂无顶层地址块' : 'No aggregates yet')}
+                  </div>
+                )
+              ) : (
               <div className="overflow-hidden rounded-xl border border-slate-100 dark:border-zinc-800">
                 <table className="w-full text-left text-xs">
                   <thead className="border-b border-slate-200/80 dark:border-zinc-800 bg-slate-50/80 dark:bg-zinc-800/50 text-[11px] font-semibold text-slate-500 dark:text-zinc-400">
@@ -948,10 +1036,11 @@ const IPAMNativeModelsTab: React.FC<Props> = ({ language }) => {
                   </tbody>
                 </table>
               </div>
+              )}
             </div>
             <div className={`space-y-3.5 p-5 ${cardCls}`}>
               <h3 className="text-sm font-bold text-slate-900 dark:text-zinc-100">{zh ? '自治系统号 (ASNs)' : 'ASNs'}</h3>
-              <form onSubmit={handleCreateAsn} className="grid grid-cols-1 gap-2 sm:grid-cols-4">
+              <form onSubmit={handleCreateAsn} className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-4">
                 <input
                   required
                   type="number"
@@ -983,6 +1072,30 @@ const IPAMNativeModelsTab: React.FC<Props> = ({ language }) => {
                 </select>
                 <button type="submit" className={primaryBtnCls}> <Plus size={13} /> {zh ? '登记' : 'Add'} </button>
               </form>
+              {isMobile ? (
+                filteredAsns.length > 0 ? (
+                  <MobileCardList>
+                    {filteredAsns.map((n) => (
+                      <MobileCard
+                        key={n.id}
+                        title={<span className="font-mono text-amber-700 dark:text-amber-300">AS{n.asn}</span>}
+                        subtitle={n.rir_name}
+                        actions={
+                          <button type="button" onClick={() => void handleDeleteAsn(n.id)} className="rounded-lg p-2 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40" aria-label={`Delete AS${n.asn}`}>
+                            <Trash2 size={14} />
+                          </button>
+                        }
+                      >
+                        <MobileCardField label={zh ? '站点' : 'Site'} value={n.site_name || (n.site_id ? siteLabel(n.site_id) : '—')} />
+                      </MobileCard>
+                    ))}
+                  </MobileCardList>
+                ) : (
+                  <div className="rounded-xl border border-slate-100 dark:border-zinc-800 px-3.5 py-8 text-center text-xs text-slate-400 dark:text-zinc-500">
+                    {normalizedQuery ? (zh ? '未找到匹配的 ASN 记录' : 'No matching ASNs') : (zh ? '暂无 ASN 记录' : 'No ASNs yet')}
+                  </div>
+                )
+              ) : (
               <div className="overflow-hidden rounded-xl border border-slate-100 dark:border-zinc-800">
                 <table className="w-full text-left text-xs">
                   <thead className="border-b border-slate-200/80 dark:border-zinc-800 bg-slate-50/80 dark:bg-zinc-800/50 text-[11px] font-semibold text-slate-500 dark:text-zinc-400">
@@ -1016,6 +1129,7 @@ const IPAMNativeModelsTab: React.FC<Props> = ({ language }) => {
                   </tbody>
                 </table>
               </div>
+              )}
             </div>
           </div>
         </div>

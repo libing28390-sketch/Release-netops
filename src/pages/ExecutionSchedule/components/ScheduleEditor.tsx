@@ -70,7 +70,7 @@ const ScheduleEditor: React.FC<ScheduleEditorProps> = ({
       initial={{ opacity: 0, y: 20 }}
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, y: -20 }}
-      className="rounded-2xl border border-cyan-200/60 bg-white p-6 space-y-6 shadow-xl relative overflow-hidden"
+      className="rounded-2xl border border-cyan-200/60 bg-white p-4 sm:p-6 space-y-6 shadow-xl relative overflow-hidden"
     >
       <div className="absolute top-0 left-0 w-full h-1 bg-gradient-to-r from-cyan-400 to-blue-500" />
       <div className="flex items-center justify-between border-b border-black/5 pb-4">
@@ -93,7 +93,7 @@ const ScheduleEditor: React.FC<ScheduleEditorProps> = ({
           </div>
           <div>
             <label className="text-[10px] font-bold uppercase tracking-widest text-black/35 block mb-1.5">{zh ? '作业类型' : 'Action Type'}</label>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               {MAJOR_CATEGORIES.map(mc => (
                 <button
                   key={mc.value} type="button"
@@ -353,7 +353,7 @@ const ScheduleEditor: React.FC<ScheduleEditorProps> = ({
             <label className="text-[10px] font-bold uppercase tracking-widest text-black/35 block mb-1.5">
               {zh ? '执行凭证与特权借用等级' : 'Execution Credentials & Privilege Level'}
             </label>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <button
                 type="button"
                 onClick={() => setForm(f => ({ ...f, use_admin_creds: false }))}
@@ -419,11 +419,11 @@ const ScheduleEditor: React.FC<ScheduleEditorProps> = ({
                   </div>
                   <div>
                     <label className="text-[11px] font-semibold text-black/50 mb-1 block">{zh ? '审批人' : 'Approver'}</label>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
                       <select
                         value={approverUsername}
                         onChange={e => setApproverUsername(e.target.value)}
-                        className="flex-1 rounded-xl border border-black/10 bg-white px-3 py-2 text-xs outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500/20 transition-all"
+                        className="min-w-0 flex-1 rounded-xl border border-black/10 bg-white px-3 py-2 text-xs outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500/20 transition-all"
                         disabled={approvalStatus === 'sent' || approvalStatus === 'sending'}
                       >
                         <option value="">{zh ? '选择审批人...' : 'Select approver...'}</option>
@@ -472,7 +472,7 @@ const ScheduleEditor: React.FC<ScheduleEditorProps> = ({
         </div>
       </div>
       {/* Bottom Submit */}
-      <div className="border-t border-black/5 pt-5 flex items-center justify-end gap-3">
+      <div className="border-t border-black/5 pt-4 pb-[calc(0.25rem+var(--safe-bottom))] sm:pt-5 flex flex-wrap items-center justify-end gap-2 sm:gap-3">
         <button onClick={onCancel} className="px-6 py-2.5 rounded-xl border border-black/10 text-sm font-semibold text-black/50 hover:bg-black/5 transition-all" >
           {zh ? '取消' : 'Cancel'}
         </button>

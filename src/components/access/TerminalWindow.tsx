@@ -1,9 +1,22 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Terminal } from 'xterm';
 import { FitAddon } from 'xterm-addon-fit';
 import 'xterm/css/xterm.css';
+import { useIsMobile } from '../../hooks/useIsMobile';
 
 interface TerminalWindowProps { sessionToken: string; hostname: string; language?: string;}
+
+function applyCtrlModifier(data: string): string {
+  if (data.length !== 1) return data;
+  const ch = data;
+  if (ch === ' ') return '\x00';
+  if (ch === '?') return '\x7f';
+  const code = ch.toUpperCase().charCodeAt(0);
+  if (code >= 64 && code <= 95) {
+    return String.fromCharCode(code & 0x1f);
+  }
+  return data;
+}
 
 const API_BASE = import.meta.env.VITE_API_BASE || '';
 const WS_BASE = API_BASE
@@ -111,7 +124,17 @@ function explainClose(code: number, reason: string, isZh: boolean): { title: str
 export default function TerminalWindow({ sessionToken, hostname, language }: TerminalWindowProps) {
   const terminalRef = useRef<HTMLDivElement>(null);
   const wsRef = useRef<WebSocket | null>(null);
+  const termRef = useRef<Terminal | null>(null);
+  const fitAddonRef = useRef<FitAddon | null>(null);
+  const sendInputRef = useRef<((data: string) => void) | null>(null);
+  const ctrlArmedRef = useRef(false);
+  const [ctrlArmed, setCtrlArmed] = useState(false);
+  const isMobile = useIsMobile();
   const isZh = (language || 'zh') === 'zh';
+  const setCtrlState = (next: boolean) => {
+    ctrlArmedRef.current = next;
+    setCtrlArmed(next);
+  };
   useEffect(() => {
     if (!terminalRef.current) return;
     // 1. Initialize Xterm
@@ -119,7 +142,7 @@ export default function TerminalWindow({ sessionToken, hostname, language }: Ter
       cursorBlink: true,
       // Match the AWS/VM terminal style used by the asset access console.
       fontFamily: 'JetBrains Mono, Menlo, Monaco, Consolas, "Courier New", monospace',
-      fontSize: 15,
+      fontSize: isMobile ? 13 : 15,
       lineHeight: 1.25,
       letterSpacing: 0.15,
       fontWeight: 400,
@@ -139,6 +162,8 @@ export default function TerminalWindow({ sessionToken, hostname, language }: Ter
       rightClickSelectsWord: true,
     });
     const fitAddon = new FitAddon();
+    termRef.current = term;
+    fitAddonRef.current = fitAddon;
     term.loadAddon(fitAddon);
     term.open(terminalRef.current);
     fitAddon.fit();
@@ -150,6 +175,7 @@ export default function TerminalWindow({ sessionToken, hostname, language }: Ter
       if (!socket || socket.readyState !== WebSocket.OPEN) return;
       socket.send(JSON.stringify({ type: 'input', data }));
     };
+    sendInputRef.current = sendInput;
     // Putty-style: Copy on select (Works fine on HTTP)
     term.onSelectionChange(() => {
       if (term.hasSelection()) {
@@ -258,7 +284,14 @@ export default function TerminalWindow({ sessionToken, hostname, language }: Ter
       writeErrorCard(kind, h.title, h.detail, h.hint);
     };
     // 3. Handle Input
-    term.onData((data) => { sendInput(data); });
+    term.onData((data) => {
+      if (ctrlArmedRef.current) {
+        setCtrlState(false);
+        sendInput(applyCtrlModifier(data));
+        return;
+      }
+      sendInput(data);
+    });
     // 4. Handle Keyboard Shortcuts (Paste)
     term.attachCustomKeyEventHandler((e) => {
       // Ctrl+V or Shift+Insert
@@ -275,8 +308,102 @@ export default function TerminalWindow({ sessionToken, hostname, language }: Ter
     // 4. Handle Resize
     const handleResize = () => { fitAddon.fit(); if (ws.readyState === WebSocket.OPEN) { ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows })); } };
     window.addEventListener('resize', handleResize);
-    return () => { window.removeEventListener('resize', handleResize); ws.close(); term.dispose(); };
+    return () => {
+      window.removeEventListener('resize', handleResize);
+      sendInputRef.current = null;
+      termRef.current = null;
+      fitAddonRef.current = null;
+      ws.close();
+      term.dispose();
+    };
   }, [sessionToken, hostname]);
-  return ( <div className="netops-terminal-shell w-full h-full bg-[#050505]"> <div ref={terminalRef} className="w-full h-full px-4 py-3" /> </div> );
+
+  useEffect(() => {
+    const term = termRef.current;
+    const fitAddon = fitAddonRef.current;
+    if (!term || !fitAddon) return;
+    term.options.fontSize = isMobile ? 13 : 15;
+    try {
+      fitAddon.fit();
+      const socket = wsRef.current;
+      if (socket && socket.readyState === WebSocket.OPEN) {
+        socket.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+      }
+    } catch {
+      /* ignore fit error during teardown */
+    }
+  }, [isMobile]);
+
+  const sendShortcut = (seq: string) => {
+    sendInputRef.current?.(seq);
+    if (ctrlArmedRef.current) setCtrlState(false);
+    termRef.current?.focus();
+  };
+
+  const handleMobilePaste = () => {
+    navigator.clipboard?.readText?.()
+      .then((text) => {
+        if (text) sendInputRef.current?.(text);
+      })
+      .catch(() => { /* clipboard permission denied or unavailable */ })
+      .finally(() => { termRef.current?.focus(); });
+  };
+
+  const shortcutBtnCls = 'min-h-[40px] min-w-[44px] shrink-0 rounded-lg border border-slate-700 bg-slate-800 px-2.5 text-xs font-semibold text-slate-100 active:bg-slate-700';
+
+  return (
+    <div
+      className={
+        isMobile
+          ? 'netops-terminal-shell flex h-[100dvh] w-full flex-col overflow-hidden bg-[#050505] pt-safe'
+          : 'netops-terminal-shell w-full h-full bg-[#050505]'
+      }
+    >
+      {isMobile && (
+        <header className="flex shrink-0 items-center justify-between border-b border-slate-800 bg-slate-950 px-3 py-1.5 text-xs text-slate-200">
+          <span className="min-w-0 truncate font-mono font-semibold">{hostname}</span>
+          <span className="ml-2 shrink-0 rounded bg-cyan-500/15 px-2 py-0.5 text-[10px] font-semibold text-cyan-300">
+            {isZh ? '终端' : 'SSH'}
+          </span>
+        </header>
+      )}
+      <div
+        ref={terminalRef}
+        className={isMobile ? 'min-h-0 flex-1 overflow-hidden px-1.5 py-1.5' : 'w-full h-full px-4 py-3'}
+      />
+      {isMobile && (
+        <div
+          role="toolbar"
+          aria-label={isZh ? '终端快捷按键' : 'Terminal shortcut keys'}
+          data-testid="terminal-mobile-shortcuts"
+          className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-t border-slate-800 bg-slate-950 px-2 pt-2 pb-[calc(0.5rem+var(--safe-bottom))]"
+        >
+          <button type="button" className={shortcutBtnCls} onMouseDown={(e) => e.preventDefault()} onClick={() => sendShortcut('\x1b')}>Esc</button>
+          <button type="button" className={shortcutBtnCls} onMouseDown={(e) => e.preventDefault()} onClick={() => sendShortcut('\t')}>Tab</button>
+          <button
+            type="button"
+            aria-pressed={ctrlArmed}
+            className={`min-h-[40px] min-w-[48px] shrink-0 rounded-lg border px-2.5 text-xs font-semibold ${
+              ctrlArmed
+                ? 'border-cyan-400 bg-cyan-600 text-white'
+                : 'border-slate-700 bg-slate-800 text-slate-100 active:bg-slate-700'
+            }`}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              setCtrlState(!ctrlArmedRef.current);
+              termRef.current?.focus();
+            }}
+          >
+            Ctrl
+          </button>
+          <button type="button" aria-label={isZh ? '上箭头' : 'Up arrow'} className={shortcutBtnCls} onMouseDown={(e) => e.preventDefault()} onClick={() => sendShortcut('\x1b[A')}>↑</button>
+          <button type="button" aria-label={isZh ? '下箭头' : 'Down arrow'} className={shortcutBtnCls} onMouseDown={(e) => e.preventDefault()} onClick={() => sendShortcut('\x1b[B')}>↓</button>
+          <button type="button" aria-label={isZh ? '左箭头' : 'Left arrow'} className={shortcutBtnCls} onMouseDown={(e) => e.preventDefault()} onClick={() => sendShortcut('\x1b[D')}>←</button>
+          <button type="button" aria-label={isZh ? '右箭头' : 'Right arrow'} className={shortcutBtnCls} onMouseDown={(e) => e.preventDefault()} onClick={() => sendShortcut('\x1b[C')}>→</button>
+          <button type="button" className={shortcutBtnCls} onMouseDown={(e) => e.preventDefault()} onClick={handleMobilePaste}>{isZh ? '粘贴' : 'Paste'}</button>
+        </div>
+      )}
+    </div>
+  );
 }
 

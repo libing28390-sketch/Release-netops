@@ -3,6 +3,8 @@ import { AlertCircle, CheckCircle2, ChevronDown, ChevronRight, Copy, Download, E
 import { getStorageObjectContent, listStorageObjects, listStorageProviders, type StorageObjectPath, type StorageObjectPage, type StorageProvider } from '../api/storage';
 import { ApiError } from '../api/http';
 import { primaryActionBtnClass, secondaryActionBtnClass } from '../components/shared';
+import { MobileCard, MobileCardField, MobileCardList } from '../components/ui/MobileCardList';
+import { useIsMobile } from '../hooks/useIsMobile';
 import { copyTextWithFallback } from '../utils/clipboard';
 
 interface StorageFilesPageProps { language: string; currentUser?: { role?: string; role_profile?: string } | null;}
@@ -55,6 +57,7 @@ const pageErrorMessage = (error: unknown, zh: boolean) => {
 
 const StorageFilesPage: React.FC<StorageFilesPageProps> = ({ language, currentUser }) => {
   const zh = language === 'zh';
+  const isMobile = useIsMobile();
   const isAdmin = currentUser?.role === 'Administrator' || currentUser?.role_profile === 'System Administrator';
   const [providers, setProviders] = useState<StorageProvider[]>([]);
   const [providerId, setProviderId] = useState('');
@@ -288,18 +291,18 @@ const StorageFilesPage: React.FC<StorageFilesPageProps> = ({ language, currentUs
   }, [selectedPrefix]);
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden">
-      <div className="min-h-0 flex-1 overflow-auto bg-[var(--app-bg)] px-4 py-4 sm:px-6 sm:py-5">
+      <div className="min-h-0 flex-1 overflow-auto bg-[var(--app-bg)] px-3 pt-4 pb-[calc(1rem+var(--safe-bottom))] sm:px-6 sm:py-5">
         <section className="overflow-hidden rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] shadow-sm">
-          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--ui-border)] px-5 py-4 sm:px-6">
-            <div>
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--ui-border)] px-4 py-4 sm:px-6">
+            <div className="min-w-0 flex-1">
               <h1 className="text-sm font-semibold text-[var(--heading-text)]">{zh ? '文件浏览' : 'File browser'}</h1>
               <p className="mt-1 text-xs text-[var(--muted-text)]">{zh ? '使用双栏目录树浏览快照；选中文件后可直接在线查看或下载 CFG。' : 'Browse snapshots in a split folder explorer, then preview or download CFG files.'}</p>
             </div>
-            <button type="button" className="rounded-md p-2 text-[var(--muted-text)] transition hover:bg-[var(--ui-surface-muted)] hover:text-[var(--ui-fg)] disabled:opacity-50" onClick={() => setRefreshNonce((value) => value + 1)} disabled={!providerId || providersLoading} title={zh ? '刷新文件列表' : 'Refresh object list'} aria-label={zh ? '刷新文件列表' : 'Refresh object list'}>
+            <button type="button" className="min-h-[40px] min-w-[40px] rounded-md p-2 text-[var(--muted-text)] transition hover:bg-[var(--ui-surface-muted)] hover:text-[var(--ui-fg)] disabled:opacity-50 sm:min-h-0 sm:min-w-0" onClick={() => setRefreshNonce((value) => value + 1)} disabled={!providerId || providersLoading} title={zh ? '刷新文件列表' : 'Refresh object list'} aria-label={zh ? '刷新文件列表' : 'Refresh object list'}>
               <RefreshCw size={15} className={rootDirectory?.loading ? 'animate-spin' : ''} />
             </button>
           </div>
-          <div className="space-y-4 p-5 sm:p-6">
+          <div className="space-y-4 p-4 sm:p-6">
             <div className="grid gap-3 lg:grid-cols-[minmax(240px,1fr)_minmax(260px,2fr)]">
               <label className="block text-xs font-semibold text-[var(--muted-text)]" htmlFor="storage-file-provider">
                 {zh ? '存储配置 / Bucket' : 'Storage profile / Bucket'}
@@ -319,7 +322,7 @@ const StorageFilesPage: React.FC<StorageFilesPageProps> = ({ language, currentUs
             {!providerError && !providersLoading && providers.length === 0 && <p className="rounded-md border border-dashed border-[var(--ui-border)] px-4 py-8 text-center text-sm text-[var(--muted-text)]">{zh ? '请先在“存储配置”中添加 S3 配置。' : 'Add an S3 profile in Storage settings first.'}</p>}
             {copyFeedback && <p className={`text-xs ${copiedPath ? 'text-emerald-700' : 'text-rose-700'}`} aria-live="polite">{copyFeedback}</p>}
             {providerId && !providerError && (
-              <div className="grid min-h-[560px] overflow-hidden rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] lg:grid-cols-[250px_minmax(0,1fr)]">
+              <div className="grid min-h-0 overflow-hidden rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] lg:min-h-[560px] lg:grid-cols-[250px_minmax(0,1fr)]">
                 <aside className="min-w-0 border-b border-[var(--ui-border)] bg-[var(--ui-surface-muted)]/50 lg:border-b-0 lg:border-r" aria-label={zh ? '资源管理器' : 'Explorer'}>
                   <div className="flex h-10 items-center justify-between border-b border-[var(--ui-border)] px-3">
                     <span className="text-[10px] font-bold tracking-[0.12em] text-[var(--muted-text)]">{zh ? '资源管理器' : 'EXPLORER'}</span>
@@ -363,6 +366,46 @@ const StorageFilesPage: React.FC<StorageFilesPageProps> = ({ language, currentUs
                       <div className="flex items-center justify-center gap-2 px-4 py-12 text-sm text-[var(--muted-text)]"><Loader2 size={16} className="animate-spin" />{zh ? '正在读取目录…' : 'Loading folder…'}</div>
                     ) : !currentDirectory.loading && currentDirectory.loaded && currentDirectory.folders.length === 0 && currentDirectory.items.length === 0 ? (
                       <div className="px-4 py-14 text-center text-sm text-[var(--muted-text)]">{zh ? (selectedPrefix ? '此目录为空。' : '此 Bucket 中没有对象。') : (selectedPrefix ? 'This folder is empty.' : 'This bucket has no objects.')}</div>
+                    ) : isMobile ? (
+                      <div className="p-3" data-testid="storage-files-mobile-list">
+                        <MobileCardList>
+                          {currentDirectory.folders.map((folderPrefix) => {
+                            const folderName = folderPrefix.slice(selectedPrefix.length).replace(/\/$/, '') || folderPrefix;
+                            return (
+                              <MobileCard
+                                key={folderPrefix}
+                                onClick={() => openFolder(folderPrefix)}
+                                title={<span className="flex min-w-0 items-center gap-2"><Folder size={16} className="shrink-0 text-amber-600" /><span className="min-w-0 break-all">{folderName}</span></span>}
+                                badge={<span className="rounded bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600">{zh ? '目录' : 'Folder'}</span>}
+                              />
+                            );
+                          })}
+                          {currentDirectory.items.map((object) => {
+                            const fileName = object.object_key.slice(selectedPrefix.length) || object.object_key;
+                            const isSelected = selectedObjectKey === object.object_key;
+                            const configObject = isConfigObject(object.object_key);
+                            return (
+                              <MobileCard
+                                key={object.object_key}
+                                onClick={() => { setSelectedObjectKey(object.object_key); closePreview(); }}
+                                className={isSelected ? 'ring-2 ring-[var(--ui-accent)]/40' : ''}
+                                title={(
+                                  <span className="flex min-w-0 items-center gap-2">
+                                    <span className={`grid h-7 w-7 shrink-0 place-items-center rounded ${configObject ? 'bg-sky-50 text-sky-700' : 'bg-[var(--ui-surface-muted)] text-[var(--muted-text)]'}`}>{configObject ? <FileCode2 size={15} /> : <File size={15} />}</span>
+                                    <span className="min-w-0 break-all">{fileName}</span>
+                                  </span>
+                                )}
+                                subtitle={<span className="font-mono break-all">{object.s3_uri}</span>}
+                              >
+                                <MobileCardField label={zh ? '大小' : 'Size'} value={formatObjectSize(object.size)} />
+                                <MobileCardField label={zh ? '修改时间' : 'Modified'} value={formatDate(object.last_modified, zh)} />
+                              </MobileCard>
+                            );
+                          })}
+                        </MobileCardList>
+                        {currentDirectory.loading && currentDirectory.loaded && <p className="flex items-center justify-center gap-2 px-4 py-3 text-xs text-[var(--muted-text)]"><Loader2 size={13} className="animate-spin" />{zh ? '正在加载更多…' : 'Loading more…'}</p>}
+                        {currentDirectory.nextToken && <div className="pt-3 text-center"><button type="button" className="inline-flex min-h-[40px] items-center gap-1 rounded px-3 py-1.5 text-xs font-semibold text-[var(--ui-accent)] hover:bg-[var(--ui-surface-muted)] disabled:opacity-50" onClick={() => loadMore(selectedPrefix)} disabled={currentDirectory.loading}>{zh ? '加载更多文件' : 'Load more files'}</button></div>}
+                      </div>
                     ) : (
                       <>
                         <div className="sticky top-0 z-[1] grid grid-cols-[minmax(0,1fr)_90px_170px] gap-3 border-b border-[var(--ui-border)] bg-[var(--ui-surface-muted)]/80 px-4 py-2 text-[10px] font-semibold uppercase tracking-wide text-[var(--muted-text)] backdrop-blur">
@@ -402,12 +445,12 @@ const StorageFilesPage: React.FC<StorageFilesPageProps> = ({ language, currentUs
                           {isConfigObject(selectedObject.object_key) ? <FileCode2 size={17} className="shrink-0 text-sky-700" /> : <File size={17} className="shrink-0 text-[var(--muted-text)]" />}
                           <div className="min-w-0"><p className="truncate text-xs font-semibold text-[var(--ui-fg)]">{selectedObject.object_key.split('/').pop()}</p><p className="truncate font-mono text-[10px] text-[var(--muted-text)]" title={selectedObject.s3_uri}>{selectedObject.s3_uri}</p></div>
                         </div>
-                        <div className="flex shrink-0 items-center gap-2">
-                          <button type="button" className={secondaryActionBtnClass} onClick={() => void handleCopyPath(selectedObject.s3_uri)}>{copiedPath === selectedObject.s3_uri ? <CheckCircle2 size={14} /> : <Copy size={14} />}{zh ? '复制路径' : 'Copy path'}</button>
+                        <div className="flex w-full shrink-0 flex-wrap items-center gap-2 sm:w-auto">
+                          <button type="button" className={`${secondaryActionBtnClass} max-md:min-h-[40px]`} onClick={() => void handleCopyPath(selectedObject.s3_uri)}>{copiedPath === selectedObject.s3_uri ? <CheckCircle2 size={14} /> : <Copy size={14} />}{zh ? '复制路径' : 'Copy path'}</button>
                           {isConfigObject(selectedObject.object_key) ? (
                             <>
-                              <button type="button" className={secondaryActionBtnClass} onClick={() => void handlePreview(selectedObject)} disabled={!isAdmin || (preview?.loading === true && preview.objectKey === selectedObject.object_key)}>{preview?.loading && preview.objectKey === selectedObject.object_key ? <Loader2 size={14} className="animate-spin" /> : <Eye size={14} />}{zh ? '在线查看' : 'Preview'}</button>
-                              <button type="button" className={primaryActionBtnClass} onClick={() => void handleDownload(selectedObject)} disabled={!isAdmin || Boolean(downloadingKey)}>{downloadingKey === selectedObject.object_key ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}{zh ? '下载 CFG' : 'Download CFG'}</button>
+                              <button type="button" className={`${secondaryActionBtnClass} max-md:min-h-[40px]`} onClick={() => void handlePreview(selectedObject)} disabled={!isAdmin || (preview?.loading === true && preview.objectKey === selectedObject.object_key)}>{preview?.loading && preview.objectKey === selectedObject.object_key ? <Loader2 size={14} className="animate-spin" /> : <Eye size={14} />}{zh ? '在线查看' : 'Preview'}</button>
+                              <button type="button" className={`${primaryActionBtnClass} max-md:min-h-[40px]`} onClick={() => void handleDownload(selectedObject)} disabled={!isAdmin || Boolean(downloadingKey)}>{downloadingKey === selectedObject.object_key ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}{zh ? '下载 CFG' : 'Download CFG'}</button>
                             </>
                           ) : <span className="text-[10px] text-[var(--muted-text)]">{zh ? '此文件类型暂不支持在线查看或下载' : 'Preview and download are available for CFG snapshots'}</span>}
                         </div>

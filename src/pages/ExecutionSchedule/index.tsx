@@ -523,7 +523,7 @@ const ExecutionScheduleCoordinator: React.FC<ExecutionScheduleTabProps> = ({ lan
         subtitle={inspSubTab === 'history' ? (zh ? '查看和追溯自动化执行历史' : 'View and trace automation execution history') : (zh ? '创建指定时间范围内执行的一次性巡检计划' : 'Create one-time inspection plans within a specified time window')}
         actions={inspSubTab === 'history' ? <ActionButton onClick={fetchInspRuns} disabled={inspRunsLoading} icon={RotateCcw} iconClassName={inspRunsLoading ? 'animate-spin' : undefined} variant="accent" size="md">{zh ? '刷新记录' : 'Refresh'}</ActionButton> : undefined}
       />
-      <div className={`flex-1 min-h-0 overflow-auto px-6 py-5 space-y-4 ${inspSubTab === 'history' ? 'flex flex-col' : ''}`}>
+      <div className={`flex-1 min-h-0 overflow-auto px-3 py-3 sm:px-6 sm:py-5 space-y-4 ${inspSubTab === 'history' ? 'flex flex-col' : ''}`}>
         {inspSubTab === 'schedules' && (
           <div className="space-y-4">
             {showAddInspSchedule ? (
@@ -537,18 +537,18 @@ const ExecutionScheduleCoordinator: React.FC<ExecutionScheduleTabProps> = ({ lan
             ) : (
               <>
                 <ListToolbar className="flex-col items-stretch border border-black/5 bg-white p-3 shadow-sm sm:flex-row sm:items-center" leadingAction={<button type="button" onClick={() => setShowAddInspSchedule(true)} className="inline-flex min-h-9 items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-xs font-bold text-white shadow-sm transition hover:bg-blue-700 active:scale-[0.98]"><Plus size={15} />{zh ? '新建' : 'New'}</button>}>
-                  <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-2 2xl:flex-nowrap">
-                    <ListSearchInput language={language} aria-label={zh ? '搜索计划名称' : 'Search plan name'} className="max-w-[280px]" placeholder={zh ? '搜索计划名称...' : 'Search by name...'} value={nameFilterInput} onChange={(e) => setNameFilterInput(e.target.value)} onClear={() => setNameFilterInput('')} onSearch={() => { setInspSchedulePage(1); setSearchName(nameFilterInput); }} />
-                    <div className="flex shrink-0 items-center gap-1 rounded-lg bg-slate-100 p-1">
+                  <div className="flex min-w-0 flex-1 flex-wrap items-center justify-start sm:justify-end gap-2 2xl:flex-nowrap">
+                    <ListSearchInput language={language} aria-label={zh ? '搜索计划名称' : 'Search plan name'} className="w-full sm:w-auto sm:max-w-[280px]" placeholder={zh ? '搜索计划名称...' : 'Search by name...'} value={nameFilterInput} onChange={(e) => setNameFilterInput(e.target.value)} onClear={() => setNameFilterInput('')} onSearch={() => { setInspSchedulePage(1); setSearchName(nameFilterInput); }} />
+                    <div className="flex max-w-full shrink-0 items-center gap-1 overflow-x-auto rounded-lg bg-slate-100 p-1">
                       {TIME_RANGES.map(([range, z, e]) => (
-                        <button key={range} type="button" aria-pressed={timeRange === range} onClick={() => { setInspSchedulePage(1); setTimeRange(range); if (range !== 'custom') { setCustomStart(''); setCustomEnd(''); } }} className={`whitespace-nowrap rounded-md px-2.5 py-1.5 text-[13px] font-semibold transition-colors ${timeRange === range ? 'bg-white text-blue-700 shadow-sm' : 'text-slate-600 hover:bg-white/70 hover:text-blue-700'}`}>{zh ? z : e}</button>
+                        <button key={range} type="button" aria-pressed={timeRange === range} onClick={() => { setInspSchedulePage(1); setTimeRange(range); if (range !== 'custom') { setCustomStart(''); setCustomEnd(''); } }} className={`min-h-9 sm:min-h-0 whitespace-nowrap rounded-md px-2.5 py-1.5 text-[13px] font-semibold transition-colors ${timeRange === range ? 'bg-white text-blue-700 shadow-sm' : 'text-slate-600 hover:bg-white/70 hover:text-blue-700'}`}>{zh ? z : e}</button>
                       ))}
                     </div>
                     {timeRange === 'custom' && (
-                      <div className="flex min-w-0 items-center gap-1.5">
-                        <input type="datetime-local" aria-label={zh ? '开始时间' : 'Start time'} value={customStart} onChange={(e) => { setInspSchedulePage(1); setCustomStart(e.target.value); }} className="w-[190px] rounded-md border border-slate-200 px-2.5 py-2 text-[13px] font-mono text-slate-700 outline-none focus-visible:border-blue-500 focus-visible:ring-2 focus-visible:ring-blue-500/30" />
-                        <span className="shrink-0 text-slate-400 text-sm">—</span>
-                        <input type="datetime-local" aria-label={zh ? '结束时间' : 'End time'} value={customEnd} onChange={(e) => { setInspSchedulePage(1); setCustomEnd(e.target.value); }} className="w-[190px] rounded-md border border-slate-200 px-2.5 py-2 text-[13px] font-mono text-slate-700 outline-none focus-visible:border-blue-500 focus-visible:ring-2 focus-visible:ring-blue-500/30" />
+                      <div className="flex w-full sm:w-auto min-w-0 flex-wrap items-center gap-1.5">
+                        <input type="datetime-local" aria-label={zh ? '开始时间' : 'Start time'} value={customStart} onChange={(e) => { setInspSchedulePage(1); setCustomStart(e.target.value); }} className="w-full sm:w-[190px] rounded-md border border-slate-200 px-2.5 py-2 text-[13px] font-mono text-slate-700 outline-none focus-visible:border-blue-500 focus-visible:ring-2 focus-visible:ring-blue-500/30" />
+                        <span className="hidden sm:inline shrink-0 text-slate-400 text-sm">—</span>
+                        <input type="datetime-local" aria-label={zh ? '结束时间' : 'End time'} value={customEnd} onChange={(e) => { setInspSchedulePage(1); setCustomEnd(e.target.value); }} className="w-full sm:w-[190px] rounded-md border border-slate-200 px-2.5 py-2 text-[13px] font-mono text-slate-700 outline-none focus-visible:border-blue-500 focus-visible:ring-2 focus-visible:ring-blue-500/30" />
                       </div>
                     )}
                     <button type="button" onClick={() => { setInspSchedulePage(1); setNameFilterInput(''); setSearchName(''); setTimeRange('1d'); setCustomStart(''); setCustomEnd(''); }} className="min-h-10 rounded-md border border-slate-200 px-3 py-2 text-[13px] font-semibold text-slate-600 transition-colors hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/30">{zh ? '重置' : 'Reset'}</button>
@@ -586,10 +586,10 @@ const ExecutionScheduleCoordinator: React.FC<ExecutionScheduleTabProps> = ({ lan
       </div>
 
       {pendingOp && (
-        <div className="fixed inset-0 z-[120] flex items-center justify-center p-4" role="dialog" aria-modal="true">
+        <div className="fixed inset-0 z-[120] flex items-center justify-center p-2 sm:p-4" role="dialog" aria-modal="true">
           <button type="button" aria-label={zh ? '关闭审批窗口' : 'Close approval dialog'} className="absolute inset-0 bg-slate-950/50 backdrop-blur-sm" onClick={closePendingOp} />
-          <div className="relative w-full max-w-lg rounded-2xl border border-slate-200 bg-white shadow-2xl">
-            <div className={`flex items-center justify-between rounded-t-2xl border-b px-6 py-4 ${pendingOp.operation === 'DELETE' ? 'border-rose-100 bg-rose-50' : 'border-cyan-100 bg-cyan-50'}`}>
+          <div className="relative flex max-h-[92dvh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+            <div className={`shrink-0 flex items-center justify-between rounded-t-2xl border-b px-4 sm:px-6 py-4 ${pendingOp.operation === 'DELETE' ? 'border-rose-100 bg-rose-50' : 'border-cyan-100 bg-cyan-50'}`}>
               <div>
                 <h3 className={`text-sm font-bold ${pendingOp.operation === 'DELETE' ? 'text-rose-800' : 'text-cyan-900'}`}>
                   {pendingOp.operation === 'DELETE' ? (zh ? '删除执行计划审批' : 'Delete Schedule Approval') : pendingOp.operation === 'ENABLE' ? (zh ? '启用执行计划审批' : 'Enable Schedule Approval') : (zh ? '停用执行计划审批' : 'Disable Schedule Approval')}
@@ -598,7 +598,7 @@ const ExecutionScheduleCoordinator: React.FC<ExecutionScheduleTabProps> = ({ lan
               </div>
               <button type="button" className="rounded-lg px-2 py-1 text-slate-400 hover:bg-white/70 hover:text-slate-700 disabled:opacity-40" disabled={approvalStatus === 'sending' || opLoading} onClick={closePendingOp}>×</button>
             </div>
-            <div className="space-y-4 px-6 py-5 text-xs text-slate-700">
+            <div className="min-h-0 flex-1 overflow-y-auto space-y-4 px-4 sm:px-6 py-5 text-xs text-slate-700">
               <div className="rounded-xl border border-slate-100 bg-slate-50 p-3 font-mono text-[11px] text-slate-600">
                 <div>ID: {pendingOp.job.id}</div><div>{pendingOp.job.action_type} · {pendingOp.job.device_scope}</div><div>{pendingOp.job.scheduled_at || pendingOp.job.cron_expr}</div>
               </div>
@@ -628,7 +628,7 @@ const ExecutionScheduleCoordinator: React.FC<ExecutionScheduleTabProps> = ({ lan
               {approvalStatus === 'verified' && <div className="rounded-xl border border-emerald-100 bg-emerald-50 px-3 py-2 font-semibold text-emerald-800">{zh ? '审批验证通过。' : 'Approval verified.'}</div>}
               {approvalError && <div role="alert" className="rounded-xl bg-rose-50 px-3 py-2 text-rose-700">{approvalError}</div>}
             </div>
-            <div className="flex justify-end gap-2 border-t border-slate-100 px-6 py-4">
+            <div className="shrink-0 flex flex-wrap justify-end gap-2 border-t border-slate-100 px-4 sm:px-6 pt-3 pb-[calc(0.75rem+var(--safe-bottom))] sm:py-4">
               <button type="button" onClick={closePendingOp} disabled={approvalStatus === 'sending' || opLoading} className="rounded-xl border border-slate-200 px-4 py-2 font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-40">{zh ? '取消' : 'Cancel'}</button>
               <button type="button" onClick={executePendingOp} disabled={approvalStatus !== 'verified' || opLoading} className={`rounded-xl px-4 py-2 font-bold text-white disabled:cursor-not-allowed disabled:opacity-40 ${pendingOp.operation === 'DELETE' ? 'bg-rose-600 hover:bg-rose-700' : pendingOp.operation === 'ENABLE' ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-amber-600 hover:bg-amber-700'}`}>
                 {opLoading ? (zh ? '正在处理...' : 'Working...') : pendingOp.operation === 'DELETE' ? (zh ? '确认删除' : 'Confirm delete') : pendingOp.operation === 'ENABLE' ? (zh ? '确认启用' : 'Confirm enable') : (zh ? '确认停用' : 'Confirm disable')}

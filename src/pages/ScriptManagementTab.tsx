@@ -12,6 +12,8 @@ import { useEscapeClose } from '../hooks/useEscapeClose';
 import { fetchAllPaginatedItems } from '../utils/pagination';
 import { TEXTFSM_VENDOR_OPTIONS, getEditorSelection, getPlatformFamilyOption, getVendorOption, TEXTFSM_VERSION_LABELS } from './textfsmPlatformCatalog';
 import { TableActionHeader } from '../components/ui/TableActionColumn';
+import { useIsMobile } from '../hooks/useIsMobile';
+import { MobileCard, MobileCardField, MobileCardList } from '../components/ui/MobileCardList';
 
 interface Script {
   id: string; name: string; content: string; description: string; platform: string; category: string;
@@ -52,6 +54,7 @@ const PLATFORM_OPTIONS = [{ value: 'All', zh: '全部平台', en: 'All platforms
 
 const ScriptManagementTab: React.FC<{ language: string; showToast: (msg: string, type: 'success' | 'error' | 'info') => void; view?: 'scripts' | 'nsot' }> = ({ language, showToast, view = 'scripts' }) => {
   const zh = language === 'zh';
+  const isMobile = useIsMobile();
   const L = <T,>(a: T, b: T): T => (zh ? a : b);
   const location = useLocation();
   const scriptDomain: 'all' | 'network' | 'server' = location.pathname.endsWith('/network') ? 'network' : location.pathname.endsWith('/server') ? 'server' : 'all';
@@ -186,9 +189,9 @@ const ScriptManagementTab: React.FC<{ language: string; showToast: (msg: string,
         accent="#2563eb"
         compact={view === 'nsot'}
       />
-      <div className={`flex-1 overflow-y-auto px-6 no-scrollbar ${view === 'nsot' ? 'py-3 space-y-3' : 'py-5 space-y-6'}`}>
+      <div className={`flex-1 overflow-y-auto px-3 sm:px-6 no-scrollbar ${view === 'nsot' ? 'py-3 space-y-3' : 'py-4 sm:py-5 space-y-4 sm:space-y-6'}`}>
         <ListToolbar className="py-1" leadingAction={view === 'scripts' ? <ActionButton icon={Plus} variant="primary" size="md" onClick={() => { setModalMode('create'); setEditForm({ platform: scriptDomain === 'network' ? 'h3c_comware' : 'Linux', script_type: scriptDomain === 'network' ? 'cli' : 'shell', category: 'inspection', version: 'v1.0.0', status: 'draft' }); setIsModalOpen(true); }}>{L('新建', 'New')}</ActionButton> : undefined}>
-          <div className="relative min-w-[220px] max-w-md flex-1">
+          <div className="relative min-w-0 w-full sm:min-w-[220px] sm:max-w-md flex-1">
             <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={14} />
             <input type="search" aria-label={L('搜索操作名称、命令或描述', 'Search operation name, command, or description')} placeholder={L('搜索操作名称、命令或描述...', 'Search operation name, command, or description...')} value={searchQuery} onChange={(e) => { setSearchQuery(e.target.value); setCurrentPage(1); }} className="w-full rounded-xl border border-slate-200 bg-white py-2 pl-9 pr-3 text-xs text-slate-700 outline-none focus:border-blue-500 dark:border-white/10 dark:bg-slate-900 dark:text-white" />
           </div>
@@ -217,6 +220,53 @@ const ScriptManagementTab: React.FC<{ language: string; showToast: (msg: string,
           </div>
         )}
         {view === 'scripts' && (
+          isMobile ? (
+            <div>
+              {loading ? (
+                <div role="status" className="rounded-2xl border border-slate-100 bg-white px-4 py-10 text-center text-xs text-slate-400 italic">{L('正在加载脚本…', 'Loading scripts…')}</div>
+              ) : loadError ? (
+                <div role="alert" className="flex flex-col items-center gap-3 rounded-2xl border border-rose-100 bg-rose-50/60 px-4 py-8 text-center text-xs text-rose-700">
+                  <span>{loadError === 'auth' ? L('登录状态已失效，请重新登录。', 'Your session has expired. Please sign in again.') : loadError === 'permission' ? L('你没有查看操作脚本的权限。', 'You do not have permission to view operation scripts.') : L('脚本列表加载失败，请重试。', 'Failed to load scripts. Please retry.')}</span>
+                  <button type="button" onClick={() => void fetchScripts()} className="rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50">{L('重试', 'Retry')}</button>
+                </div>
+              ) : scripts.length > 0 ? (
+                <MobileCardList>
+                  {scripts.map((s) => {
+                    const isSys = s.submitter_name === 'system' || s.author === 'system';
+                    return (
+                      <MobileCard
+                        key={s.id}
+                        title={
+                          <span className="flex flex-wrap items-center gap-1.5">
+                            <span>{s.name}</span>
+                            {s.risk_level === 'high' && <span className="shrink-0 rounded-full border border-rose-500/30 bg-rose-500/10 px-2 py-0.5 text-[10px] font-bold text-rose-600">{L('高危', 'High Risk')}</span>}
+                            {s.risk_level === 'medium' && <span className="shrink-0 rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[10px] font-bold text-amber-600">{L('中危', 'Med Risk')}</span>}
+                          </span>
+                        }
+                        subtitle={<span className="font-mono">{s.id}</span>}
+                        badge={<span className={`inline-flex px-2 py-0.5 rounded-full text-[9px] font-bold uppercase border ${(STATUS_MAP[s.status] || STATUS_MAP.draft).cls}`}>{getStatusLabel(s.status)}</span>}
+                        actions={
+                          <ActionIconGroup label={L('脚本操作', 'Script actions')}>
+                            <ActionIconButton icon={Copy} label={L('克隆/复制为自定义脚本', 'Clone/Copy as custom script')} variant="accent" onClick={() => { setModalMode('create'); setEditForm({ ...s, id: `${s.id}_copy`, name: zh ? `${s.name} - 副本` : `${s.name} (Copy)`, status: 'draft', submitter_name: currentUser, approver_username: '', rejected_reason: '' }); setIsModalOpen(true); }} />
+                            <ActionIconButton icon={Pencil} label={L('编辑脚本', 'Edit script')} variant="accent" onClick={() => { setModalMode('edit'); setEditForm(s); setIsModalOpen(true); }} />
+                            <ActionIconButton icon={Trash2} label={isSys ? L('系统脚本不可删除', 'System script cannot be deleted') : L('删除脚本', 'Delete script')} variant="danger" disabled={isSys} onClick={() => { if (window.confirm(L('删除？', 'Delete?'))) void fetch(`/api/scripts/${s.id}`, { method: 'DELETE', headers: authHeaders(true) }).then(fetchScripts); }} />
+                          </ActionIconGroup>
+                        }
+                      >
+                        <MobileCardField label={L('适用平台', 'OS/Platform')} value={getPlatformLabel(s.platform)} />
+                        <MobileCardField label={L('分类', 'Category')} value={s.category === 'change' ? L('配置下发', 'Change') : s.category === 'standard' ? L('性能指标', 'Metric') : L('周期巡检', 'Inspection')} />
+                        <MobileCardField label={L('类型', 'Type')} value={<span className="uppercase font-mono">{s.script_type}</span>} />
+                        <MobileCardField label={L('提交人', 'Author')} value={s.submitter_name || s.author || 'system'} />
+                        {s.description && <MobileCardField label={L('描述', 'Description')} value={s.description} />}
+                      </MobileCard>
+                    );
+                  })}
+                </MobileCardList>
+              ) : (
+                <div className="rounded-2xl border border-slate-100 bg-white px-4 py-10 text-center text-xs text-slate-400 italic">{L('暂无匹配的脚本数据', 'No scripts found matching the filters')}</div>
+              )}
+            </div>
+          ) : (
           <div className="rounded-[24px] border border-slate-100 dark:border-white/5 overflow-hidden bg-white dark:bg-slate-900/20 shadow-lg">
             <div className="overflow-x-auto no-scrollbar">
               <DataTable unstyled exportConfig={{ filename: 'scripts', language: zh ? 'zh' : 'en', disabled: loading || scripts.length === 0, exportData: exportScripts }} className="nx-data-table text-left text-sm">
@@ -265,28 +315,29 @@ const ScriptManagementTab: React.FC<{ language: string; showToast: (msg: string,
               </DataTable>
             </div>
           </div>
+          )
         )}
       </div>
-      {view === 'scripts' && <div className="px-10 py-5 border-t border-slate-200/10"><Pagination currentPage={currentPage} totalItems={totalScripts} itemsPerPage={pageSize} onPageChange={setCurrentPage} onItemsPerPageChange={(sz) => { setPageSize(sz); setCurrentPage(1); }} language={language} /></div>}
+      {view === 'scripts' && <div className="px-3 sm:px-10 pt-3 pb-[calc(0.75rem+var(--safe-bottom))] sm:py-5 border-t border-slate-200/10"><Pagination currentPage={currentPage} totalItems={totalScripts} itemsPerPage={pageSize} onPageChange={setCurrentPage} onItemsPerPageChange={(sz) => { setPageSize(sz); setCurrentPage(1); }} language={language} /></div>}
       {isModalOpen && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center p-6">
+        <div className="fixed inset-0 z-[100] flex items-center justify-center p-0 sm:p-6">
           <div onClick={closeEditor} className="absolute inset-0 bg-black/60 backdrop-blur-sm" />
-          <div className="relative bg-white dark:bg-slate-900 shadow-2xl flex flex-col overflow-hidden border border-white/10 rounded-[32px] w-[1020px] max-w-full h-[760px] max-h-[92vh]">
-            <div className="px-10 py-5 border-b border-slate-100 dark:border-white/5 flex items-center justify-between shrink-0">
-              <div className="flex items-center gap-4">
-                <div className="flex gap-1.5 mr-2"><div className="w-3 h-3 rounded-full bg-red-500/80" /><div className="w-3 h-3 rounded-full bg-yellow-500/80" /><div className="w-3 h-3 rounded-full bg-green-500/80" /></div>
-                <h3 className="text-[15px] font-bold text-slate-800 dark:text-white flex items-center gap-3">
+          <div className="relative bg-white dark:bg-slate-900 shadow-2xl flex flex-col overflow-hidden border border-white/10 rounded-none sm:rounded-[32px] w-full max-w-[1020px] h-[100dvh] sm:h-[760px] max-h-[100dvh] sm:max-h-[92dvh]">
+            <div className="px-4 sm:px-10 pt-[calc(0.75rem+var(--safe-top))] pb-3 sm:py-5 border-b border-slate-100 dark:border-white/5 flex items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-2 sm:gap-4 min-w-0">
+                <div className="hidden sm:flex gap-1.5 mr-2"><div className="w-3 h-3 rounded-full bg-red-500/80" /><div className="w-3 h-3 rounded-full bg-yellow-500/80" /><div className="w-3 h-3 rounded-full bg-green-500/80" /></div>
+                <h3 className="text-[15px] font-bold text-slate-800 dark:text-white flex items-center gap-2 sm:gap-3 truncate">
                   {isReviewMode ? L('脚本审核', 'Review Script') : (modalMode === 'create' ? L('新建脚本', 'New Script') : L('脚本详情', 'Script Detail'))}
                   {modalMode === 'edit' && <span className={`px-2 py-0.5 rounded-md text-[9px] font-bold border ${(STATUS_MAP[editForm.status!] || STATUS_MAP.draft).cls}`}>{getStatusLabel(editForm.status!)}</span>}
                 </h3>
               </div>
               <button onClick={closeEditor} className="p-2 text-slate-400 hover:text-slate-800"><X size={20} /></button>
             </div>
-            <div className="flex-1 flex overflow-hidden">
-              <div className="w-[280px] p-8 border-r border-slate-100 dark:border-white/5 space-y-5 overflow-y-auto no-scrollbar">
+            <div className="flex-1 flex flex-col lg:flex-row overflow-y-auto lg:overflow-hidden">
+              <div className="w-full lg:w-[280px] p-4 sm:p-8 border-b lg:border-b-0 lg:border-r border-slate-100 dark:border-white/5 space-y-4 sm:space-y-5 lg:overflow-y-auto no-scrollbar shrink-0">
                 <div><label className={labelCls}>{L('脚本名称', 'NAME')}</label><input readOnly={isReadOnly} className={inputCls} value={editForm.name ?? ''} onChange={(e) => setEditForm({ ...editForm, name: e.target.value })} /></div>
                 <div><label className={labelCls}>{L('唯一标识', 'ID')}</label><input disabled={modalMode === 'edit' || isReadOnly} className={inputCls} value={editForm.id ?? ''} onChange={(e) => setEditForm({ ...editForm, id: e.target.value.replace(/[^a-zA-Z0-9_\-]/g, '') })} /></div>
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div><label className={labelCls}>{L('类型', 'TYPE')}</label><select disabled={isReadOnly} className={inputCls} value={editForm.script_type ?? 'shell'} onChange={(e) => setEditForm({ ...editForm, script_type: e.target.value })}>{SCRIPT_TYPE_OPTIONS.map(([v, z, e]) => <option key={v} value={v}>{zh ? z : e}</option>)}{editForm.script_type && !SCRIPT_TYPE_OPTIONS.some(([v]) => v === editForm.script_type) && <option value={editForm.script_type}>{editForm.script_type}</option>}</select></div>
                   <div><label className={labelCls}>{L('平台', 'OS')}</label><select disabled={isReadOnly} className={inputCls} value={editForm.platform ?? 'Linux'} onChange={(e) => setEditForm({ ...editForm, platform: e.target.value })}>{PLATFORM_OPTIONS.map((o) => <option key={o.value} value={o.value}>{zh ? o.zh : o.en}</option>)}{editForm.platform && !PLATFORM_OPTIONS.some((o) => o.value === editForm.platform) && <option value={editForm.platform}>{editForm.platform}</option>}</select></div>
                 </div>
@@ -294,23 +345,23 @@ const ScriptManagementTab: React.FC<{ language: string; showToast: (msg: string,
                 <div><label className={labelCls}>{L('描述信息', 'DESC')}</label><textarea readOnly={isReadOnly} className={`${inputCls} h-32 resize-none`} value={editForm.description ?? ''} onChange={(e) => setEditForm({ ...editForm, description: e.target.value })} /></div>
                 {editForm.rejected_reason && <section className="p-5 bg-rose-500/5 border border-rose-500/10 rounded-2xl"><label className={`${labelCls} text-rose-500`}><MessageSquare size={11} /> {L('驳回原因', 'REASON')}</label><p className="text-[12px] text-rose-600 leading-relaxed font-medium mt-2">{editForm.rejected_reason}</p></section>}
               </div>
-              <div className="flex-1 flex flex-col bg-slate-50/30 dark:bg-black/10">
-                <div className="h-10 bg-slate-100/50 dark:bg-black/20 border-b border-slate-200/50 flex items-center justify-between px-6 shrink-0">
+              <div className="flex-1 min-h-[360px] lg:min-h-0 flex flex-col bg-slate-50/30 dark:bg-black/10">
+                <div className="min-h-10 bg-slate-100/50 dark:bg-black/20 border-b border-slate-200/50 flex flex-wrap items-center justify-between gap-2 px-3 sm:px-6 py-2 shrink-0">
                   <div className="flex items-center gap-2 text-[10px] font-bold text-slate-500 uppercase"><Terminal size={14} className="text-[#2563eb]" />{L('编辑器', 'EDITOR')} / {editForm.script_type}</div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <button type="button" disabled={validating} onClick={() => void handleValidateScript(false)} className="px-3 py-1 bg-emerald-500/10 text-emerald-600 rounded-lg text-[10px] font-bold border border-emerald-500/20 flex items-center gap-1.5 disabled:opacity-50"><CheckCircle2 size={12} /> {validating ? L('校验中...', 'CHECKING...') : L('语法预检', 'SYNTAX CHECK')}</button>
                     <button type="button" onClick={() => setShowOutputChecker((c) => !c)} className={`px-3 py-1 rounded-lg text-[10px] font-bold border flex items-center gap-1.5 ${showOutputChecker ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-indigo-500/10 text-indigo-600 border-indigo-500/20'}`}><SearchCode size={12} /> {L('输出校验', 'OUTPUT CHECK')}</button>
                     {!isReadOnly && <button type="button" onClick={() => { if (!editForm.content) return; setEditForm({ ...editForm, content: editForm.content.split('\n').map((l) => l.trimEnd()).join('\n') }); showToast(L('格式已整理', 'Formatted'), 'info'); }} className="px-3 py-1 bg-[#2563eb]/10 text-[#2563eb] rounded-lg text-[10px] font-bold border border-[#2563eb]/20 flex items-center gap-1.5"><Wand2 size={12} /> {L('格式化', 'FORMAT')}</button>}
                   </div>
                 </div>
                 {editorRisk.level !== 'low' && (
-                  <div className={`mx-6 mt-3 flex items-start gap-2.5 rounded-xl border px-4 py-2.5 text-[12px] ${editorRisk.level === 'high' ? 'border-rose-500/30 bg-rose-500/10 text-rose-700' : 'border-amber-500/30 bg-amber-500/10 text-amber-700'}`}>
+                  <div className={`mx-3 sm:mx-6 mt-3 flex items-start gap-2.5 rounded-xl border px-4 py-2.5 text-[12px] ${editorRisk.level === 'high' ? 'border-rose-500/30 bg-rose-500/10 text-rose-700' : 'border-amber-500/30 bg-amber-500/10 text-amber-700'}`}>
                     <AlertCircle size={15} className="mt-0.5 shrink-0" />
                     <div><span className="font-bold">{editorRisk.level === 'high' ? L('高危命令静态检测告警：', 'High-risk command detected: ') : L('中危操作风险提示：', 'Medium-risk command notice: ')}</span><span>{editorRisk.findings.join('；')}</span></div>
                   </div>
                 )}
                 {validationResult && (
-                  <div className={`mx-6 mt-2.5 rounded-xl border px-4 py-2.5 text-[11px] ${validationResult.valid ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700' : 'border-rose-500/30 bg-rose-500/10 text-rose-700'}`}>
+                  <div className={`mx-3 sm:mx-6 mt-2.5 rounded-xl border px-4 py-2.5 text-[11px] ${validationResult.valid ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700' : 'border-rose-500/30 bg-rose-500/10 text-rose-700'}`}>
                     <div className="font-bold flex items-center gap-1.5">{validationResult.valid ? <CheckCircle2 size={13} /> : <XCircle size={13} />}<span>{validationResult.valid ? L('语法与输出契约校验通过', 'Syntax & output validation passed') : L('发现以下校验问题：', 'Validation issues found:')}</span></div>
                     {validationResult.syntax_errors.map((e, i) => <div key={`se-${i}`} className="mt-1">• {e}</div>)}
                     {validationResult.syntax_warnings.map((w, i) => <div key={`sw-${i}`} className="mt-1 text-amber-600">! {w}</div>)}
@@ -318,8 +369,8 @@ const ScriptManagementTab: React.FC<{ language: string; showToast: (msg: string,
                   </div>
                 )}
                 {showOutputChecker && (
-                  <div className="mx-6 mt-2.5 rounded-xl border border-indigo-200/70 bg-white dark:bg-slate-900/70 p-3.5 space-y-2.5 text-[11px]">
-                    <div className="grid grid-cols-2 gap-2">
+                  <div className="mx-3 sm:mx-6 mt-2.5 rounded-xl border border-indigo-200/70 bg-white dark:bg-slate-900/70 p-3.5 space-y-2.5 text-[11px]">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       <label className="flex flex-col gap-1"><span className="font-bold text-slate-500">{L('期望输出格式', 'Expected Format')}</span><select value={outputFormat} onChange={(e) => setOutputFormat(e.target.value as typeof outputFormat)} className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs"><option value="any">{L('任意文本', 'Any text')}</option><option value="key_value">{L('KEY=VALUE / KEY:VALUE 键值', 'Key-Value pairs')}</option><option value="json">{L('JSON 结构化对象', 'Valid JSON')}</option><option value="numeric">{L('纯数值指标', 'Numeric metric')}</option></select></label>
                       <label className="flex flex-col gap-1"><span className="font-bold text-slate-500">{L('正则断言（可选）', 'Regex (optional)')}</span><input value={outputRegex} onChange={(e) => setOutputRegex(e.target.value)} placeholder="OVERALL_STATUS=PASS" className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-mono" /></label>
                       <label className="flex flex-col gap-1"><span className="font-bold text-slate-500">{L('必须包含关键字（逗号分隔）', 'Must contain')}</span><input value={mustContain} onChange={(e) => setMustContain(e.target.value)} placeholder="OVERALL_STATUS, CPU_UTIL" className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs" /></label>
@@ -329,9 +380,9 @@ const ScriptManagementTab: React.FC<{ language: string; showToast: (msg: string,
                     <div className="flex justify-end"><button type="button" disabled={validating} onClick={() => void handleValidateScript(true)} className="rounded-lg bg-indigo-600 px-3.5 py-1.5 text-[11px] font-bold text-white hover:bg-indigo-700 disabled:opacity-50">{L('执行输出校验', 'Run Output Check')}</button></div>
                   </div>
                 )}
-                <textarea readOnly={isReadOnly} spellCheck={false} className={`flex-1 bg-transparent font-mono text-[13px] p-8 focus:outline-none resize-none leading-6 no-scrollbar ${isReadOnly ? 'text-slate-500 opacity-60' : 'text-slate-700 dark:text-slate-300'}`} value={editForm.content ?? ''} onChange={(e) => setEditForm({ ...editForm, content: e.target.value })} />
-                <div className="h-20 bg-white dark:bg-black/10 border-t border-slate-100 px-10 flex items-center justify-end gap-3 shrink-0">
-                  {isReviewMode ? (<><button onClick={() => setShowRejectPrompt(true)} className="px-10 py-2.5 bg-red-500/10 text-red-500 rounded-xl text-[12px] font-bold border border-red-500/20 hover:bg-red-500 hover:text-white uppercase">{L('驳回审核', 'REJECT')}</button><button onClick={() => void handleAction('released')} className="px-14 py-2.5 bg-green-600 text-white rounded-xl text-[12px] font-bold uppercase">{L('通过并发布', 'APPROVE')}</button></>) : isReadOnly ? (
+                <textarea readOnly={isReadOnly} spellCheck={false} className={`flex-1 min-h-[200px] bg-transparent font-mono text-[13px] p-4 sm:p-8 focus:outline-none resize-none leading-6 no-scrollbar ${isReadOnly ? 'text-slate-500 opacity-60' : 'text-slate-700 dark:text-slate-300'}`} value={editForm.content ?? ''} onChange={(e) => setEditForm({ ...editForm, content: e.target.value })} />
+                <div className="min-h-16 sm:h-20 bg-white dark:bg-black/10 border-t border-slate-100 px-4 sm:px-10 pt-3 pb-[calc(0.75rem+var(--safe-bottom))] sm:py-0 flex flex-wrap items-center justify-end gap-2 sm:gap-3 shrink-0">
+                  {isReviewMode ? (<><button onClick={() => setShowRejectPrompt(true)} className="px-6 sm:px-10 py-2.5 bg-red-500/10 text-red-500 rounded-xl text-[12px] font-bold border border-red-500/20 hover:bg-red-500 hover:text-white uppercase">{L('驳回审核', 'REJECT')}</button><button onClick={() => void handleAction('released')} className="px-8 sm:px-14 py-2.5 bg-green-600 text-white rounded-xl text-[12px] font-bold uppercase">{L('通过并发布', 'APPROVE')}</button></>) : isReadOnly ? (
                     <>
                       <button type="button" onClick={() => {
                         setModalMode('create'); const rootId = (editForm as any).parent_script_id || editForm.id || 'script';
@@ -339,10 +390,10 @@ const ScriptManagementTab: React.FC<{ language: string; showToast: (msg: string,
                         const nextVer = m ? `v${m[1]}.${m[2]}.${Number(m[3]) + 1}` : 'v1.0.1';
                         setEditForm({ ...editForm, id: `${rootId}_${nextVer.replace(/\./g, '_')}`, name: editForm.name || L('脚本', 'Script'), version: nextVer, parent_script_id: rootId, status: 'draft', submitter_name: currentUser, author: currentUser, approver_username: '', rejected_reason: '' } as any);
                         showToast(L('已克隆为可编辑草稿，请修改标识与内容后提交审核', 'Cloned as editable draft'), 'info');
-                      }} className="inline-flex items-center gap-1.5 px-6 py-2.5 bg-[#2563eb]/10 text-[#2563eb] rounded-xl text-[12px] font-bold border border-[#2563eb]/20"><Copy size={14} />{L('克隆为新版本', 'CLONE AS NEW VERSION')}</button>
-                      <button onClick={closeEditor} className="px-10 py-2.5 bg-slate-100 text-slate-500 rounded-xl text-[12px] font-bold uppercase">{L('关闭窗口', 'CLOSE')}</button>
+                      }} className="inline-flex items-center gap-1.5 px-5 sm:px-6 py-2.5 bg-[#2563eb]/10 text-[#2563eb] rounded-xl text-[12px] font-bold border border-[#2563eb]/20"><Copy size={14} />{L('克隆为新版本', 'CLONE AS NEW VERSION')}</button>
+                      <button onClick={closeEditor} className="px-6 sm:px-10 py-2.5 bg-slate-100 text-slate-500 rounded-xl text-[12px] font-bold uppercase">{L('关闭窗口', 'CLOSE')}</button>
                     </>
-                  ) : (<><button onClick={() => void handleAction('draft')} className="px-10 py-2.5 bg-slate-100 text-slate-500 rounded-xl text-[12px] font-bold uppercase">{L('保存草稿', 'DRAFT')}</button><button onClick={() => setShowConfirmModal(true)} className="px-14 py-2.5 bg-[#2563eb] text-white rounded-xl text-[12px] font-bold uppercase">{L('提交审核', 'SUBMIT')}</button></>)}
+                  ) : (<><button onClick={() => void handleAction('draft')} className="px-6 sm:px-10 py-2.5 bg-slate-100 text-slate-500 rounded-xl text-[12px] font-bold uppercase">{L('保存草稿', 'DRAFT')}</button><button onClick={() => setShowConfirmModal(true)} className="px-8 sm:px-14 py-2.5 bg-[#2563eb] text-white rounded-xl text-[12px] font-bold uppercase">{L('提交审核', 'SUBMIT')}</button></>)}
                 </div>
               </div>
             </div>

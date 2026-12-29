@@ -191,7 +191,7 @@ export const StaticPortImportModal: React.FC<StaticPortImportModalProps> = ({
     >
       <div
         onClick={e => e.stopPropagation()}
-        className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border shadow-2xl"
+        className="flex max-h-[92dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border shadow-2xl"
         style={ODF_STYLES.card}
       >
         <div className="flex items-center justify-between border-b px-5 py-3.5" style={ODF_STYLES.border}>
@@ -420,7 +420,7 @@ export const StaticPortImportModal: React.FC<StaticPortImportModalProps> = ({
                 style={ODF_STYLES.input}
               />
 
-              <div className="flex justify-end gap-2 pt-1">
+              <div className="flex justify-end gap-2 pt-1 pb-[env(safe-area-inset-bottom,0px)]">
                 <button
                   type="button"
                   disabled={submitting}

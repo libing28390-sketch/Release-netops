@@ -16,6 +16,8 @@ import { useCoreApp } from '../../../contexts/AppDomainContext';
 import { aiAdminText } from '../../../i18n/aiAdmin';
 import { useEscapeClose } from '../../../hooks/useEscapeClose';
 import { useFocusTrap } from '../../../hooks/useFocusTrap';
+import { useIsMobile } from '../../../hooks/useIsMobile';
+import { MobileCard, MobileCardField, MobileCardList } from '../../../components/ui/MobileCardList';
 
 import { TableActionCell, TableActionHeader } from '../../../components/ui/TableActionColumn';
 import type { TableExportData } from '../../../components/ui/TableExportMenu';
@@ -61,6 +63,7 @@ const getModelHealthStatusKey = (status?: string) => {
 };
 
 export const ModelManagementTab: React.FC = () => {
+  const isMobile = useIsMobile();
   const { language, showToast } = useCoreApp();
   const tx = (key: string, variables: Record<string, string | number> = {}) => aiAdminText(key, language, variables);
   const copy = language === 'zh' ? modelPageCopy.zh : modelPageCopy.en;
@@ -445,7 +448,7 @@ export const ModelManagementTab: React.FC = () => {
         ]}
       />
       <div role="search" aria-label={copy.filterAria} className="flex flex-wrap items-center gap-2">
-        <label className="relative flex min-w-[220px] max-w-sm flex-1 items-center">
+        <label className="relative flex w-full min-w-0 max-w-sm flex-1 items-center sm:w-auto sm:min-w-[220px]">
           <Search size={15} className="pointer-events-none absolute left-3 text-fg-subtle" aria-hidden="true" />
           <input
             type="search"
@@ -498,6 +501,57 @@ export const ModelManagementTab: React.FC = () => {
         <EmptyState icon={Boxes} title={copy.emptyTitle} description={copy.emptyBody} />
       ) : (
         <Panel aria-label={copy.modelsAria} className="overflow-hidden">
+          {isMobile ? (
+            <div className="p-3">
+              {visibleModels.length ? (
+                <MobileCardList>
+                  {visibleModels.map((m) => {
+                    const capabilityBadges = [
+                      m.stream_supported ? copy.capStream : null,
+                      m.thinking_supported ? copy.capThinking : null,
+                      m.tool_call_supported ? copy.capTools : null,
+                      m.json_supported ? copy.capJson : null,
+                    ].filter(Boolean) as string[];
+                    const providerName = providers.find((provider) => provider.id === m.provider_id)?.name || '—';
+                    return (
+                      <MobileCard
+                        key={m.id}
+                        title={(
+                          <span className="inline-flex flex-wrap items-center gap-1.5">
+                            <span>{m.name}</span>
+                            {m.is_default && (
+                              <StatusBadge tone="warning"><Star size={11} className="fill-current" aria-hidden="true" />{tx('ai.model.table.default')}</StatusBadge>
+                            )}
+                          </span>
+                        )}
+                        subtitle={<span className="font-mono">{m.model_code}</span>}
+                        badge={<StatusBadge tone={m.enabled ? 'success' : 'neutral'} dot>{m.enabled ? tx('ai.model.status.enabled') : tx('ai.model.status.disabled')}</StatusBadge>}
+                        actions={(
+                          <>
+                            <ActionIconButton icon={Pencil} label={language === 'zh' ? '编辑模型' : 'Edit model'} size="sm" variant="accent" className="min-h-[40px] min-w-[40px]" onClick={() => openEditModal(m)} />
+                            <ActionIconButton icon={Activity} label={checkingModelId === m.id ? tx('ai.model.health.checking') : tx('ai.model.health.checkAction')} size="sm" variant="accent" className="min-h-[40px] min-w-[40px]" disabled={!m.enabled || checkingModelId !== null} iconClassName={checkingModelId === m.id ? 'animate-spin' : undefined} onClick={() => void handleHealthCheck(m)} />
+                            <ActionIconButton icon={Star} label={tx('ai.model.action.setDefault')} size="sm" variant="accent" className="min-h-[40px] min-w-[40px]" onClick={() => void handleSetDefault(m)} />
+                            <ActionIconButton icon={Power} label={m.enabled ? tx('ai.model.action.disable') : tx('ai.model.action.enable')} size="sm" className="min-h-[40px] min-w-[40px]" onClick={() => void handleToggle(m)} />
+                            <ActionIconButton icon={Trash2} label={tx('ai.model.action.delete')} size="sm" variant="danger" className="min-h-[40px] min-w-[40px]" onClick={() => handleDelete(m.id)} />
+                          </>
+                        )}
+                      >
+                        <MobileCardField label={tx('ai.model.table.provider')} value={providerName} />
+                        <MobileCardField label={tx('ai.model.table.type')} value={<StatusBadge mono>{m.model_type}</StatusBadge>} />
+                        <MobileCardField label={copy.capabilities} value={capabilityBadges.length ? <span className="flex flex-wrap justify-end gap-1">{capabilityBadges.map((label) => <StatusBadge key={label}>{label}</StatusBadge>)}</span> : '—'} />
+                        <MobileCardField label={tx('ai.model.table.contextLength')} value={<span className="font-mono tabular-nums">{m.context_length.toLocaleString()}</span>} />
+                        <MobileCardField label={tx('ai.model.table.health')} value={<StatusBadge tone={getModelHealthTone(m.health_status)} dot>{tx(getModelHealthStatusKey(m.health_status))}</StatusBadge>} />
+                        <MobileCardField label={tx('ai.model.table.latency')} value={<span className="font-mono tabular-nums">{m.last_latency_ms == null ? '—' : `${m.last_latency_ms} ms`}</span>} />
+                        <MobileCardField label={tx('ai.model.table.inputCost')} value={<span className="font-mono tabular-nums">${(m.cost_input_per_1k || 0).toFixed(4)}</span>} />
+                      </MobileCard>
+                    );
+                  })}
+                </MobileCardList>
+              ) : (
+                <div className="py-10 text-center text-[13px] text-fg-muted">{copy.noMatch}</div>
+              )}
+            </div>
+          ) : (
           <DataTable unstyled exportConfig={{ filename: 'ai-models', language: language === 'zh' ? 'zh' : 'en', disabled: loading || filteredModels.length === 0, exportData: modelExportData }} className="w-full min-w-[1200px] border-collapse text-left text-[13px]">
             <thead>
               <tr className="border-b border-line bg-surface-muted text-xs font-medium text-fg-muted">
@@ -571,7 +625,8 @@ export const ModelManagementTab: React.FC = () => {
               })}
             </tbody>
           </DataTable>
-          {!visibleModels.length && <div className="border-t border-line px-4 py-10 text-center text-[13px] text-fg-muted">{copy.noMatch}</div>}
+          )}
+          {!isMobile && !visibleModels.length && <div className="border-t border-line px-4 py-10 text-center text-[13px] text-fg-muted">{copy.noMatch}</div>}
           <Pagination currentPage={page} totalItems={filteredModels.length} itemsPerPage={pageSize} onPageChange={setPage} onItemsPerPageChange={(size) => { setPageSize(size); setPage(1); }} language={language} alwaysVisible />
         </Panel>
       )}
@@ -628,12 +683,12 @@ export const ModelManagementTab: React.FC = () => {
             </label>
             <span className="text-xs text-fg-muted">{tx('ai.model.route.bulk.selected', { count: selectedScenes.size })}</span>
             <InfoTip label={copy.bulkInfoLabel}>{tx('ai.model.route.bulk.description')}</InfoTip>
-            <div className="ml-auto flex flex-wrap items-center gap-2">
+            <div className="flex w-full flex-wrap items-center gap-2 sm:ml-auto sm:w-auto">
               <select
                 aria-label={tx('ai.model.route.bulk.primary')}
                 value={bulkPrimaryModelId}
                 onChange={(event) => setBulkPrimaryModelId(event.target.value)}
-                className={cn(filterControlClass, 'min-w-[240px]')}
+                className={cn(filterControlClass, 'w-full min-w-0 sm:w-auto sm:min-w-[240px]')}
                 disabled={selectedScenes.size === 0 || bulkApplying}
               >
                 <option value="">{tx('ai.model.route.bulk.primaryPlaceholder')}</option>
@@ -643,7 +698,7 @@ export const ModelManagementTab: React.FC = () => {
                 aria-label={tx('ai.model.route.bulk.classification')}
                 value={bulkDataClassification}
                 onChange={(event) => setBulkDataClassification(event.target.value)}
-                className={cn(filterControlClass, 'min-w-[180px]')}
+                className={cn(filterControlClass, 'w-full min-w-0 sm:w-auto sm:min-w-[180px]')}
                 disabled={selectedScenes.size === 0 || bulkApplying}
               >
                 <option value="">{tx('ai.model.route.bulk.classificationPlaceholder')}</option>
@@ -772,14 +827,14 @@ export const ModelManagementTab: React.FC = () => {
       )}
       {/* Create / Edit Modal */}
       {showModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-          <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="ai-model-create-title" tabIndex={-1} className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl border border-line bg-surface shadow-xl">
-            <div className="border-b border-line px-6 py-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-2 sm:p-4">
+          <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="ai-model-create-title" tabIndex={-1} className="max-h-[92dvh] w-full max-w-lg overflow-y-auto rounded-xl border border-line bg-surface shadow-xl">
+            <div className="border-b border-line px-4 py-3.5 sm:px-6 sm:py-4">
               <h3 id="ai-model-create-title" className="text-base font-semibold text-fg">
                 {editingModelId ? (language === 'zh' ? '编辑模型配置' : 'Edit AI Model') : tx('ai.model.modal.title')}
               </h3>
             </div>
-            <form onSubmit={handleCreate} className="space-y-4 px-6 py-5">
+            <form onSubmit={handleCreate} className="space-y-4 px-4 pt-4 pb-[calc(1rem+var(--safe-bottom))] sm:px-6 sm:py-5">
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
                   <label htmlFor="ai-model-name" className={fieldLabelClass}>{tx('ai.model.modal.name')}</label>
@@ -823,7 +878,7 @@ export const ModelManagementTab: React.FC = () => {
                   </select>
                 </div>
               </div>
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <div>
                   <label htmlFor="ai-model-ctx" className={fieldLabelClass}>{tx('ai.model.table.contextLength')}</label>
                   <input id="ai-model-ctx" type="number" min={1024} value={contextLength} onChange={(e) => setContextLength(Number(e.target.value) || 64000)} className={cn(fieldInputClass, 'font-mono')} />
@@ -837,7 +892,7 @@ export const ModelManagementTab: React.FC = () => {
                   <input id="ai-model-priority" type="number" min={1} max={1000} value={priority} onChange={(e) => setPriority(Number(e.target.value) || 10)} className={cn(fieldInputClass, 'font-mono')} />
                 </div>
               </div>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
                   <label htmlFor="ai-model-cost-in" className={fieldLabelClass}>{language === 'zh' ? '输入成本 ($/1K tok)' : 'Input Cost ($/1K)'}</label>
                   <input id="ai-model-cost-in" type="number" step="0.0001" min={0} value={costInputPer1k} onChange={(e) => setCostInputPer1k(Number(e.target.value) || 0)} className={cn(fieldInputClass, 'font-mono')} />
@@ -847,7 +902,7 @@ export const ModelManagementTab: React.FC = () => {
                   <input id="ai-model-cost-out" type="number" step="0.0001" min={0} value={costOutputPer1k} onChange={(e) => setCostOutputPer1k(Number(e.target.value) || 0)} className={cn(fieldInputClass, 'font-mono')} />
                 </div>
               </div>
-              <fieldset className="grid grid-cols-2 gap-2 rounded-lg border border-line bg-surface-muted p-3">
+              <fieldset className="grid grid-cols-1 gap-2 rounded-lg border border-line bg-surface-muted p-3 sm:grid-cols-2">
                 <legend className="px-1 text-xs font-medium text-fg-muted">{copy.capabilities}</legend>
                 <label className="flex items-center gap-2 text-[13px] text-fg">
                   <input type="checkbox" checked={streamSupported} onChange={(e) => setStreamSupported(e.target.checked)} className={checkboxClass} />
@@ -870,9 +925,9 @@ export const ModelManagementTab: React.FC = () => {
                 <input type="checkbox" id="is_default" checked={isDefault} onChange={(e) => setIsDefault(e.target.checked)} className={checkboxClass} />
                 <label htmlFor="is_default" className="text-[13px] font-medium text-fg"> {tx('ai.model.modal.default')} </label>
               </div>
-              <div className="flex justify-end gap-2 border-t border-line pt-4">
-                <ActionButton type="button" size="md" onClick={() => { setShowModal(false); setEditingModelId(null); }}> {tx('ai.model.modal.cancel')} </ActionButton>
-                <ActionButton type="submit" variant="primary" size="md">
+              <div className="flex flex-col-reverse gap-2 border-t border-line pt-4 sm:flex-row sm:justify-end">
+                <ActionButton type="button" size="md" className="min-h-[40px] justify-center sm:min-h-0" onClick={() => { setShowModal(false); setEditingModelId(null); }}> {tx('ai.model.modal.cancel')} </ActionButton>
+                <ActionButton type="submit" variant="primary" size="md" className="min-h-[40px] justify-center sm:min-h-0">
                   {editingModelId ? (language === 'zh' ? '保存修改' : 'Save Changes') : tx('ai.model.modal.submit')}
                 </ActionButton>
               </div>

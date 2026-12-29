@@ -313,7 +313,7 @@ export const JobModal: React.FC<JobModalProps> = ({
         className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/45 p-2 sm:p-4"
         role="dialog" aria-modal="true" aria-labelledby="scheduled-job-form-title">
         <motion.div initial={{ opacity: 0, y: 10, scale: 0.985 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 8, scale: 0.985 }}
-          className="flex max-h-[min(860px,calc(100dvh-1rem))] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl sm:max-h-[min(860px,calc(100dvh-2rem))] sm:rounded-3xl">
+          className="flex max-h-[92dvh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl sm:max-h-[min(860px,calc(100dvh-2rem))] sm:rounded-3xl">
           <div className="h-1 shrink-0 bg-gradient-to-r from-cyan-500 via-sky-500 to-blue-600" />
           <div className="flex shrink-0 items-center justify-between border-b border-slate-200/80 bg-white px-5 py-3.5 sm:px-6">
             <div className="flex items-center gap-3.5">
@@ -587,7 +587,7 @@ export const JobModal: React.FC<JobModalProps> = ({
                         ))}
                       </div>
                     </div>
-                    <div className="grid grid-cols-5 gap-2">
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
                       {cronFields.map((val, idx) => (
                         <div key={idx} className="space-y-1">
                           <input type="text" value={val} onChange={(e) => updateCronField(idx, e.target.value)} placeholder="*"
@@ -731,7 +731,7 @@ export const JobModal: React.FC<JobModalProps> = ({
                 </div>
               </div>
             </div>
-            <FormActionBar className="shrink-0 !flex-col !items-center !justify-between !gap-2 !border-slate-200 !bg-white !px-3 !py-3 sm:!flex-row sm:!px-4">
+            <FormActionBar className="shrink-0 !flex-col !items-center !justify-between !gap-2 !border-slate-200 !bg-white !px-3 !pt-3 !pb-[calc(0.75rem+var(--safe-bottom))] sm:!flex-row sm:!px-4 sm:!py-3">
               <div className="text-xs text-slate-500" aria-live="polite">
                 {deviceLoadStatus === 'error' ? (zh ? '设备清单加载失败，请重试。' : 'Inventory failed to load. Retry.')
                   : deviceLoadStatus !== 'loaded' ? (zh ? '设备清单加载中…' : 'Loading device inventory…')

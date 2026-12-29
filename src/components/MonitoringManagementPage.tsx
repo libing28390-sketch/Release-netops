@@ -197,7 +197,7 @@ const StatusFilterSelect: React.FC<{ zh: boolean; value: 'all' | 'enabled' | 'di
   </select>
 );
 const ModalBackdrop: React.FC<{ closeLabel: string; onClose: () => void; children: React.ReactNode }> = ({ closeLabel, onClose, children }) => (
-  <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/35 p-4">
+  <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/35 p-2 sm:p-4">
     <button type="button" aria-label={closeLabel} onClick={onClose} className="absolute inset-0 cursor-default" />
     {children}
   </div>
@@ -207,7 +207,7 @@ const MonitoringManagementPage: React.FC<MonitoringManagementPageProps> = ({ lan
   const zh = language === 'zh';
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const collectorLoadInFlight = useRef(false);
+  const loadController = useRef<AbortController | null>(null);
   const [modules, setModules] = useState<ModuleRow[]>([]);
   const [variants, setVariants] = useState<VariantRow[]>([]);
   const [collectors, setCollectors] = useState<CollectorRow[]>([]);
@@ -237,34 +237,50 @@ const MonitoringManagementPage: React.FC<MonitoringManagementPageProps> = ({ lan
 
   const load = useCallback(async (options: { silent?: boolean } = {}) => {
     const isCol = mode === 'collectors', silent = options.silent === true && isCol;
-    if (isCol && collectorLoadInFlight.current) return;
-    if (isCol) collectorLoadInFlight.current = true;
+    if (silent && loadController.current) return;
+    loadController.current?.abort();
+    const controller = new AbortController();
+    loadController.current = controller;
+    const { signal } = controller;
+    const read = (path: string) => request(path, { signal });
     if (!silent) { setLoading(true); setError(''); }
     try {
       if (mode === 'modules') {
-        const [m, v] = await Promise.all([request('/api/monitoring/modules'), request('/api/monitoring/module-variants')]);
+        const [m, v] = await Promise.all([read('/api/monitoring/modules'), read('/api/monitoring/module-variants')]);
+        if (signal.aborted) return;
         setModules(Array.isArray(m?.items) ? m.items : []); setVariants(Array.isArray(v?.items) ? v.items : []);
       } else if (isCol) {
-        const p = await request('/api/monitoring/collectors');
+        const p = await read('/api/monitoring/collectors');
+        if (signal.aborted) return;
         setCollectors(Array.isArray(p?.items) ? p.items : []); setError('');
       } else if (mode === 'plans') {
-        const [p, opt, m, v] = await Promise.all([request('/api/monitoring/collection-plans'), request('/api/collection-plans/bulk-options'), request('/api/monitoring/modules'), request('/api/monitoring/module-variants')]);
+        const [p, opt, m, v] = await Promise.all([read('/api/monitoring/collection-plans'), read('/api/collection-plans/bulk-options'), read('/api/monitoring/modules'), read('/api/monitoring/module-variants')]);
+        if (signal.aborted) return;
         setPlans(Array.isArray(p?.items) ? p.items : []); setModules(Array.isArray(m?.items) ? m.items : []); setVariants(Array.isArray(v?.items) ? v.items : []);
         const d = opt?.data || opt || {};
         setScopeOptions({ sites: Array.isArray(d.sites) ? d.sites : [], roles: Array.isArray(d.roles) ? d.roles : [], categories: Array.isArray(d.categories) ? d.categories : [], platforms: Array.isArray(d.platforms) ? d.platforms : [] });
       } else {
-        setHealth(await request('/api/monitoring/collection-health'));
+        const result = await read('/api/monitoring/collection-health');
+        if (signal.aborted) return;
+        setHealth(result);
       }
     } catch (r) {
+      if (signal.aborted) return;
       const st = typeof r === 'object' && r !== null && 'status' in r ? Number((r as { status?: unknown }).status) : undefined;
+      if (st === 401 || st === 403) { setCollectors([]); setPlans([]); setModules([]); setVariants([]); setHealth({}); }
       setError(st === 401 ? (zh ? '登录状态已失效，请重新登录。' : 'Your session has expired. Sign in again.') : st === 403 ? (zh ? '没有查看此监控数据的权限。' : 'You do not have permission to view this monitoring data.') : r instanceof Error ? r.message : String(r));
     } finally {
-      if (!silent) setLoading(false);
-      if (isCol) collectorLoadInFlight.current = false;
+      if (loadController.current === controller) {
+        loadController.current = null;
+        if (!silent) setLoading(false);
+      }
     }
   }, [mode, request, zh]);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    void load();
+    return () => { loadController.current?.abort(); loadController.current = null; };
+  }, [load]);
   useEffect(() => {
     if (mode !== 'collectors') return;
     const t = window.setInterval(() => { if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return; void load({ silent: true }); }, 30_000);
@@ -455,9 +471,9 @@ const PlanSection: React.FC<PlanSectionProps> = ({
           </div>
         </div>
         <div className="rounded-2xl border border-slate-200 bg-white shadow-sm">
-          <div className="overflow-x-auto lg:overflow-visible">
+          <div className="nx-scroll-hint-x overflow-x-auto lg:overflow-visible">
           <div className={`grid ${cols} items-center gap-3 rounded-t-2xl border-b border-slate-100 bg-slate-50 px-5 py-3 text-[11px] font-bold tracking-wide text-slate-500`}>
-            {([['计划名称', 'Plan'], ['目标范围', 'Target Scope'], ['模块数', 'Modules'], ['状态', 'Status'], ['校验结果', 'Validation'], ['最近更新', 'Updated']] as const).map(([z, e]) => <span key={e} className="whitespace-nowrap">{zh ? z : e}</span>)}
+            {([['计划名称', 'Plan'], ['目标范围', 'Target Scope'], ['模块数', 'Modules'], ['状态', 'Status'], ['校验结果', 'Validation'], ['最近更新', 'Updated']] as const).map(([z, e], colIdx) => <span key={e} className={`${colIdx === 0 ? 'nx-mobile-sticky-col -ml-5 pl-5 pr-2 ' : ''}whitespace-nowrap`}>{zh ? z : e}</span>)}
             <span className="whitespace-nowrap text-right">{zh ? '操作' : 'Actions'}</span>
           </div>
           {loading && <div className="flex items-center justify-center gap-2 p-10 text-xs text-slate-400"><RefreshCw size={14} className="animate-spin" />{zh ? '正在加载计划…' : 'Loading plans…'}</div>}
@@ -473,7 +489,7 @@ const PlanSection: React.FC<PlanSectionProps> = ({
             return (
               <div key={plan.id} className="border-b border-slate-100 last:border-0">
                 <div className={`grid ${cols} items-center gap-3 px-5 py-4 transition hover:bg-cyan-50/30`}>
-                  <div className="min-w-0">
+                  <div className="nx-mobile-sticky-col -ml-5 min-w-0 pl-5 pr-2">
                     <button type="button" onClick={() => void viewPlan(plan)} className="block max-w-full truncate text-left text-sm font-bold text-slate-900 hover:text-cyan-700" title={String(row[0])}>{String(row[0])}</button>
                     {String(row[1] || '') && <div className="mt-0.5 truncate text-xs text-slate-500" title={String(row[1])}>{String(row[1])}</div>}
                   </div>
@@ -535,7 +551,7 @@ const PlanSection: React.FC<PlanSectionProps> = ({
       </section>
       {planEditorOpen && (
         <ModalBackdrop closeLabel={zh ? '关闭编辑器' : 'Close editor'} onClose={resetPlanForm}>
-          <form onSubmit={savePlan} className="relative z-10 flex max-h-[min(860px,calc(100vh-2rem))] w-full max-w-3xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
+          <form onSubmit={savePlan} className="relative z-10 flex max-h-[min(860px,92dvh)] w-full max-w-3xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
             <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
               <div><div className="flex items-center gap-2"><Database size={17} className="text-cyan-600" /><h2 className="text-base font-bold text-slate-900">{editingPlanId ? (zh ? '编辑采集计划' : 'Edit collection plan') : (zh ? '新建例外计划' : 'New exception plan')}</h2></div><p className="mt-1 text-xs text-slate-500">{zh ? '设置采集目标、模块和执行周期' : 'Set collection targets, modules, and schedule'}</p></div>
               <button type="button" onClick={resetPlanForm} className="rounded-lg p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-700"><X size={18} /></button>
@@ -602,7 +618,7 @@ const PlanSection: React.FC<PlanSectionProps> = ({
               {planFormError && <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">{planFormError}</div>}
               <details className="rounded-xl border border-slate-200 bg-slate-50 p-3"><summary className="cursor-pointer text-xs font-bold text-slate-600">{zh ? '高级配置预览（只读）' : 'Advanced config preview (read-only)'}</summary><pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-white p-3 font-mono text-[10px] leading-5 text-slate-600">{JSON.stringify({ modules: planModuleEntries.map((m) => ({ ...m, interval: m.interval ? `${m.interval}s` : '', scrape_timeout: m.scrape_timeout ? `${m.scrape_timeout}s` : '' })), ...(serializeTargetScope() ? { target_scope: serializeTargetScope() } : {}) }, null, 2)}</pre></details>
             </div>
-            <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-white px-6 py-4">
+            <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-white px-6 pt-4 pb-[calc(1rem+var(--safe-bottom))]">
               <button type="button" onClick={resetPlanForm} className="rounded-xl border border-slate-200 px-4 py-2.5 text-xs font-bold text-slate-600 hover:bg-slate-50">{zh ? '取消' : 'Cancel'}</button>
               <button type="submit" className="inline-flex items-center gap-2 rounded-xl bg-cyan-600 px-4 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-cyan-700"><Save size={14} />{editingPlanId ? (zh ? '保存修改' : 'Save changes') : (zh ? '创建计划' : 'Create plan')}</button>
             </div>
@@ -611,13 +627,13 @@ const PlanSection: React.FC<PlanSectionProps> = ({
       )}
       {planPreview && (
         <ModalBackdrop closeLabel={zh ? '关闭详情' : 'Close details'} onClose={closePlanPreview}>
-          <div role="dialog" aria-modal="true" className="relative z-10 flex max-h-[min(860px,calc(100vh-2rem))] w-full max-w-3xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
+          <div role="dialog" aria-modal="true" className="relative z-10 flex max-h-[min(860px,92dvh)] w-full max-w-3xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
             <div className="flex items-start justify-between border-b border-slate-200 px-6 py-4">
               <div><p className="text-xs font-semibold text-cyan-700">{zh ? '采集计划详情' : 'Collection plan details'}</p><h2 className="mt-1 text-lg font-bold text-slate-900">{planPreview.name}</h2><p className="mt-1 text-xs text-slate-500">{zh ? '只读查看；字段与编辑计划保持一致。' : 'Read-only view; fields match the editor.'}</p></div>
               <button type="button" onClick={closePlanPreview} className="rounded-lg p-2 text-slate-400 hover:bg-slate-100"><X size={18} /></button>
             </div>
             <div className="min-h-0 flex-1 overflow-y-auto p-6"><PlanReadOnlyFields plan={planPreview} zh={zh} /></div>
-            <div className="flex justify-end gap-2 border-t border-slate-200 px-6 py-4"><button type="button" onClick={() => { closePlanPreview(); editPlan(planPreview); }} className="inline-flex items-center gap-2 rounded-xl bg-cyan-600 px-4 py-2.5 text-xs font-bold text-white"><Pencil size={14} />{zh ? '编辑计划' : 'Edit plan'}</button></div>
+            <div className="flex justify-end gap-2 border-t border-slate-200 px-6 pt-4 pb-[calc(1rem+var(--safe-bottom))]"><button type="button" onClick={() => { closePlanPreview(); editPlan(planPreview); }} className="inline-flex items-center gap-2 rounded-xl bg-cyan-600 px-4 py-2.5 text-xs font-bold text-white"><Pencil size={14} />{zh ? '编辑计划' : 'Edit plan'}</button></div>
           </div>
         </ModalBackdrop>
       )}
@@ -646,13 +662,13 @@ const CollectionHealthSection: React.FC<{ zh: boolean; health: HealthPayload; lo
         </div>
         <div className="ml-auto"><TableExportMenu filename="monitoring-collection-health" language={zh ? 'zh' : 'en'} disabled={loading || items.length === 0} exportData={exportData} /></div>
       </div>
-      <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-sm">
-        <div className={`${gridCols} border-b border-slate-100 bg-slate-50 px-5 py-3 text-[10px] font-bold uppercase tracking-wide text-slate-500`}>{exportData.headers.map((h) => <span key={h}>{h}</span>)}</div>
+      <div className="nx-scroll-hint-x overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-sm">
+        <div className={`${gridCols} border-b border-slate-100 bg-slate-50 px-5 py-3 text-[10px] font-bold uppercase tracking-wide text-slate-500`}>{exportData.headers.map((h, colIdx) => <span key={h} className={colIdx === 0 ? 'nx-mobile-sticky-col -ml-5 pl-5 pr-2' : undefined}>{h}</span>)}</div>
         {loading && <div className="p-10 text-center text-xs text-slate-400">{zh ? '正在加载采集健康…' : 'Loading collection health…'}</div>}
         {!loading && items.length === 0 && <EmptyState zh={zh} label={zh ? '暂无采集分配数据。' : 'No collection assignments.'} />}
         {!loading && pageItems.map((item) => {
           const row = buildMonitoringHealthExportData([item], zh, displayStatus, formatPlanDate).rows[0];
-          return <div key={item.assignment_id} className={`${gridCols} items-center border-b border-slate-100 px-5 py-4 last:border-0 hover:bg-cyan-50/30`}>{row.map((v, i) => <div key={i} className="truncate text-xs text-slate-600" title={String(v)}>{i < 2 ? <span className={`inline-flex rounded-full border px-2 py-1 text-[10px] font-bold ${statusTone(i === 0 ? item.device_health : item.status)}`}>{String(v)}</span> : String(v)}</div>)}</div>;
+          return <div key={item.assignment_id} className={`${gridCols} items-center border-b border-slate-100 px-5 py-4 last:border-0 hover:bg-cyan-50/30`}>{row.map((v, i) => <div key={i} className={`${i === 0 ? 'nx-mobile-sticky-col -ml-5 pl-5 pr-2 ' : ''}truncate text-xs text-slate-600`} title={String(v)}>{i < 2 ? <span className={`inline-flex rounded-full border px-2 py-1 text-[10px] font-bold ${statusTone(i === 0 ? item.device_health : item.status)}`}>{String(v)}</span> : String(v)}</div>)}</div>;
         })}
         {items.length > 0 && <Pagination currentPage={page} totalItems={items.length} itemsPerPage={pageSize} onPageChange={setPage} onItemsPerPageChange={(s) => { setPageSize(s); setPage(1); }} language={zh ? 'zh' : 'en'} itemLabel={zh ? '条采集分配' : 'assignments'} />}
       </div>
@@ -804,8 +820,8 @@ const ModuleCatalogSection: React.FC<{ zh: boolean; modules: ModuleRow[]; varian
           <TableExportMenu filename="monitoring-module-catalog" language={zh ? 'zh' : 'en'} disabled={loading || visibleModules.length === 0} exportData={moduleExportData} />
         </div>
       </div>
-      <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-sm">
-        <div className={`grid ${cols} gap-3 border-b border-slate-100 bg-slate-50 px-5 py-3 text-[10px] font-bold uppercase tracking-wide text-slate-500`}>{moduleExportData.headers.map((h) => <span key={h}>{h}</span>)}<span className="text-right">{zh ? '操作' : 'Actions'}</span></div>
+      <div className="nx-scroll-hint-x overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-sm">
+        <div className={`grid ${cols} gap-3 border-b border-slate-100 bg-slate-50 px-5 py-3 text-[10px] font-bold uppercase tracking-wide text-slate-500`}>{moduleExportData.headers.map((h, colIdx) => <span key={h} className={colIdx === 0 ? 'nx-mobile-sticky-col -ml-5 pl-5 pr-2' : undefined}>{h}</span>)}<span className="text-right">{zh ? '操作' : 'Actions'}</span></div>
         {loading && <div className="p-10 text-center text-xs text-slate-400">{zh ? '正在加载模块…' : 'Loading modules…'}</div>}
         {!loading && modules.length === 0 && <EmptyState zh={zh} label={zh ? '还没有模块，点击“新建模块”。' : 'No modules yet. Create one to get started.'} />}
         {!loading && modules.length > 0 && visibleModules.length === 0 && <EmptyState zh={zh} label={zh ? '没有匹配当前筛选条件的模块。' : 'No modules match the current filters.'} />}
@@ -813,7 +829,7 @@ const ModuleCatalogSection: React.FC<{ zh: boolean; modules: ModuleRow[]; varian
           const row = buildMonitoringModuleExportData([m], variants, zh).rows[0];
           return (
             <div key={m.id} className={`grid ${cols} items-center gap-3 border-b border-slate-100 px-5 py-4 last:border-0 hover:bg-cyan-50/30`}>
-              {row.map((v, i) => <div key={i} className="truncate text-xs text-slate-600" title={String(v)}>{i === 6 ? <span className={`inline-flex rounded-full border px-2 py-1 text-[10px] font-bold ${enabled(m.enabled) ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-slate-200 bg-slate-100 text-slate-500'}`}>{String(v)}</span> : String(v)}</div>)}
+              {row.map((v, i) => <div key={i} className={`${i === 0 ? 'nx-mobile-sticky-col -ml-5 pl-5 pr-2 ' : ''}truncate text-xs text-slate-600`} title={String(v)}>{i === 6 ? <span className={`inline-flex rounded-full border px-2 py-1 text-[10px] font-bold ${enabled(m.enabled) ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-slate-200 bg-slate-100 text-slate-500'}`}>{String(v)}</span> : String(v)}</div>)}
               <div className="flex flex-nowrap items-center justify-end gap-1">
                 <button type="button" aria-label={zh ? '查看模块' : 'View module'} title={zh ? '查看模块' : 'View module'} onClick={() => { setSelectedId(m.id); setDetailOpen(true); }} className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:border-cyan-300 hover:text-cyan-700"><Eye size={15} /></button>
                 <button type="button" aria-label={zh ? '编辑模块' : 'Edit module'} title={zh ? '编辑模块' : 'Edit module'} onClick={() => openEdit(m)} className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:border-cyan-300 hover:text-cyan-700"><Pencil size={15} /></button>
@@ -827,7 +843,7 @@ const ModuleCatalogSection: React.FC<{ zh: boolean; modules: ModuleRow[]; varian
       </div>
       {editorOpen && (
         <ModalBackdrop closeLabel={zh ? '关闭模块编辑器' : 'Close module editor'} onClose={closeEditor}>
-          <form onSubmit={saveModule} className="relative z-10 flex max-h-[min(900px,calc(100vh-2rem))] w-full max-w-5xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
+          <form onSubmit={saveModule} className="relative z-10 flex max-h-[min(900px,92dvh)] w-full max-w-5xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
             <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
               <div><h2 className="text-base font-bold text-slate-900">{editingId ? (zh ? '编辑采集模块' : 'Edit module') : (zh ? '新建采集模块' : 'New module')}</h2><p className="mt-1 text-xs text-slate-500">{zh ? '模块定义采集能力，采集版本定义具体实现。' : 'Modules define capabilities; variants define implementations.'}</p></div>
               <button type="button" onClick={closeEditor} className="rounded-lg p-2 text-slate-400 hover:bg-slate-100"><X size={18} /></button>
@@ -880,7 +896,7 @@ const ModuleCatalogSection: React.FC<{ zh: boolean; modules: ModuleRow[]; varian
       )}
       {detailOpen && selectedModule && (
         <ModalBackdrop closeLabel={zh ? '关闭模块详情' : 'Close module details'} onClose={() => setDetailOpen(false)}>
-          <div role="dialog" aria-modal="true" className="relative z-10 flex max-h-[min(860px,calc(100vh-2rem))] w-full max-w-3xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
+          <div role="dialog" aria-modal="true" className="relative z-10 flex max-h-[min(860px,92dvh)] w-full max-w-3xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
             <div className="flex items-start justify-between border-b border-slate-200 px-6 py-4">
               <div><p className="text-xs font-semibold text-cyan-700">{zh ? '模块详情' : 'Module details'}</p><h2 className="mt-1 text-lg font-bold text-slate-900">{selectedModule.display_name}</h2><p className="mt-1 font-mono text-xs text-slate-500">{selectedModule.module_key}</p></div>
               <button type="button" onClick={() => setDetailOpen(false)} className="rounded-lg p-2 text-slate-400 hover:bg-slate-100"><X size={18} /></button>
@@ -928,7 +944,7 @@ const VariantManagerModal: React.FC<{
 
   return (
     <ModalBackdrop closeLabel={zh ? '关闭采集版本管理' : 'Close variant manager'} onClose={onClose}>
-      <div role="dialog" aria-modal="true" className="relative z-10 flex max-h-[min(900px,calc(100vh-2rem))] w-full max-w-6xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
+      <div role="dialog" aria-modal="true" className="relative z-10 flex max-h-[min(900px,92dvh)] w-full max-w-6xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
         <div className="flex items-start justify-between border-b border-slate-200 px-6 py-4">
           <div><p className="text-xs font-semibold text-cyan-700">{zh ? '采集版本管理' : 'Collection variant manager'}</p><h2 className="mt-1 text-lg font-bold text-slate-900">{module.display_name}</h2><p className="mt-1 font-mono text-xs text-slate-500">{module.module_key}</p></div>
           <button type="button" onClick={onClose} className="rounded-lg p-2 text-slate-400 hover:bg-slate-100"><X size={18} /></button>
@@ -1248,7 +1264,7 @@ const CollectorManagementSection: React.FC<{ zh: boolean; collectors: CollectorR
       {errorMessage && <div role="alert" className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700"><CircleAlert size={16} className="mt-0.5 shrink-0" /><span>{errorMessage}</span></div>}
       <StorageProtectionSettingsCard zh={zh} apiRequest={apiRequest} />
       <ListToolbar className="flex-col items-stretch rounded-2xl border border-slate-200 bg-white p-3 shadow-sm sm:flex-row sm:items-center" leadingAction={<button type="button" onClick={openCreate} className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-bold text-white hover:bg-blue-700"><Plus size={15} />{zh ? '新建' : 'New'}</button>}>
-        <ListSearchInput language={zh ? 'zh' : 'en'} className="max-w-[320px]" aria-label={zh ? '搜索名称、编码、站点或状态' : 'Search name, code, site, or status'} value={search} onChange={(e) => setSearch(e.target.value)} onClear={() => setSearch('')} placeholder={zh ? '搜索名称、编码、站点或状态' : 'Search name, code, site, or status'} />
+        <ListSearchInput language={zh ? 'zh' : 'en'} className="w-full sm:max-w-[320px]" aria-label={zh ? '搜索名称、编码、站点或状态' : 'Search name, code, site, or status'} value={search} onChange={(e) => setSearch(e.target.value)} onClear={() => setSearch('')} placeholder={zh ? '搜索名称、编码、站点或状态' : 'Search name, code, site, or status'} />
         <div className="flex shrink-0 flex-wrap items-center gap-2">
           <SlidersHorizontal size={14} className="text-slate-400" />
           <StatusFilterSelect zh={zh} value={statusFilter} onChange={setStatusFilter} />
@@ -1257,8 +1273,8 @@ const CollectorManagementSection: React.FC<{ zh: boolean; collectors: CollectorR
         </div>
       </ListToolbar>
       {pageNotice && <CollectorNoticeView notice={pageNotice} zh={zh} onDismiss={() => setPageNotice(null)} />}
-      <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-sm">
-        <div className="grid min-w-[1100px] grid-cols-[1.2fr_1.1fr_0.7fr_1.6fr_0.55fr_1fr] gap-3 border-b border-slate-100 bg-slate-50 px-5 py-3 text-[10px] font-bold uppercase tracking-wide text-slate-500">{exportData.headers.map((h) => <span key={h}>{h}</span>)}<span className="text-right">{zh ? '操作' : 'Actions'}</span></div>
+      <div className="nx-scroll-hint-x overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-sm">
+        <div className="grid min-w-[1100px] grid-cols-[1.2fr_1.1fr_0.7fr_1.6fr_0.55fr_1fr] gap-3 border-b border-slate-100 bg-slate-50 px-5 py-3 text-[10px] font-bold uppercase tracking-wide text-slate-500">{exportData.headers.map((h, colIdx) => <span key={h} className={colIdx === 0 ? 'nx-mobile-sticky-col -ml-5 pl-5 pr-2' : undefined}>{h}</span>)}<span className="text-right">{zh ? '操作' : 'Actions'}</span></div>
         {loading && <div className="p-10 text-center text-xs text-slate-400">{zh ? '正在加载采集器…' : 'Loading collectors…'}</div>}
         {!loading && !errorMessage && collectors.length === 0 && <EmptyState zh={zh} label={zh ? '还没有采集器，点击“新建”。' : 'No collectors yet. Create one to get started.'} />}
         {!loading && collectors.length > 0 && visibleCollectors.length === 0 && <EmptyState zh={zh} label={zh ? '没有匹配当前筛选条件的采集器。' : 'No collectors match the current filters.'} />}
@@ -1266,7 +1282,7 @@ const CollectorManagementSection: React.FC<{ zh: boolean; collectors: CollectorR
           const row = buildMonitoringCollectorExportData([c], zh, displayCollectorType, displayStatus, summarizeCollector).rows[0], summary = summarizeCollector(c, zh);
           return (
             <div key={c.id} className="grid min-w-[1100px] grid-cols-[1.2fr_1.1fr_0.7fr_1.6fr_0.55fr_1fr] items-center gap-3 border-b border-slate-100 px-5 py-4 last:border-0 hover:bg-blue-50/50">
-              {row.map((v, i) => <div key={i} className={i === 3 ? 'min-w-0 text-xs text-slate-600' : 'truncate text-xs text-slate-600'} title={i === 3 ? [summary.label, summary.detail].filter(Boolean).join(' · ') : String(v)}>{i === 3 ? <div className="flex min-w-0 items-center gap-2"><span className={`inline-flex shrink-0 rounded-full border px-2 py-1 text-[10px] font-semibold ${summary.tone}`}>{summary.label}</span>{summary.detail && <span className="truncate text-[11px] text-slate-500">{summary.detail}</span>}</div> : String(v)}</div>)}
+              {row.map((v, i) => <div key={i} className={`${i === 0 ? 'nx-mobile-sticky-col -ml-5 pl-5 pr-2 ' : ''}${i === 3 ? 'min-w-0 text-xs text-slate-600' : 'truncate text-xs text-slate-600'}`} title={i === 3 ? [summary.label, summary.detail].filter(Boolean).join(' · ') : String(v)}>{i === 3 ? <div className="flex min-w-0 items-center gap-2"><span className={`inline-flex shrink-0 rounded-full border px-2 py-1 text-[10px] font-semibold ${summary.tone}`}>{summary.label}</span>{summary.detail && <span className="truncate text-[11px] text-slate-500">{summary.detail}</span>}</div> : String(v)}</div>)}
               <div className="flex flex-nowrap items-center justify-end gap-1">
                 <button type="button" aria-label={zh ? '查看采集器详情' : 'View collector details'} title={zh ? '查看采集器详情' : 'View collector details'} onClick={() => setDetail(c)} className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:border-blue-300 hover:text-blue-700"><Eye size={15} /></button>
                 <button type="button" aria-label={zh ? '编辑采集器' : 'Edit collector'} title={zh ? '编辑采集器' : 'Edit collector'} onClick={() => openEdit(c)} className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:border-blue-300 hover:text-blue-700"><Pencil size={15} /></button>
@@ -1280,7 +1296,7 @@ const CollectorManagementSection: React.FC<{ zh: boolean; collectors: CollectorR
       </div>
       {editorOpen && (
         <ModalBackdrop closeLabel={zh ? '关闭采集器编辑器' : 'Close collector editor'} onClose={() => setEditorOpen(false)}>
-          <form onSubmit={saveCollector} className="relative z-10 flex max-h-[min(720px,calc(100vh-2rem))] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl">
+          <form onSubmit={saveCollector} className="relative z-10 flex max-h-[min(720px,92dvh)] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl">
             <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
               <div><h2 className="text-base font-semibold text-slate-900">{editingId ? (zh ? '编辑采集器' : 'Edit collector') : (zh ? '新建采集器' : 'New collector')}</h2><p className="mt-1 text-xs text-slate-500">{formIsLocal ? (zh ? '使用当前控制节点的本地采集服务。' : 'Uses the local collector services on this control node.') : (zh ? '远程/边缘采集器目前仅登记信息，安装与心跳尚未接入。' : 'Remote/edge collectors are registry records; installation and heartbeat are not connected.')}</p></div>
               <button type="button" onClick={() => setEditorOpen(false)} aria-label={zh ? '关闭' : 'Close'} className="rounded-md p-2 text-slate-400 hover:bg-slate-100"><X size={18} /></button>
@@ -1301,13 +1317,13 @@ const CollectorManagementSection: React.FC<{ zh: boolean; collectors: CollectorR
               </div>
               <label className="flex items-center gap-2 text-xs font-medium text-slate-600"><input type="checkbox" checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} className="h-4 w-4 accent-blue-600" />{zh ? '启用采集器' : 'Enabled'}</label>
             </div>
-            <div className="flex justify-end gap-2 border-t border-slate-200 px-5 py-3"><button type="button" onClick={() => setEditorOpen(false)} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium text-slate-600">{zh ? '取消' : 'Cancel'}</button><button type="submit" className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-700"><Save size={14} />{editingId ? (zh ? '保存' : 'Save') : (zh ? '新建' : 'Create')}</button></div>
+            <div className="flex justify-end gap-2 border-t border-slate-200 px-5 pt-3 pb-[calc(0.75rem+var(--safe-bottom))]"><button type="button" onClick={() => setEditorOpen(false)} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium text-slate-600">{zh ? '取消' : 'Cancel'}</button><button type="submit" className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-700"><Save size={14} />{editingId ? (zh ? '保存' : 'Save') : (zh ? '新建' : 'Create')}</button></div>
           </form>
         </ModalBackdrop>
       )}
       {detail && detailSummary && (
         <ModalBackdrop closeLabel={zh ? '关闭采集器详情' : 'Close collector details'} onClose={() => setDetail(null)}>
-          <div role="dialog" aria-modal="true" aria-labelledby="collector-detail-title" className="relative z-10 flex max-h-[min(680px,calc(100vh-2rem))] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl">
+          <div role="dialog" aria-modal="true" aria-labelledby="collector-detail-title" className="relative z-10 flex max-h-[min(680px,92dvh)] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl">
             <div className="flex items-start justify-between border-b border-slate-200 px-5 py-4">
               <div><h2 id="collector-detail-title" className="text-base font-semibold text-slate-900">{zh ? '采集器详情' : 'Collector details'}</h2><p className="mt-1 text-xs text-slate-500">{detail.name} · <span className="font-mono">{detail.code}</span></p></div>
               <button type="button" onClick={() => setDetail(null)} aria-label={zh ? '关闭' : 'Close'} className="rounded-md p-2 text-slate-400 hover:bg-slate-100"><X size={18} /></button>
@@ -1332,7 +1348,7 @@ const CollectorManagementSection: React.FC<{ zh: boolean; collectors: CollectorR
       )}
       {opsCollector && (
         <ModalBackdrop closeLabel={zh ? '关闭运维操作' : 'Close collector operations'} onClose={() => { if (!pendingOp) setOpsCollector(null); }}>
-          <div role="dialog" aria-modal="true" aria-labelledby="collector-operations-title" className="relative z-10 flex max-h-[min(860px,calc(100vh-2rem))] w-full max-w-2xl flex-col overflow-hidden rounded-xl bg-white shadow-xl">
+          <div role="dialog" aria-modal="true" aria-labelledby="collector-operations-title" className="relative z-10 flex max-h-[min(860px,92dvh)] w-full max-w-2xl flex-col overflow-hidden rounded-xl bg-white shadow-xl">
             <div className="flex items-start justify-between border-b border-slate-200 px-6 py-4">
               <div><h2 id="collector-operations-title" className="text-base font-semibold text-slate-900">{zh ? '采集器运维操作' : 'Collector operations'}</h2><p className="mt-1 text-xs text-slate-500">{opsCollector.name} · <span className="font-mono">{opsCollector.code}</span></p></div>
               <button type="button" disabled={Boolean(pendingOp)} onClick={() => setOpsCollector(null)} aria-label={zh ? '关闭' : 'Close'} className="rounded-md p-2 text-slate-400 hover:bg-slate-100 disabled:opacity-40"><X size={18} /></button>
@@ -1370,7 +1386,7 @@ const CollectorManagementSection: React.FC<{ zh: boolean; collectors: CollectorR
                 )}
               </section>
             </div>
-            <div className="flex justify-end border-t border-slate-200 px-6 py-4"><button type="button" disabled={Boolean(pendingOp)} onClick={() => setOpsCollector(null)} className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40">{zh ? '关闭' : 'Close'}</button></div>
+            <div className="flex justify-end border-t border-slate-200 px-6 pt-4 pb-[calc(1rem+var(--safe-bottom))]"><button type="button" disabled={Boolean(pendingOp)} onClick={() => setOpsCollector(null)} className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40">{zh ? '关闭' : 'Close'}</button></div>
           </div>
         </ModalBackdrop>
       )}

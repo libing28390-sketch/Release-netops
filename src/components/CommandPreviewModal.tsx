@@ -24,12 +24,12 @@ const CommandPreviewModal: React.FC<CommandPreviewModalProps> = ({open, language
   useEscapeClose(open && Boolean(preview), onClose);
   if (!open || !preview) return null;
   return (
-    <div className="fixed inset-0 bg-black/55 backdrop-blur-sm flex items-center justify-center z-[80] p-4" onClick={onClose} >
+    <div className="fixed inset-0 bg-black/55 backdrop-blur-sm flex items-center justify-center z-[80] p-2 sm:p-4" onClick={onClose} >
       <div
-        className="w-full max-w-2xl max-h-[80vh] rounded-2xl border border-white/10 shadow-2xl overflow-hidden flex flex-col bg-[#0f1117]"
+        className="w-full max-w-2xl max-h-[92dvh] rounded-2xl border border-white/10 shadow-2xl overflow-hidden flex flex-col bg-[#0f1117]"
         onClick={(event) => event.stopPropagation()}
       >
-        <div className="px-5 py-4 border-b border-white/10 flex items-center justify-between flex-shrink-0">
+        <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-white/10 flex flex-wrap items-center justify-between gap-2 flex-shrink-0">
           <div className="flex items-center gap-3">
             <p className="text-sm font-bold text-white/90"> {scenarioName ? (language === 'zh' ? (scenarioNameZh || scenarioName) : scenarioName) : 'Command Preview'} </p>
             <span className="text-[10px] font-mono text-white/35">{platform}</span>
@@ -39,7 +39,7 @@ const CommandPreviewModal: React.FC<CommandPreviewModalProps> = ({open, language
             <ActionIconButton icon={X} label={language === 'zh' ? '关闭' : 'Close'} onClick={onClose} className="text-white/60 hover:text-white" />
           </div>
         </div>
-        <div className="flex-1 min-h-0 overflow-auto p-5 space-y-4 font-mono text-[12px]">
+        <div className="flex-1 min-h-0 overflow-auto p-4 sm:p-5 space-y-4 font-mono text-[12px]">
           {phases.map((phase) => {
             const commands = preview[phase] || [];
             if (!commands.length) return null;

@@ -4,9 +4,11 @@ export interface TopologyGraphLinkRef { source_device_id: string; target_device_
 
 /** The canvas uses one visual rule: mutual evidence is solid, otherwise dashed. */
 export const getTopologyLinkEvidenceDash = (link: {evidence_status?: string; reverse_confirmed?: boolean; metadata?: { reverse_seen?: boolean };}): string => {
-  const status = String(link.evidence_status || '').trim().toLowerCase();
-  const confirmedBothWays = status === 'bidirectional_confirmed' || Boolean(link.reverse_confirmed || link.metadata?.reverse_seen);
-  return confirmedBothWays ? '' : '6,5';
+  if (link.reverse_confirmed || link.metadata?.reverse_seen) return '';
+  const raw = link.evidence_status;
+  if (raw === 'bidirectional_confirmed') return '';
+  if (!raw) return '6,5';
+  return String(raw).trim().toLowerCase() === 'bidirectional_confirmed' ? '' : '6,5';
 };
 
 /**
@@ -21,14 +23,19 @@ export const buildTopologyGraphLinks = <
   nodes: TNode[],
   links: TLink[],
 ): Array<TLink & { source: TNode; target: TNode }> => {
-  const nodeById = new Map(nodes.map((node) => [node.id, node]));
+  const nodeById = new Map<string, TNode>();
+  for (let i = 0; i < nodes.length; i += 1) {
+    const node = nodes[i];
+    nodeById.set(node.id, node);
+  }
   const resolvedLinks: Array<TLink & { source: TNode; target: TNode }> = [];
-  links.forEach((link) => {
+  for (let i = 0; i < links.length; i += 1) {
+    const link = links[i];
     const source = nodeById.get(link.source_device_id);
     const target = nodeById.get(link.target_device_id);
-    if (!source || !target) return;
+    if (!source || !target) continue;
     resolvedLinks.push({ ...link, source, target });
-  });
+  }
   return resolvedLinks;
 };
 

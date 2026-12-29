@@ -24,6 +24,8 @@ import CastPlayer from '../components/access/CastPlayer';
 import GuacRecordingPlayer from '../components/access/GuacRecordingPlayer';
 import Pagination from '../components/Pagination';
 import { useEscapeClose } from '../hooks/useEscapeClose';
+import { useIsMobile } from '../hooks/useIsMobile';
+import { MobileCard, MobileCardField, MobileCardList } from '../components/ui/MobileCardList';
 import { authHeaders } from '../api/http';
 
 import { TableActionCell, TableActionHeader } from '../components/ui/TableActionColumn';
@@ -121,6 +123,7 @@ interface PAMAuditTabProps {
 const PAMAuditTab: React.FC<PAMAuditTabProps> = ({language, showToast, scope = 'all', currentUsername = '',}) => {
   const isZh = language === 'zh';
   const isMine = scope === 'mine';
+  const isMobile = useIsMobile();
   // The split navigation gives each audience a dedicated page: controlled
   // audit is the live-session view, while My History is history-only.
   const activeTab: 'active' | 'history' = isMine ? 'history' : 'active';
@@ -340,27 +343,27 @@ const PAMAuditTab: React.FC<PAMAuditTabProps> = ({language, showToast, scope = '
         }
         extras={
           <div className="flex flex-wrap items-center justify-end gap-2">
-            <div className="relative">
+            <div className="relative w-full sm:w-auto">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
               <input
                 type="search"
                 placeholder={isZh ? '搜索设备、用户、IP...' : 'Search device, user, IP...'}
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                className="pl-10 pr-4 py-2 bg-slate-100 border-none rounded-lg text-sm focus:ring-2 focus:ring-cyan-500 w-64 transition-all outline-none"
+                className="min-h-[40px] sm:min-h-0 pl-10 pr-4 py-2 bg-slate-100 border-none rounded-lg text-sm focus:ring-2 focus:ring-cyan-500 w-full sm:w-64 transition-all outline-none"
               />
             </div>
-            <select value={accessFilter} onChange={event => setAccessFilter(event.target.value)} className="rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-600 outline-none">
+            <select value={accessFilter} onChange={event => setAccessFilter(event.target.value)} className="min-h-[40px] sm:min-h-0 flex-1 sm:flex-none rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-600 outline-none">
               <option value="">{isZh ? '全部权限' : 'All access'}</option>
               <option value="normal">{isZh ? '普通' : 'Normal'}</option>
               <option value="admin">{isZh ? '特权' : 'Privileged'}</option>
             </select>
-            <select value={methodFilter} onChange={event => setMethodFilter(event.target.value)} className="rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-600 outline-none">
+            <select value={methodFilter} onChange={event => setMethodFilter(event.target.value)} className="min-h-[40px] sm:min-h-0 flex-1 sm:flex-none rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-600 outline-none">
               <option value="">{isZh ? '全部方式' : 'All methods'}</option>
               <option value="web">{isZh ? '浏览器终端' : 'Browser'}</option>
               <option value="local">{isZh ? '本地终端' : 'Local'}</option>
             </select>
-            <select value={riskFilter} onChange={event => setRiskFilter(event.target.value)} className="rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-600 outline-none">
+            <select value={riskFilter} onChange={event => setRiskFilter(event.target.value)} className="min-h-[40px] sm:min-h-0 flex-1 sm:flex-none rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-600 outline-none">
               <option value="">{isZh ? '全部风险' : 'All risk'}</option>
               <option value="risky">{isZh ? '存在风险' : 'Risky'}</option>
               <option value="safe">{isZh ? '安全/未命中' : 'Safe'}</option>
@@ -368,7 +371,7 @@ const PAMAuditTab: React.FC<PAMAuditTabProps> = ({language, showToast, scope = '
           </div>
         }
       />
-      <div className="flex-1 overflow-auto px-6 py-5" style={{ background: 'rgba(248, 250, 252, 0.5)' }}>
+      <div className="flex-1 overflow-auto px-3 py-3 sm:px-6 sm:py-5 pb-[calc(0.75rem+var(--safe-bottom))] sm:pb-5" style={{ background: 'rgba(248, 250, 252, 0.5)' }}>
       {/* ── Table ── */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
           {filteredSessions.length === 0 && !loading ? (
@@ -388,6 +391,91 @@ const PAMAuditTab: React.FC<PAMAuditTabProps> = ({language, showToast, scope = '
                 </>
               )}
             </div>
+          ) : isMobile ? (
+            <MobileCardList className="p-3">
+              {loading && filteredSessions.length === 0 ? (
+                <div className="py-12 text-center text-sm text-slate-400">
+                  <RefreshCw className="mr-2 inline-block h-4 w-4 animate-spin" />
+                  {isZh ? '加载中...' : 'Loading...'}
+                </div>
+              ) : paginatedSessions.map((s) => {
+                const cfg = STATUS_CONFIG[s.status] || STATUS_CONFIG.closed;
+                const isActive = s.status === 'active' || s.status === 'connecting';
+                const recState = recordingState(s);
+                return (
+                  <MobileCard
+                    key={s.id}
+                    title={s.asset_hostname || '—'}
+                    subtitle={s.target_ip || '—'}
+                    badge={
+                      <span className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-semibold ${cfg.bg} ${cfg.text}`}>
+                        <span className={`h-1.5 w-1.5 rounded-full ${cfg.dot}`} />
+                        {isZh ? cfg.label : cfg.labelEn}
+                      </span>
+                    }
+                    actions={
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setDetailsTarget(s)}
+                          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700"
+                        >
+                          <Info size={14} />{isZh ? '详情' : 'Details'}
+                        </button>
+                        {isActive ? (
+                          <button
+                            type="button"
+                            onClick={() => setKillTarget(s)}
+                            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 text-xs font-semibold text-rose-700"
+                          >
+                            <StopCircle size={14} />{isZh ? '强制切断' : 'Kill'}
+                          </button>
+                        ) : recState === 'available' ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => void handleDownload(s)}
+                              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-cyan-200 bg-cyan-50 px-3 text-xs font-semibold text-cyan-700"
+                            >
+                              <Download size={14} />{isZh ? '下载' : 'Download'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => { setSelectedSession(s); setShowPlayback(true); }}
+                              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-cyan-600 px-3 text-xs font-semibold text-white"
+                            >
+                              <PlayCircle size={14} />{isZh ? '回放' : 'Play'}
+                            </button>
+                          </>
+                        ) : recState === 'pending' ? (
+                          <span className="inline-flex items-center gap-1 rounded-lg bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-700">
+                            <RefreshCw size={11} className="animate-spin" />{isZh ? '归档中' : 'Archiving'}
+                          </span>
+                        ) : recState === 'error' ? (
+                          <span className="inline-flex items-center gap-1 rounded-lg bg-rose-50 px-2 py-1 text-[11px] font-semibold text-rose-600">
+                            <AlertCircle size={11} />{isZh ? '录像不可用' : 'Unavailable'}
+                          </span>
+                        ) : null}
+                      </>
+                    }
+                  >
+                    <MobileCardField label={isZh ? '请求者' : 'Requester'} value={s.requester_username || '—'} />
+                    <MobileCardField label={isZh ? '登录账号' : 'Login Account'} value={s.login_username || '—'} />
+                    <MobileCardField
+                      label={isZh ? '方式 / 权限' : 'Method / Access'}
+                      value={`${isRemoteDesktopSession(s) ? remoteDesktopProtocol(s).toUpperCase() : s.connect_method === 'local' ? (isZh ? '本地' : 'Local') : (isZh ? '浏览器终端' : 'Browser')} · ${s.access_level === 'admin' ? (isZh ? '特权' : 'Admin') : (isZh ? '普通' : 'Normal')}`}
+                    />
+                    <MobileCardField label={isZh ? '开始时间' : 'Started'} value={formatTime(s.connected_at || s.created_at)} />
+                    <MobileCardField label={isZh ? '时长' : 'Duration'} value={isActive ? (isZh ? '进行中' : 'Live') : formatDuration(s.duration_seconds)} />
+                    {Number((s as any).risk_level || 0) > 0 && (
+                      <div className={`mt-1 rounded-lg border px-2 py-1 text-[11px] font-medium ${(s as any).risk_level === 2 ? 'border-rose-200 bg-rose-50 text-rose-700' : 'border-amber-200 bg-amber-50 text-amber-700'}`}>
+                        {(s as any).risk_summary || ((s as any).risk_level === 2 ? (isZh ? '极高风险' : 'High risk') : (isZh ? '中等风险' : 'Medium risk'))}
+                      </div>
+                    )}
+                  </MobileCard>
+                );
+              })}
+            </MobileCardList>
           ) : (
             <DataTable unstyled exportConfig={{ filename: 'pam-audit-history', language: isZh ? 'zh' : 'en', exportData: exportAllSessions }} className="nx-data-table text-left">
               <thead>
@@ -601,16 +689,16 @@ const PAMAuditTab: React.FC<PAMAuditTabProps> = ({language, showToast, scope = '
         )
       )}
       {detailsTarget && (
-        <div className="fixed inset-0 z-[190] flex items-center justify-center bg-black/45 p-4 backdrop-blur-sm" onClick={() => setDetailsTarget(null)}>
-          <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl" onClick={event => event.stopPropagation()}>
+        <div className="fixed inset-0 z-[190] flex items-end sm:items-center justify-center bg-black/45 p-0 sm:p-4 backdrop-blur-sm" onClick={() => setDetailsTarget(null)}>
+          <div className="max-h-[92dvh] w-full max-w-lg overflow-y-auto rounded-t-2xl sm:rounded-2xl border border-slate-200 bg-white px-4 pt-4 pb-[calc(1rem+var(--safe-bottom))] sm:p-6 shadow-2xl" onClick={event => event.stopPropagation()}>
             <div className="flex items-center justify-between">
-              <div>
+              <div className="min-w-0">
                 <h3 className="text-base font-bold text-slate-900">{isZh ? '会话审计详情' : 'Session Audit Details'}</h3>
-                <p className="mt-1 font-mono text-[10px] text-slate-400">{detailsTarget.id}</p>
+                <p className="mt-1 break-all font-mono text-[10px] text-slate-400">{detailsTarget.id}</p>
               </div>
-              <button onClick={() => setDetailsTarget(null)} className="rounded-lg px-2 py-1 text-slate-400 hover:bg-slate-100">×</button>
+              <button type="button" onClick={() => setDetailsTarget(null)} aria-label={isZh ? '关闭详情' : 'Close details'} className="flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center rounded-lg px-2 py-1 text-slate-400 hover:bg-slate-100">×</button>
             </div>
-            <dl className="mt-5 grid grid-cols-2 gap-x-5 gap-y-3 text-xs">
+            <dl className="mt-5 grid grid-cols-1 sm:grid-cols-2 gap-x-5 gap-y-3 text-xs">
               {[
                 [isZh ? '设备' : 'Device', `${detailsTarget.asset_hostname || '—'} (${detailsTarget.target_ip || '—'})`],
                 [isZh ? '请求者' : 'Requester', detailsTarget.requester_username || '—'],
@@ -651,9 +739,9 @@ const PAMAuditTab: React.FC<PAMAuditTabProps> = ({language, showToast, scope = '
       )}
       {/* ── Kill Session Confirmation Modal ── */}
       {killTarget && (
-        <div className="fixed inset-0 z-[200] flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[200] flex items-end sm:items-center justify-center p-0 sm:p-4">
           <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={() => !isKilling && setKillTarget(null)} />
-          <div className="relative w-full max-w-md bg-white rounded-2xl shadow-2xl overflow-hidden border border-rose-100">
+          <div className="relative max-h-[92dvh] w-full max-w-md overflow-y-auto bg-white rounded-t-2xl sm:rounded-2xl shadow-2xl border border-rose-100">
             {/* Warning header */}
             <div className="bg-gradient-to-r from-rose-500 to-red-600 px-6 py-4 flex items-center gap-3">
               <div className="w-10 h-10 rounded-full bg-white/20 flex items-center justify-center"> <AlertCircle className="w-5 h-5 text-white" /> </div>
@@ -697,7 +785,7 @@ const PAMAuditTab: React.FC<PAMAuditTabProps> = ({language, showToast, scope = '
               </div>
             </div>
             {/* Actions */}
-            <div className="px-6 py-4 bg-slate-50 border-t border-slate-100 flex items-center justify-end gap-2">
+            <div className="px-4 pt-4 pb-[calc(1rem+var(--safe-bottom))] sm:px-6 sm:py-4 bg-slate-50 border-t border-slate-100 flex items-center justify-end gap-2">
               <button
                 onClick={() => setKillTarget(null)}
                 disabled={isKilling}

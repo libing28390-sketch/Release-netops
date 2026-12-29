@@ -87,7 +87,7 @@ const StatusBars: React.FC<{ service: AIModelHealthService; windowDays: WindowDa
   const timeline = service.timeline || [];
   const uptime = service.window_availability_percent == null ? tx('ai.health.status.noData') : `${service.window_availability_percent.toFixed(2)}% ${tx('ai.health.status.uptimeSuffix')}`;
   return (
-    <div className="mt-3 overflow-x-auto pb-1">
+    <div className="nx-scroll-hint-x mt-3 overflow-x-auto pb-1">
       <div className="flex min-w-[720px] gap-[2px]" aria-label={tx('ai.health.status.timelineAria', { name: service.model_name })}>
         {timeline.map((point) => {
           const meta = statusMeta(point.status, tx);

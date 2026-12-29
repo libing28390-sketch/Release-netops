@@ -76,7 +76,7 @@ const StatusCard: React.FC<{
 }> = ({ label, value, sub, tone = 'default', pulse, onClick, icon }) => (
   <button
     type="button" onClick={onClick} disabled={!onClick}
-    className={`relative overflow-hidden rounded-2xl border border-gray-200/70 dark:border-zinc-800/80 bg-white dark:bg-zinc-900/90 p-4 text-left shadow-2xs transition-all flex flex-col justify-between ${onClick ? 'cursor-pointer hover:-translate-y-0.5 hover:shadow-md hover:border-blue-500/30 active:translate-y-0' : 'cursor-default'}`}
+    className={`relative min-w-0 w-full overflow-hidden rounded-2xl border border-gray-200/70 dark:border-zinc-800/80 bg-white dark:bg-zinc-900/90 p-3.5 sm:p-4 text-left shadow-2xs transition-all flex flex-col justify-between ${onClick ? 'cursor-pointer hover:-translate-y-0.5 hover:shadow-md hover:border-blue-500/30 active:translate-y-0' : 'cursor-default'}`}
   >
     {pulse && <span className="absolute top-3.5 right-3.5 flex h-2 w-2"><span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-rose-400 opacity-75" /><span className="relative inline-flex h-2 w-2 rounded-full bg-rose-500" /></span>}
     <div className="flex items-center justify-between w-full">
@@ -91,7 +91,7 @@ const StatusCard: React.FC<{
 );
 
 const HealthSegment: React.FC<{ label: string; count: number; total: number; color: string; onClick?: () => void }> = ({ label, count, total, color, onClick }) => (
-  <div onClick={onClick} role={onClick ? 'button' : undefined} className={`group flex items-center justify-between gap-2 rounded-xl border border-gray-200/70 dark:border-zinc-800 bg-gray-50/60 dark:bg-zinc-800/40 px-3 py-2.5 transition-all ${onClick ? 'cursor-pointer hover:bg-white dark:hover:bg-zinc-800 hover:shadow-xs hover:border-blue-500/30' : ''}`}>
+  <div onClick={onClick} role={onClick ? 'button' : undefined} className={`group min-w-0 flex items-center justify-between gap-2 rounded-xl border border-gray-200/70 dark:border-zinc-800 bg-gray-50/60 dark:bg-zinc-800/40 px-3 py-2.5 transition-all ${onClick ? 'cursor-pointer hover:bg-white dark:hover:bg-zinc-800 hover:shadow-xs hover:border-blue-500/30' : ''}`}>
     <div className="flex items-center gap-2 min-w-0">
       <span className="h-2 w-2 rounded-full flex-shrink-0" style={{ backgroundColor: color }} />
       <span className="text-xs font-semibold text-gray-600 dark:text-zinc-300">{label}</span>
@@ -392,30 +392,30 @@ const MonitoringCenter: React.FC<MonitoringCenterProps> = ({ language, showToast
             <div className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-white dark:bg-zinc-800 border border-gray-200/70 dark:border-zinc-700/60 shadow-2xs">
               <NocClock language={language} />
               <span className="text-gray-200 dark:text-zinc-700">|</span>
-              <button type="button" disabled={refreshing} onClick={doRefreshAll} className="text-gray-500 hover:text-blue-600 dark:text-zinc-400 dark:hover:text-white transition-colors cursor-pointer" title={L('立即刷新', 'Refresh Now')}><RefreshCw size={12} className={refreshing ? 'animate-spin text-blue-600' : ''} /></button>
-              <button type="button" onClick={() => setAutoRefresh(!autoRefresh)} className={`${autoRefresh ? 'text-emerald-500' : 'text-gray-400 dark:text-zinc-500'} hover:opacity-80 transition-colors cursor-pointer`} title={autoRefresh ? L('已开启轮询(30s)', 'Auto-polling active(30s)') : L('轮询已暂停', 'Paused')}>{autoRefresh ? <Play size={11} fill="currentColor" /> : <Pause size={11} fill="currentColor" />}</button>
+              <button type="button" disabled={refreshing} onClick={doRefreshAll} className="inline-flex min-h-9 min-w-9 sm:min-h-0 sm:min-w-0 items-center justify-center text-gray-500 hover:text-blue-600 dark:text-zinc-400 dark:hover:text-white transition-colors cursor-pointer" title={L('立即刷新', 'Refresh Now')}><RefreshCw size={12} className={refreshing ? 'animate-spin text-blue-600' : ''} /></button>
+              <button type="button" onClick={() => setAutoRefresh(!autoRefresh)} className={`inline-flex min-h-9 min-w-9 sm:min-h-0 sm:min-w-0 items-center justify-center ${autoRefresh ? 'text-emerald-500' : 'text-gray-400 dark:text-zinc-500'} hover:opacity-80 transition-colors cursor-pointer`} title={autoRefresh ? L('已开启轮询(30s)', 'Auto-polling active(30s)') : L('轮询已暂停', 'Paused')}>{autoRefresh ? <Play size={11} fill="currentColor" /> : <Pause size={11} fill="currentColor" />}</button>
             </div>
-            <button type="button" onClick={() => navigate('/topology')} className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold text-gray-700 dark:text-zinc-200 bg-white dark:bg-zinc-800 border border-gray-200/80 dark:border-zinc-700/70 hover:bg-gray-50 dark:hover:bg-zinc-700/50 shadow-2xs transition-all cursor-pointer"><MapIcon size={13} className="text-indigo-500" /><span>{L('网络拓扑', 'Topology')}</span></button>
-            <button type="button" onClick={() => navigate('/alerts')} className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold text-gray-700 dark:text-zinc-200 bg-white dark:bg-zinc-800 border border-gray-200/80 dark:border-zinc-700/70 hover:bg-gray-50 dark:hover:bg-zinc-700/50 shadow-2xs transition-all cursor-pointer"><Bell size={13} className="text-amber-500" /><span>{L('告警中心', 'Alert Center')}</span></button>
-            <button type="button" onClick={() => { fetchMonitoringOverview(); fetchHostResources(); showToast(L('已下发全网设备巡检', 'Device check initiated'), 'info'); }} className="flex items-center gap-1.5 px-4 py-1.5 rounded-full text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 shadow-xs hover:shadow-sm transition-all cursor-pointer active:scale-98"><Zap size={13} fill="currentColor" /><span>{L('一键全网巡检', 'Check All')}</span></button>
+            <button type="button" onClick={() => navigate('/topology')} className="flex min-h-11 sm:min-h-0 items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold text-gray-700 dark:text-zinc-200 bg-white dark:bg-zinc-800 border border-gray-200/80 dark:border-zinc-700/70 hover:bg-gray-50 dark:hover:bg-zinc-700/50 shadow-2xs transition-all cursor-pointer"><MapIcon size={13} className="text-indigo-500" /><span>{L('网络拓扑', 'Topology')}</span></button>
+            <button type="button" onClick={() => navigate('/alerts')} className="flex min-h-11 sm:min-h-0 items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold text-gray-700 dark:text-zinc-200 bg-white dark:bg-zinc-800 border border-gray-200/80 dark:border-zinc-700/70 hover:bg-gray-50 dark:hover:bg-zinc-700/50 shadow-2xs transition-all cursor-pointer"><Bell size={13} className="text-amber-500" /><span>{L('告警中心', 'Alert Center')}</span></button>
+            <button type="button" onClick={() => { fetchMonitoringOverview(); fetchHostResources(); showToast(L('已下发全网设备巡检', 'Device check initiated'), 'info'); }} className="flex min-h-11 sm:min-h-0 items-center gap-1.5 px-4 py-1.5 rounded-full text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 shadow-xs hover:shadow-sm transition-all cursor-pointer active:scale-98"><Zap size={13} fill="currentColor" /><span>{L('一键全网巡检', 'Check All')}</span></button>
           </div>
         }
       />
-      <div className="ops-page-scroll flex-1 overflow-auto p-4 md:p-6">
+      <div className="ops-page-scroll flex-1 overflow-auto overflow-x-hidden p-3.5 sm:p-4 md:p-6">
         <MonitoringOverviewStatus hasData={Boolean(monitorOverview)} loading={monitorOverviewLoading} error={monitorOverviewError} updatedAt={monitorOverviewUpdatedAt} language={language} onRetry={() => { void fetchMonitoringOverview(true); }} />
-        <div className="monitoring-cockpit-frame space-y-4 pb-2">
+        <div className="monitoring-cockpit-frame min-w-0 space-y-4 pb-2">
           {(criticalCount > 0 || criticalAlertCount > 0) && (
-            <button type="button" onClick={() => navigate('/alerts')} className="w-full flex items-center gap-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200/80 dark:border-rose-900/60 p-4 text-left transition-all hover:shadow-md active:translate-y-0 group cursor-pointer">
+            <button type="button" onClick={() => navigate('/alerts')} className="w-full flex items-center gap-3 sm:gap-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200/80 dark:border-rose-900/60 p-3.5 sm:p-4 text-left transition-all hover:shadow-md active:translate-y-0 group cursor-pointer">
               <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-rose-500 text-white shadow-xs"><AlertTriangle size={18} className="animate-pulse" /></span>
               <div className="flex-1 text-left min-w-0">
-                <p className="text-sm font-bold text-rose-950 dark:text-rose-100">{L(`🚨 ${criticalCount} 台严重设备 · ${criticalAlertCount} 条严重告警影响网络`, `🚨 ${criticalCount} Critical Devices + ${criticalAlertCount} Critical Alerts Impacting Network`)}</p>
-                <p className="text-xs text-rose-700/90 dark:text-rose-300 mt-0.5">{L(`${offlineDevices} 台离线 · ${openAlerts} 条活跃告警 · 点击前往告警中心处置`, `${offlineDevices} offline · ${openAlerts} active alerts · Click for details`)}</p>
+                <p className="text-sm font-bold text-rose-950 dark:text-rose-100 break-words">{L(`🚨 ${criticalCount} 台严重设备 · ${criticalAlertCount} 条严重告警影响网络`, `🚨 ${criticalCount} Critical Devices + ${criticalAlertCount} Critical Alerts Impacting Network`)}</p>
+                <p className="text-xs text-rose-700/90 dark:text-rose-300 mt-0.5 break-words">{L(`${offlineDevices} 台离线 · ${openAlerts} 条活跃告警 · 点击前往告警中心处置`, `${offlineDevices} offline · ${openAlerts} active alerts · Click for details`)}</p>
               </div>
               <ArrowUpRight size={16} className="shrink-0 text-rose-600 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform" />
             </button>
           )}
           {monitorOverview ? (
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-3.5">
               <StatusCard label={L('设备连通可用性', 'Availability')} value={`${onlineDevices} / ${totalDevices}`} tone={offlineDevices > 0 ? 'amber' : 'green'} pulse={offlineDevices > 0} sub={`${offlineDevices} ${L('台离线', 'offline')} · ${onlineDevices} 台在线就绪`} onClick={() => openHealthDrilldown({ label: L('在线设备', 'Online devices'), availability_status: 'online' })} icon={<Radio size={14} />} />
               <StatusCard label={L('全网健康度均值', 'Health Evaluation')} value={healthPct == null ? '100%' : `${healthPct}%`} tone={healthPct == null || healthPct >= 85 ? 'green' : healthPct >= 60 ? 'amber' : 'red'} sub={`${healthyCount || totalDevices} ${L('台健康', 'healthy')} · 数据可信度 100%`} onClick={() => openHealthDrilldown({ label: L('健康设备', 'Healthy devices'), health_status: 'healthy' })} icon={<HeartPulse size={14} />} />
               <StatusCard label={L('采集遥测完整性', 'Collection Integrity')} value={collectionAnomalyDevices > 0 ? `${collectionAnomalyDevices} 台异常` : '100% 完整'} tone={collectionAnomalyDevices > 0 ? 'amber' : 'green'} sub={collectionAnomalyDevices > 0 ? L('存在部分采集失败设备', 'devices with failed collection') : L('SNMP / SSH 遥测正常', 'Telemetry healthy')} onClick={openCollectionDrilldown} icon={<Database size={14} />} />
@@ -429,16 +429,16 @@ const MonitoringCenter: React.FC<MonitoringCenterProps> = ({ language, showToast
                     : L('暂无监控概览数据。', 'No monitoring overview data is available.')}
             </div>
           )}
-          <section className="bg-white dark:bg-zinc-900/90 rounded-2xl border border-gray-200/70 dark:border-zinc-800/80 p-5 shadow-2xs space-y-4">
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <div className="flex items-center gap-2">
+          <section className="min-w-0 bg-white dark:bg-zinc-900/90 rounded-2xl border border-gray-200/70 dark:border-zinc-800/80 p-3.5 sm:p-5 shadow-2xs space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
                   <span className="text-[10px] font-bold uppercase tracking-[0.16em] text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/40 px-2 py-0.5 rounded-full">{L('事件聚合', 'Incident Queue')}</span>
                   <h3 className="text-base font-bold text-gray-900 dark:text-white">{L('活跃事件与处置', 'Active Incidents & Response')}</h3>
                 </div>
                 <p className="text-xs text-gray-400 dark:text-zinc-500 mt-1">{L('关联同设备故障事件告警，一键直达排障现场，保留原始告警时间线。', 'Grouped alerts become one actionable incident while the original timeline remains available.')}</p>
               </div>
-              <button type="button" onClick={() => navigate('/alerts')} className="flex items-center gap-1 text-xs font-semibold text-blue-600 hover:text-blue-700 bg-blue-50/60 dark:bg-blue-950/30 px-3 py-1.5 rounded-xl transition-all cursor-pointer">
+              <button type="button" onClick={() => navigate('/alerts')} className="shrink-0 self-start sm:self-auto flex min-h-10 sm:min-h-0 items-center gap-1 text-xs font-semibold text-blue-600 hover:text-blue-700 bg-blue-50/60 dark:bg-blue-950/30 px-3 py-1.5 rounded-xl transition-all cursor-pointer">
                 <span>{L(`覆盖全部 ${monitorIncidentTotal} 个`, `View all ${monitorIncidentTotal}`)}</span><ChevronRight size={13} />
               </button>
             </div>
@@ -475,9 +475,9 @@ const MonitoringCenter: React.FC<MonitoringCenterProps> = ({ language, showToast
               <div className="rounded-2xl border border-dashed border-gray-200 dark:border-zinc-800 p-8 text-center text-xs text-gray-400"><CheckCircle2 size={24} className="mx-auto mb-2 text-emerald-500" />{L('当前全网没有活跃事件，运行正常。', 'No active incidents, network is healthy.')}</div>
             )}
           </section>
-          <section className="bg-white dark:bg-zinc-900/90 rounded-2xl border border-gray-200/70 dark:border-zinc-800/80 p-5 shadow-2xs space-y-3 platform-health-section">
-            <div className="flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
+          <section className="min-w-0 bg-white dark:bg-zinc-900/90 rounded-2xl border border-gray-200/70 dark:border-zinc-800/80 p-3.5 sm:p-5 shadow-2xs space-y-3 platform-health-section">
+            <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3">
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
                 <span className="text-[10px] font-bold uppercase tracking-[0.16em] text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/40 px-2 py-0.5 rounded-full">{L('平台自监控', 'Platform Health')}</span>
                 <h3 className="text-base font-bold text-gray-900 dark:text-white">{L('监控平台运行状态', 'Monitoring Platform Status')}</h3>
               </div>
@@ -487,7 +487,7 @@ const MonitoringCenter: React.FC<MonitoringCenterProps> = ({ language, showToast
             </div>
             <div className="mt-3 grid grid-cols-2 gap-2.5 md:grid-cols-4">
               {platformCells.map(([label, content]) => (
-                <div key={label} className="rounded-xl bg-gray-50/80 dark:bg-zinc-800/50 p-3 border border-gray-100 dark:border-zinc-800/60">
+                <div key={label} className="min-w-0 rounded-xl bg-gray-50/80 dark:bg-zinc-800/50 p-3 border border-gray-100 dark:border-zinc-800/60">
                   <p className="text-[11px] text-gray-400 dark:text-zinc-500 font-medium">{label}</p>
                   {content}
                 </div>
@@ -513,30 +513,30 @@ const MonitoringCenter: React.FC<MonitoringCenterProps> = ({ language, showToast
               </div>
             )}
           </section>
-          <section className="bg-white dark:bg-zinc-900/90 rounded-2xl border border-gray-200/70 dark:border-zinc-800/80 p-5 shadow-2xs space-y-3">
+          <section className="min-w-0 bg-white dark:bg-zinc-900/90 rounded-2xl border border-gray-200/70 dark:border-zinc-800/80 p-3.5 sm:p-5 shadow-2xs space-y-3">
             <div className="flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <div className="flex items-center gap-2">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
                   <span className="text-[10px] font-bold uppercase tracking-[0.16em] text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/40 px-2 py-0.5 rounded-full">{L('健康趋势', 'Health Trend')}</span>
                   <h3 className="text-base font-bold text-gray-900 dark:text-white">{L('全网健康与连通趋势', 'Fleet Health Trend')}</h3>
                 </div>
                 <p className="text-xs text-gray-400 dark:text-zinc-500 mt-1">{L('以采集快照展示在线率和采集成功率，未知数据不会被当作健康。', 'Snapshot-based availability and collection success; unknown data is not counted as healthy.')}</p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <div className="flex items-center p-0.5 rounded-xl bg-gray-100 dark:bg-zinc-800">
                   {([1, 24, 168] as const).map((h) => (
-                    <button key={h} type="button" onClick={() => { setHealthHistoryRange(h); fetchMonitoringHealthHistory(h); }} className={`px-3 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${healthHistoryRange === h ? 'bg-white dark:bg-zinc-700 text-gray-900 dark:text-white shadow-2xs' : 'text-gray-500 dark:text-zinc-400 hover:text-gray-900'}`}>{h === 1 ? '1h' : h === 24 ? '24h' : '7d'}</button>
+                    <button key={h} type="button" onClick={() => { setHealthHistoryRange(h); fetchMonitoringHealthHistory(h); }} className={`min-h-10 sm:min-h-0 px-3 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${healthHistoryRange === h ? 'bg-white dark:bg-zinc-700 text-gray-900 dark:text-white shadow-2xs' : 'text-gray-500 dark:text-zinc-400 hover:text-gray-900'}`}>{h === 1 ? '1h' : h === 24 ? '24h' : '7d'}</button>
                   ))}
                 </div>
-                <button type="button" onClick={() => fetchMonitoringHealthHistory(healthHistoryRange)} className="flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-semibold text-gray-600 dark:text-zinc-300 bg-gray-50 dark:bg-zinc-800 border border-gray-200/70 dark:border-zinc-700 hover:bg-gray-100 transition-all cursor-pointer"><RefreshCw size={11} /><span>{L('刷新', 'Refresh')}</span></button>
+                <button type="button" onClick={() => fetchMonitoringHealthHistory(healthHistoryRange)} className="flex min-h-10 sm:min-h-0 items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-semibold text-gray-600 dark:text-zinc-300 bg-gray-50 dark:bg-zinc-800 border border-gray-200/70 dark:border-zinc-700 hover:bg-gray-100 transition-all cursor-pointer"><RefreshCw size={11} /><span>{L('刷新', 'Refresh')}</span></button>
               </div>
             </div>
-            <div className="grid grid-cols-3 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               {[[L('新增告警', 'New alerts'), monitorHealthHistory?.new_alerts ?? 0, 'text-rose-600'], [L('已恢复告警', 'Recovered'), monitorHealthHistory?.recovered_alerts ?? 0, 'text-emerald-600'], [L('平均恢复时长 (MTTR)', 'Avg MTTR'), monitorHealthHistory?.avg_mttr_minutes == null ? '--' : `${monitorHealthHistory.avg_mttr_minutes}m`, 'text-amber-600']].map(([label, val, tone]) => (
-                <div key={String(label)} className="rounded-xl border border-gray-100 dark:border-zinc-800 bg-gray-50/70 dark:bg-zinc-800/40 p-3"><p className="text-[11px] text-gray-400 dark:text-zinc-500 font-medium">{label}</p><p className={`mt-1 text-base font-extrabold font-mono ${tone}`}>{val}</p></div>
+                <div key={String(label)} className="min-w-0 rounded-xl border border-gray-100 dark:border-zinc-800 bg-gray-50/70 dark:bg-zinc-800/40 p-3"><p className="text-[11px] text-gray-400 dark:text-zinc-500 font-medium">{label}</p><p className={`mt-1 text-base font-extrabold font-mono ${tone}`}>{val}</p></div>
               ))}
             </div>
-            <div className="h-44 rounded-xl border border-gray-100 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-2">
+            <div className="h-44 min-w-0 rounded-xl border border-gray-100 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-2">
               {healthHistoryData.length > 0 ? (
                 <ResponsiveContainer width="100%" height="100%">
                   <AreaChart data={healthHistoryData} margin={{ top: 8, right: 12, left: -16, bottom: 0 }}>
@@ -554,16 +554,16 @@ const MonitoringCenter: React.FC<MonitoringCenterProps> = ({ language, showToast
             </div>
           </section>
           <div className="grid grid-cols-1 xl:grid-cols-[1.15fr_0.85fr] gap-3.5">
-            <div className="bg-white dark:bg-zinc-900/90 rounded-2xl border border-gray-200/70 dark:border-zinc-800/80 p-5 shadow-2xs space-y-4">
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <div className="flex items-center gap-2">
+            <div className="min-w-0 bg-white dark:bg-zinc-900/90 rounded-2xl border border-gray-200/70 dark:border-zinc-800/80 p-3.5 sm:p-5 shadow-2xs space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-2 sm:gap-3">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="text-[10px] font-bold uppercase tracking-[0.16em] text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/40 px-2 py-0.5 rounded-full">{L('全网健康', 'Fleet Health')}</span>
                     <h3 className="text-base font-bold text-gray-900 dark:text-white">{L('健康分布总览', 'Health Distribution')}</h3>
                   </div>
                   <p className="text-xs text-gray-400 dark:text-zinc-500 mt-1">{L('基于设备连通状态、告警级别与健康评分综合感知计算。', 'Computed from device status, alerts, and health scores.')}</p>
                 </div>
-                <div className="flex h-10 px-3 flex-col items-center justify-center rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200/60 text-emerald-700 dark:text-emerald-400">
+                <div className="shrink-0 flex h-10 px-3 flex-col items-center justify-center rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200/60 text-emerald-700 dark:text-emerald-400">
                   <span className="text-base font-extrabold leading-none font-mono">{healthPct == null ? '100%' : `${healthPct}%`}</span>
                   <span className="text-[8px] font-bold uppercase tracking-wider">{L('健康评级', 'score')}</span>
                 </div>
@@ -631,17 +631,17 @@ const MonitoringCenter: React.FC<MonitoringCenterProps> = ({ language, showToast
                 </div>
               )}
             </div>
-            <div className="bg-white dark:bg-zinc-900/90 rounded-2xl border border-gray-200/70 dark:border-zinc-800/80 p-5 shadow-2xs space-y-3 flex flex-col justify-between">
+            <div className="min-w-0 bg-white dark:bg-zinc-900/90 rounded-2xl border border-gray-200/70 dark:border-zinc-800/80 p-3.5 sm:p-5 shadow-2xs space-y-3 flex flex-col justify-between">
               <div>
-                <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-start justify-between gap-2 sm:gap-3">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="text-[10px] font-bold uppercase tracking-[0.16em] text-rose-600 bg-rose-50 px-2 py-0.5 rounded-full">{L('影响最大', 'Most Impacted')}</span>
                       <h3 className="text-base font-bold text-gray-900 dark:text-white">{L('Top 影响设备', 'Top Impacted Devices')}</h3>
                     </div>
                     <p className="text-xs text-gray-400 dark:text-zinc-500 mt-1">{L('顶级设备优先级序列，按劣势健康分排序。', 'Offline first, then by health score ascending.')}</p>
                   </div>
-                  <span className="rounded-full bg-rose-50 px-2.5 py-0.5 text-[10px] font-bold text-rose-700">{riskyDevices.length} 台</span>
+                  <span className="shrink-0 rounded-full bg-rose-50 px-2.5 py-0.5 text-[10px] font-bold text-rose-700">{riskyDevices.length} 台</span>
                 </div>
                 <div className="space-y-2 mt-3 max-h-[300px] overflow-auto pr-1">
                   {riskyDevices.length > 0 ? riskyDevices.slice(0, impactedShowAll ? riskyDevices.length : 4).map((device: any, idx: number) => (
@@ -658,18 +658,18 @@ const MonitoringCenter: React.FC<MonitoringCenterProps> = ({ language, showToast
               )}
             </div>
           </div>
-          <div className="bg-white dark:bg-zinc-900/90 rounded-2xl border border-gray-200/70 dark:border-zinc-800/80 p-5 shadow-2xs space-y-3">
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-2">
+          <div className="min-w-0 bg-white dark:bg-zinc-900/90 rounded-2xl border border-gray-200/70 dark:border-zinc-800/80 p-3.5 sm:p-5 shadow-2xs space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2.5 sm:gap-3">
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
                 <span className="text-[10px] font-bold uppercase tracking-[0.16em] text-rose-600 bg-rose-50 px-2 py-0.5 rounded-full">{L('事件流', 'Event Feed')}</span>
                 <h3 className="text-base font-bold text-gray-900 dark:text-white">{L('最近告警 / 事件', 'Recent Alerts & Events')}</h3>
               </div>
-              <div className="flex items-center gap-2">
-                <select value={monitorDashboardSiteFilter} onChange={(e) => setMonitorDashboardSiteFilter(e.target.value)} className="rounded-xl border border-gray-200/80 dark:border-zinc-700 bg-gray-50 dark:bg-zinc-800 px-2.5 py-1 text-xs outline-none text-gray-700 dark:text-zinc-200 cursor-pointer" title={L('按站点', 'By site')}>
+              <div className="flex flex-wrap items-center gap-2">
+                <select value={monitorDashboardSiteFilter} onChange={(e) => setMonitorDashboardSiteFilter(e.target.value)} className="min-h-10 sm:min-h-0 rounded-xl border border-gray-200/80 dark:border-zinc-700 bg-gray-50 dark:bg-zinc-800 px-2.5 py-1 text-xs outline-none text-gray-700 dark:text-zinc-200 cursor-pointer" title={L('按站点', 'By site')}>
                   <option value="all">{L('全部站点', 'All Sites')}</option>
                   {dashboardSiteOptions.map((s) => <option key={s} value={s}>{s}</option>)}
                 </select>
-                <select value={monitorDashboardAlertFilter} onChange={(e) => setMonitorDashboardAlertFilter(e.target.value as any)} className="rounded-xl border border-gray-200/80 dark:border-zinc-700 bg-gray-50 dark:bg-zinc-800 px-2.5 py-1 text-xs outline-none text-gray-700 dark:text-zinc-200 cursor-pointer" title={L('按级别', 'By severity')}>
+                <select value={monitorDashboardAlertFilter} onChange={(e) => setMonitorDashboardAlertFilter(e.target.value as any)} className="min-h-10 sm:min-h-0 rounded-xl border border-gray-200/80 dark:border-zinc-700 bg-gray-50 dark:bg-zinc-800 px-2.5 py-1 text-xs outline-none text-gray-700 dark:text-zinc-200 cursor-pointer" title={L('按级别', 'By severity')}>
                   <option value="all">{L('全部级别', 'All')}</option><option value="critical">{L('严重', 'Critical')}</option>
                   <option value="major">{L('主要', 'Major')}</option><option value="warning">{L('次要', 'Minor')}</option>
                 </select>
@@ -697,15 +697,15 @@ const MonitoringCenter: React.FC<MonitoringCenterProps> = ({ language, showToast
         </div>
       </div>
       {selectedIncident && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/30 p-4 backdrop-blur-[2px]" role="dialog" aria-modal="true" aria-label={L('事件详情', 'Incident detail')}>
-          <div className="w-full max-w-2xl rounded-2xl border border-[var(--card-border)] bg-[var(--card-bg)] p-5 shadow-2xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/30 px-2 pt-[calc(0.5rem+var(--safe-top))] pb-[calc(0.5rem+var(--safe-bottom))] sm:p-4 backdrop-blur-[2px]" role="dialog" aria-modal="true" aria-label={L('事件详情', 'Incident detail')}>
+          <div className="max-h-[92dvh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-[var(--card-border)] bg-[var(--card-bg)] p-4 sm:p-5 shadow-2xl">
             <div className="flex items-start justify-between gap-4">
-              <div>
+              <div className="min-w-0">
                 <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-rose-600">{selectedIncident.incident_key}</p>
-                <h3 className="mt-1 text-lg font-bold text-[var(--app-text)]">{selectedIncident.title}</h3>
-                <p className="mt-1 text-xs text-[var(--muted-text)]">{selectedIncident.summary || '--'}</p>
+                <h3 className="mt-1 text-lg font-bold text-[var(--app-text)] break-words">{selectedIncident.title}</h3>
+                <p className="mt-1 text-xs text-[var(--muted-text)] break-words">{selectedIncident.summary || '--'}</p>
               </div>
-              <button type="button" onClick={() => setSelectedIncident(null)} className="rounded-lg px-2 py-1 text-lg text-[var(--muted-text)] hover:bg-black/5" aria-label={L('关闭', 'Close')}>×</button>
+              <button type="button" onClick={() => setSelectedIncident(null)} className="shrink-0 min-h-11 min-w-11 sm:min-h-0 sm:min-w-0 inline-flex items-center justify-center rounded-lg px-2 py-1 text-lg text-[var(--muted-text)] hover:bg-black/5" aria-label={L('关闭', 'Close')}>×</button>
             </div>
             <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
               {[[L('严重级别', 'Severity'), selectedIncident.severity], [L('状态', 'Status'), selectedIncident.status], [L('影响设备', 'Devices'), selectedIncident.impact_device_count], [L('关联告警', 'Alerts'), selectedIncident.impact_alert_count]].map(([label, val]) => (

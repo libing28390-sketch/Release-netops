@@ -55,7 +55,7 @@ export const WebAccessRequestModal: React.FC<WebAccessRequestModalProps> = ({
     <AnimatePresence>
       {isOpen && asset && (
         <motion.div
-          className="fixed inset-0 z-[220] flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-[220] flex items-center justify-center bg-slate-950/55 p-2 backdrop-blur-sm sm:p-4"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
@@ -67,7 +67,7 @@ export const WebAccessRequestModal: React.FC<WebAccessRequestModalProps> = ({
             aria-modal="true"
             aria-labelledby={dialogTitleId}
             aria-busy={requesting}
-            className="nx-form-dialog-surface w-full max-w-md overflow-hidden rounded-xl border shadow-2xl"
+            className="nx-form-dialog-surface flex max-h-[92dvh] w-full max-w-md flex-col overflow-hidden rounded-xl border shadow-2xl"
             initial={{ opacity: 0, scale: 0.97, y: 8 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.97, y: 8 }}
@@ -83,7 +83,7 @@ export const WebAccessRequestModal: React.FC<WebAccessRequestModalProps> = ({
               </div>
               <button type="button" onClick={onClose} disabled={requesting} aria-label={zh ? '关闭' : 'Close'} className="rounded-lg p-1.5 text-[var(--ui-fg-muted)] hover:bg-[var(--ui-surface-muted)] hover:text-[var(--ui-fg)]"><X size={16} /></button>
             </div>
-            <div className="space-y-4 p-5">
+            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4 sm:p-5">
               <div>
                 <label htmlFor={profileInputId} className="mb-1.5 block text-[10px] font-bold uppercase tracking-wider text-[var(--ui-fg-muted)]">{zh ? 'Web 入口' : 'Web entry'}</label>
                 <select id={profileInputId} value={profileId} onChange={event => onProfileChange(event.target.value)} className="w-full rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface)] px-3 py-2.5 text-sm text-[var(--ui-fg)] outline-none focus:border-[var(--ui-accent)]">
@@ -108,9 +108,9 @@ export const WebAccessRequestModal: React.FC<WebAccessRequestModalProps> = ({
                 {zh ? '提交后将调用本机 Nexora Agent 打开系统浏览器。设备账号密码由用户在设备页面自行输入。' : 'Nexora Agent will open the system browser. Enter device credentials directly on the device page.'}
               </div>
             </div>
-            <div className="nx-form-dialog-footer flex justify-end gap-2 px-5 py-4">
-              <button type="button" onClick={onClose} disabled={requesting} className="nx-dialog-action-secondary rounded-xl border px-4 py-2 text-xs font-semibold">{zh ? '取消' : 'Cancel'}</button>
-              <button type="button" onClick={onSubmit} disabled={requesting || !profileId || (accessLevel === 'admin' && !allowPrivileged)} className="nx-dialog-action-primary inline-flex min-w-28 items-center justify-center gap-2 rounded-xl border px-4 py-2 text-xs font-bold disabled:opacity-50">
+            <div className="nx-form-dialog-footer shrink-0 flex justify-end gap-2 px-4 pt-3 pb-[calc(0.75rem+var(--safe-bottom))] sm:px-5 sm:py-4">
+              <button type="button" onClick={onClose} disabled={requesting} className="nx-dialog-action-secondary min-h-10 rounded-xl border px-4 py-2 text-xs font-semibold sm:min-h-0">{zh ? '取消' : 'Cancel'}</button>
+              <button type="button" onClick={onSubmit} disabled={requesting || !profileId || (accessLevel === 'admin' && !allowPrivileged)} className="nx-dialog-action-primary inline-flex min-h-10 min-w-28 items-center justify-center gap-2 rounded-xl border px-4 py-2 text-xs font-bold disabled:opacity-50 sm:min-h-0">
                 {requesting ? <Loader2 size={14} className="animate-spin" /> : <Globe2 size={14} />}
                 {zh ? '申请并打开' : 'Request & Open'}
               </button>

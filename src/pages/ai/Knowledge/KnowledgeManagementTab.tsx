@@ -36,6 +36,9 @@ import { useCoreApp } from '../../../contexts/AppDomainContext';
 import { aiAdminText, type AIAdminLanguage } from '../../../i18n/aiAdmin';
 import { useEscapeClose } from '../../../hooks/useEscapeClose';
 import { useFocusTrap } from '../../../hooks/useFocusTrap';
+import { useIsMobile } from '../../../hooks/useIsMobile';
+import { MobileBottomSheet } from '../../../components/ui/MobileBottomSheet';
+import { MobileCard, MobileCardField, MobileCardList } from '../../../components/ui/MobileCardList';
 import { TableActionCell, TableActionHeader } from '../../../components/ui/TableActionColumn';
 import { PageHeader } from '../../../components/ui/PageHeader';
 import { SummaryBar } from '../../../components/ui/SummaryBar';
@@ -405,6 +408,8 @@ const SearchableFacetSelect: React.FC<SearchableFacetSelectProps> = ({
 };
 
 export const KnowledgeManagementTab: React.FC = () => {
+  const isMobile = useIsMobile();
+  const [mobileDirectoryOpen, setMobileDirectoryOpen] = useState(false);
   const { currentUser, language } = useCoreApp();
   const tx = (key: string, variables: Record<string, string | number> = {}) => aiAdminText(key, language, variables);
   const copy = language === 'zh' ? knowledgePageCopy.zh : knowledgePageCopy.en;
@@ -1325,6 +1330,39 @@ export const KnowledgeManagementTab: React.FC = () => {
               ))}
             </div>
             <div className="grid items-start gap-4 lg:grid-cols-[272px_minmax(0,1fr)]" aria-label={tx('ai.knowledge.directory.sectionAria')}>
+              {isMobile ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setMobileDirectoryOpen(true)}
+                    className="flex min-h-[44px] w-full items-center justify-between gap-2 rounded-xl border border-line bg-surface px-3.5 py-2.5 text-left text-xs font-semibold text-fg shadow-xs"
+                  >
+                    <span className="flex min-w-0 items-center gap-2">
+                      <FolderOpen className="h-4 w-4 shrink-0 text-accent" aria-hidden="true" />
+                      <span className="truncate">{selectedDirectoryPath || tx('ai.knowledge.directory.all')}</span>
+                    </span>
+                    <StatusBadge tone="accent">{flattenDirectoryNodes(directoryTree).length}</StatusBadge>
+                  </button>
+                  <MobileBottomSheet
+                    open={mobileDirectoryOpen}
+                    onClose={() => setMobileDirectoryOpen(false)}
+                    title={tx('ai.knowledge.directory.sectionTitle')}
+                  >
+                    <button type="button" onClick={() => { clearDirectorySelection(); setMobileDirectoryOpen(false); }} aria-pressed={!selectedDirectoryPath} className={`mb-2 flex min-h-[40px] w-full items-center gap-2 rounded-xl border px-3 py-2 text-left text-xs transition ${!selectedDirectoryPath ? 'border-accent bg-accent font-semibold text-white shadow-sm' : 'border-accent/30 bg-surface text-accent hover:border-accent'}`}>
+                      <Database className="h-3.5 w-3.5 shrink-0" />
+                      <span className="min-w-0 flex-1 truncate">{tx('ai.knowledge.directory.all')}</span>
+                      <span className="text-xs opacity-75">{allDirectoryDocuments}</span>
+                    </button>
+                    <DirectoryTreePicker
+                      nodes={directoryTree} selectedPath={selectedDirectoryPath} loading={directoryTreeLoading} error={directoryTreeError}
+                      disabled={permissionDenied} canManage={canManageDirectories} inline title={tx('ai.knowledge.directory.treeAria')}
+                      onUpload={(path) => { setMobileDirectoryOpen(false); handleDirectoryUpload(path); }}
+                      onSelect={(path) => { handleDirectorySelect(path); setMobileDirectoryOpen(false); }}
+                      onCreate={handleCreateDirectory} onRename={handleRenameDirectory} onDelete={handleDeleteDirectory}
+                    />
+                  </MobileBottomSheet>
+                </>
+              ) : (
               <Panel className="min-w-0 p-3">
                 <div className="mb-2 flex items-center justify-between gap-2">
                   <h3 className="text-xs font-bold uppercase tracking-wide text-fg-muted">{tx('ai.knowledge.directory.sectionTitle')}</h3>
@@ -1341,6 +1379,7 @@ export const KnowledgeManagementTab: React.FC = () => {
                   onUpload={handleDirectoryUpload} onSelect={handleDirectorySelect} onCreate={handleCreateDirectory} onRename={handleRenameDirectory} onDelete={handleDeleteDirectory}
                 />
               </Panel>
+              )}
               <div className="min-w-0 space-y-3">
                 <div className="min-w-0 scroll-mt-4">
                   <Panel className="p-3" aria-label={tx('ai.knowledge.directory.manageFilters')}>
@@ -1448,9 +1487,61 @@ export const KnowledgeManagementTab: React.FC = () => {
                     <EmptyState className="rounded-none border-0" icon={XCircle} title={permissionDenied ? tx('ai.knowledge.empty.permission') : tx('ai.knowledge.empty.load')} description={loadError} action={!permissionDenied ? <button type="button" onClick={() => void fetchStatsAndDocs()} className="rounded-lg bg-accent px-3 py-2 text-xs font-semibold text-white hover:bg-accent-hover">{tx('ai.common.retry')}</button> : undefined} />
                   ) : documents.length === 0 ? (
                     <EmptyState className="rounded-none border-0" icon={BookOpen} title={tx('ai.knowledge.empty.filtered')} description={tx('ai.knowledge.empty.body')} />
+                  ) : isMobile ? (
+                    <div className={`p-3 transition-opacity ${loading ? 'opacity-60 pointer-events-none' : ''}`}>
+                      <MobileCardList>
+                        {documents.map((doc) => {
+                          const badge = sourceBadges[doc.knowledge_source_type] || sourceBadges.user_document;
+                          const isSelected = selectedDocIds.has(doc.id);
+                          const metaSubtitle = [doc.vendor ? getVendorDisplayLabel(doc.vendor, language) : '', doc.product_model || doc.product_family || '', getPlatformDisplayLabel(doc.vendor, doc.platform, language), doc.software_release || doc.os_family || ''].filter((v) => v && v !== '—').join(' · ');
+                          const isDisabled = doc.status === 'disabled';
+                          const rowActions: Array<{ action: KnowledgeDocumentAction; icon: any; label: string; tooltip?: string; variant: 'success' | 'danger' | 'accent'; size?: 'sm' }> = [
+                            { action: isDisabled ? 'enable' : 'disable', icon: isDisabled ? CheckCircle2 : Archive, label: tx(isDisabled ? 'ai.knowledge.action.enable' : 'ai.knowledge.action.disable'), tooltip: tx(isDisabled ? 'ai.knowledge.action.enableIndependent' : 'ai.knowledge.action.disableIndependent'), variant: isDisabled ? 'success' : 'danger' },
+                            { action: 'reparse', icon: FileText, label: tx('ai.knowledge.action.reparse'), tooltip: tx('ai.knowledge.action.reparseIndependent'), variant: 'accent' },
+                            { action: 'rechunk', icon: Layers, label: tx('ai.knowledge.action.rechunk'), tooltip: tx('ai.knowledge.action.rechunkIndependent'), variant: 'accent' },
+                            { action: 'reindex', icon: RefreshCw, label: tx('ai.knowledge.action.reindex'), tooltip: tx('ai.knowledge.action.reindexIndependent'), variant: 'accent' },
+                            { action: 'delete', icon: Trash2, label: tx('ai.knowledge.action.deleteIndependent'), variant: 'danger', size: 'sm' },
+                          ];
+                          return (
+                            <MobileCard
+                              key={doc.id}
+                              className={isSelected ? 'ring-1 ring-accent' : ''}
+                              title={(
+                                <div className="flex items-start gap-2">
+                                  <input type="checkbox" checked={isSelected} onChange={() => toggleDocSelection(doc.id)} onClick={(e) => e.stopPropagation()} className="mt-1 h-4 w-4 shrink-0 rounded border-line-strong text-accent focus:ring-accent" aria-label={doc.name} />
+                                  <button type="button" onClick={() => void openDocument(doc)} className="min-w-0 flex-1 text-left text-sm font-semibold text-fg hover:text-accent">
+                                    <span className="break-words">{doc.name}</span>
+                                  </button>
+                                </div>
+                              )}
+                              subtitle={metaSubtitle ? <span className="font-mono text-[11px]">{metaSubtitle}</span> : undefined}
+                              badge={<StatusBadge tone={badge.tone}>{badge.label}</StatusBadge>}
+                              actions={(
+                                <>
+                                  {rowActions.map((a) => (
+                                    <ActionIconButton key={a.action} icon={a.icon} label={a.label} tooltip={a.tooltip} variant={a.variant} size="sm" className="min-h-[40px] min-w-[40px]" disabled={Boolean(documentActionBusy)} onClick={() => void requestDocumentAction(doc, a.action)} />
+                                  ))}
+                                </>
+                              )}
+                            >
+                              <MobileCardField label={tx('ai.knowledge.table.category')} value={doc.document_category || '—'} />
+                              <MobileCardField
+                                label={tx('ai.knowledge.table.index')}
+                                value={(
+                                  <StatusBadge tone={doc.status === 'active' && !doc.exclude_from_rag ? 'success' : 'warning'}>
+                                    {getDocumentStatusLabel(doc)} · {tx('ai.knowledge.table.chunkCount', { count: doc.chunk_count || 1 })}
+                                  </StatusBadge>
+                                )}
+                              />
+                              <MobileCardField label={tx('ai.knowledge.table.created')} value={<span className="font-mono text-[11px]">{new Date(doc.created_at).toLocaleDateString()}</span>} />
+                            </MobileCard>
+                          );
+                        })}
+                      </MobileCardList>
+                    </div>
                   ) : (
-                    <div className={`overflow-x-auto transition-opacity ${loading ? 'opacity-60 pointer-events-none' : ''}`}>
-                      <DataTable unstyled exportConfig={{ filename: 'knowledge-documents', language: isZh ? 'zh' : 'en', disabled: loading || permissionDenied || totalDocuments === 0, exportData: exportKnowledgeTable }} className="nx-data-table w-full text-left">
+                    <div className={`nx-scroll-hint-x overflow-x-auto transition-opacity ${loading ? 'opacity-60 pointer-events-none' : ''}`}>
+                      <DataTable unstyled stickyFirstColumn exportConfig={{ filename: 'knowledge-documents', language: isZh ? 'zh' : 'en', disabled: loading || permissionDenied || totalDocuments === 0, exportData: exportKnowledgeTable }} className="nx-data-table w-full text-left">
                         <thead className="sticky top-0 z-10 bg-surface-muted shadow-sm text-fg-muted font-semibold">
                           <tr>
                             <th className="px-2.5 py-2.5 w-9"><input type="checkbox" checked={documents.length > 0 && documents.every((d) => selectedDocIds.has(d.id))} onChange={toggleSelectAll} className="w-3.5 h-3.5 rounded border-line-strong text-accent focus:ring-accent cursor-pointer" title={tx('ai.knowledge.table.selectAll')} /></th>
@@ -1523,14 +1614,14 @@ export const KnowledgeManagementTab: React.FC = () => {
           </div>
           {selectedDocument && (
             <div ref={documentViewerDialogRef} className="fixed inset-0 z-50 bg-slate-950/45 backdrop-blur-[2px]" role="dialog" aria-modal="true" aria-labelledby="knowledge-document-title" tabIndex={-1} onClick={closeDocument}>
-              <aside className="ml-auto flex h-full w-full max-w-3xl flex-col border-l border-line bg-surface shadow-2xl shadow-slate-950/20" onClick={(e) => e.stopPropagation()}>
-                <div className="flex items-start justify-between gap-4 border-b border-line px-5 py-5 sm:px-7">
+              <aside className="ml-auto flex h-[100dvh] w-full max-w-3xl flex-col border-l border-line bg-surface shadow-2xl shadow-slate-950/20" onClick={(e) => e.stopPropagation()}>
+                <div className="flex items-start justify-between gap-4 border-b border-line px-4 py-4 sm:px-7 sm:py-5">
                   <div className="min-w-0">
                     <div className="mb-2 flex items-center gap-2 text-xs font-bold uppercase tracking-[0.16em] text-accent"><BookOpen className="h-3.5 w-3.5" />{tx('ai.knowledge.viewer.title')}</div>
-                    <h2 id="knowledge-document-title" className="truncate text-xl font-bold tracking-tight text-fg">{selectedDocument.name}</h2>
+                    <h2 id="knowledge-document-title" className="truncate text-lg font-bold tracking-tight text-fg sm:text-xl">{selectedDocument.name}</h2>
                     <p className="mt-1 truncate font-mono text-[11px] text-fg-subtle" title={selectedDocument.id}>{selectedDocument.id}</p>
                   </div>
-                  <button type="button" data-knowledge-document-close aria-label={tx('ai.knowledge.action.closeViewer')} title={tx('ai.knowledge.action.closeViewer')} onClick={closeDocument} className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-fg-subtle transition hover:bg-surface-muted hover:text-fg"><X className="h-5 w-5" /></button>
+                  <button type="button" data-knowledge-document-close aria-label={tx('ai.knowledge.action.closeViewer')} title={tx('ai.knowledge.action.closeViewer')} onClick={closeDocument} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-fg-subtle transition hover:bg-surface-muted hover:text-fg sm:h-9 sm:w-9"><X className="h-5 w-5" /></button>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 border-b border-line px-5 py-4 sm:px-7">
                   {(() => { const b = sourceBadges[selectedDocument.knowledge_source_type] || sourceBadges.user_document; return <StatusBadge tone={b.tone}>{b.label}</StatusBadge>; })()}
@@ -1633,16 +1724,16 @@ export const KnowledgeManagementTab: React.FC = () => {
                     </div>
                   )}
                 </div>
-                <div className="flex items-center justify-between gap-3 border-t border-line px-5 py-4 text-xs text-fg-subtle sm:px-7">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line px-4 pt-3.5 pb-[calc(0.875rem+var(--safe-bottom))] text-xs text-fg-subtle sm:px-7 sm:py-4">
                   <span className="inline-flex items-center gap-1.5"><CalendarDays className="h-3.5 w-3.5" />{tx('ai.knowledge.viewer.indexedAt')}{new Date(selectedDocument.created_at).toLocaleString()}</span>
-                  <button type="button" onClick={closeDocument} className="rounded-xl bg-surface-muted px-4 py-2 text-sm font-semibold text-fg transition hover:bg-surface-emphasis">{tx('ai.knowledge.viewer.close')}</button>
+                  <button type="button" onClick={closeDocument} className="min-h-[40px] rounded-xl bg-surface-muted px-4 py-2 text-sm font-semibold text-fg transition hover:bg-surface-emphasis sm:min-h-0">{tx('ai.knowledge.viewer.close')}</button>
                 </div>
               </aside>
             </div>
           )}
           {pendingDocumentAction && (
-            <div ref={documentActionDialogRef} className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-[2px]" role="dialog" aria-modal="true" aria-labelledby="knowledge-action-impact-title" tabIndex={-1}>
-              <div className="w-full max-w-xl rounded-2xl border border-danger/30 bg-surface p-5 shadow-2xl">
+            <div ref={documentActionDialogRef} className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/55 p-2 backdrop-blur-[2px] sm:p-4" role="dialog" aria-modal="true" aria-labelledby="knowledge-action-impact-title" tabIndex={-1}>
+              <div className="max-h-[92dvh] w-full max-w-xl overflow-y-auto rounded-2xl border border-danger/30 bg-surface px-4 pt-4 pb-[calc(1rem+var(--safe-bottom))] shadow-2xl sm:p-5">
                 <div className="flex items-start gap-3">
                   <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-danger-subtle text-danger"><AlertTriangle className="h-5 w-5" /></div>
                   <div className="min-w-0">
@@ -1674,25 +1765,25 @@ export const KnowledgeManagementTab: React.FC = () => {
                 <div className="mt-3 rounded-xl border border-danger/30 bg-danger-subtle px-3 py-2 text-[11px] leading-5 text-danger">
                   {pendingDocumentAction.action === 'delete' ? tx('ai.knowledge.danger.deleteWarning') : tx('ai.knowledge.danger.taskWarning')}
                 </div>
-                <div className="mt-5 flex justify-end gap-2">
-                  <button type="button" data-knowledge-action-cancel onClick={() => setPendingDocumentAction(null)} disabled={Boolean(documentActionBusy)} className="rounded-xl px-4 py-2 text-xs font-semibold text-fg-muted transition hover:bg-surface-muted disabled:opacity-40">{tx('ai.knowledge.danger.cancel')}</button>
-                  <button type="button" onClick={() => void confirmDocumentAction()} disabled={Boolean(documentActionBusy)} className="rounded-xl bg-danger px-4 py-2 text-xs font-semibold text-white transition hover:bg-danger disabled:cursor-wait disabled:opacity-50">{tx('ai.knowledge.danger.confirm', { action: documentActionLabels[pendingDocumentAction.action] })}</button>
+                <div className="mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+                  <button type="button" data-knowledge-action-cancel onClick={() => setPendingDocumentAction(null)} disabled={Boolean(documentActionBusy)} className="min-h-[40px] rounded-xl px-4 py-2 text-xs font-semibold text-fg-muted transition hover:bg-surface-muted disabled:opacity-40 sm:min-h-0">{tx('ai.knowledge.danger.cancel')}</button>
+                  <button type="button" onClick={() => void confirmDocumentAction()} disabled={Boolean(documentActionBusy)} className="min-h-[40px] rounded-xl bg-danger px-4 py-2 text-xs font-semibold text-white transition hover:bg-danger disabled:cursor-wait disabled:opacity-50 sm:min-h-0">{tx('ai.knowledge.danger.confirm', { action: documentActionLabels[pendingDocumentAction.action] })}</button>
                 </div>
               </div>
             </div>
           )}
           {showModal && (
-            <div ref={uploadDialogRef} className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="knowledge-upload-title" tabIndex={-1}>
-              <div className="bg-surface rounded-2xl max-w-2xl w-full p-6 space-y-4 shadow-xl max-h-[90vh] overflow-y-auto">
-                <div className="flex items-center justify-between border-b border-line pb-3">
+            <div ref={uploadDialogRef} className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-2 sm:p-4" role="dialog" aria-modal="true" aria-labelledby="knowledge-upload-title" tabIndex={-1}>
+              <div className="bg-surface rounded-2xl max-w-2xl w-full px-4 pt-4 pb-[calc(1rem+var(--safe-bottom))] space-y-4 shadow-xl max-h-[92dvh] overflow-y-auto sm:p-6">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-3">
                   <h3 id="knowledge-upload-title" className="text-base font-bold text-fg flex items-center gap-2"><UploadCloud className="w-5 h-5 text-accent" />{tx('ai.knowledge.upload.title')}</h3>
                   <div className="flex items-center gap-2">
                     <div className="flex items-center gap-1 bg-surface-muted p-1 rounded-xl text-xs font-semibold">
                       {([['upload', `📁 ${tx('ai.knowledge.upload.batch')}`], ['paste', `📝 ${tx('ai.knowledge.upload.manual')}`]] as const).map(([mode, label]) => (
-                        <button key={mode} type="button" onClick={() => setInputMode(mode)} aria-pressed={inputMode === mode} className={`px-3 py-1 rounded-lg transition cursor-pointer ${inputMode === mode ? 'bg-surface text-accent shadow-2xs' : 'text-fg-muted'}`}>{label}</button>
+                        <button key={mode} type="button" onClick={() => setInputMode(mode)} aria-pressed={inputMode === mode} className={`min-h-[36px] px-3 py-1 rounded-lg transition cursor-pointer sm:min-h-0 ${inputMode === mode ? 'bg-surface text-accent shadow-2xs' : 'text-fg-muted'}`}>{label}</button>
                       ))}
                     </div>
-                    <button type="button" onClick={closeModal} disabled={batchSubmitting || submitting} data-knowledge-upload-close aria-label={tx('ai.knowledge.upload.close')} title={tx('ai.knowledge.upload.close')} className="p-1.5 text-fg-subtle hover:text-fg rounded-lg hover:bg-surface-muted disabled:opacity-40"><X className="w-4 h-4" /></button>
+                    <button type="button" onClick={closeModal} disabled={batchSubmitting || submitting} data-knowledge-upload-close aria-label={tx('ai.knowledge.upload.close')} title={tx('ai.knowledge.upload.close')} className="flex min-h-[40px] min-w-[40px] items-center justify-center text-fg-subtle hover:text-fg rounded-lg hover:bg-surface-muted disabled:opacity-40 sm:min-h-0 sm:min-w-0 sm:p-1.5"><X className="w-4 h-4" /></button>
                   </div>
                 </div>
                 <div className={`rounded-xl px-3 py-2 text-[11px] ${assetOptionsError || directoryVendorOptions.length === 0 ? 'bg-warning-subtle text-warning' : 'bg-accent-subtle text-accent'}`}>
@@ -1791,9 +1882,9 @@ export const KnowledgeManagementTab: React.FC = () => {
                         )}
                       </div>
                     )}
-                    <div className="flex justify-end gap-3 pt-3 border-t border-line">
-                      <button type="button" onClick={closeModal} disabled={batchSubmitting} className="px-4 py-2 text-xs text-fg-muted hover:bg-surface-muted rounded-xl cursor-pointer disabled:opacity-40">{tx('ai.knowledge.common.cancel')}</button>
-                      <button type="button" onClick={handleBatchSubmit} disabled={batchSubmitting || pendingCount === 0 || !vendor || !platform || assetOptionsLoading} className="px-5 py-2 bg-accent hover:bg-accent-hover text-white rounded-xl text-xs font-semibold disabled:opacity-50 transition shadow-xs cursor-pointer flex items-center gap-2">
+                    <div className="flex flex-col-reverse gap-2 pt-3 border-t border-line sm:flex-row sm:justify-end sm:gap-3">
+                      <button type="button" onClick={closeModal} disabled={batchSubmitting} className="min-h-[40px] px-4 py-2 text-xs text-fg-muted hover:bg-surface-muted rounded-xl cursor-pointer disabled:opacity-40 sm:min-h-0">{tx('ai.knowledge.common.cancel')}</button>
+                      <button type="button" onClick={handleBatchSubmit} disabled={batchSubmitting || pendingCount === 0 || !vendor || !platform || assetOptionsLoading} className="min-h-[40px] px-5 py-2 bg-accent hover:bg-accent-hover text-white rounded-xl text-xs font-semibold disabled:opacity-50 transition shadow-xs cursor-pointer flex items-center justify-center gap-2 sm:min-h-0">
                         {batchSubmitting ? <><Loader2 className="w-3.5 h-3.5 animate-spin" />{tx('ai.knowledge.upload.batchIndexing')}</> : <><UploadCloud className="w-3.5 h-3.5" />{tx('ai.knowledge.upload.batchSubmit', { count: pendingCount })}</>}
                       </button>
                     </div>
@@ -1817,13 +1908,13 @@ export const KnowledgeManagementTab: React.FC = () => {
                     {submitting && (
                       <div className="p-3 bg-surface-muted rounded-xl border border-line space-y-2">
                         <div className="text-xs font-semibold text-accent flex items-center justify-between"><span>{tx('ai.knowledge.upload.pipeline')}</span><span>{indexingStep} / 6</span></div>
-                        <div className="grid grid-cols-6 gap-1">{pipelineSteps.map((stepLabel, idx) => <div key={idx} className={`h-1.5 rounded-full transition-colors ${idx + 1 <= indexingStep ? 'bg-accent' : 'bg-surface-emphasis'}`} title={stepLabel} />)}</div>
+                        <div className="grid grid-cols-3 gap-1 sm:grid-cols-6">{pipelineSteps.map((stepLabel, idx) => <div key={idx} className={`h-1.5 rounded-full transition-colors ${idx + 1 <= indexingStep ? 'bg-accent' : 'bg-surface-emphasis'}`} title={stepLabel} />)}</div>
                         <div className="text-[11px] text-fg-muted font-mono text-center pt-1">{tx('ai.knowledge.upload.currentStage', { stage: pipelineSteps[Math.max(0, indexingStep - 1)] })}</div>
                       </div>
                     )}
-                    <div className="flex justify-end gap-3 pt-3 border-t border-line">
-                      <button type="button" onClick={closeModal} disabled={submitting} className="px-4 py-2 text-xs text-fg-muted hover:bg-surface-muted rounded-xl cursor-pointer">{tx('ai.knowledge.common.cancel')}</button>
-                      <button type="submit" disabled={submitting || !docName.trim() || !content.trim() || !vendor || !platform || assetOptionsLoading} className="px-4 py-2 bg-accent hover:bg-accent-hover text-white rounded-xl text-xs font-semibold disabled:opacity-50 transition shadow-xs cursor-pointer">{submitting ? tx('ai.knowledge.ingestion.submitting') : tx('ai.knowledge.upload.parseIndex')}</button>
+                    <div className="flex flex-col-reverse gap-2 pt-3 border-t border-line sm:flex-row sm:justify-end sm:gap-3">
+                      <button type="button" onClick={closeModal} disabled={submitting} className="min-h-[40px] px-4 py-2 text-xs text-fg-muted hover:bg-surface-muted rounded-xl cursor-pointer sm:min-h-0">{tx('ai.knowledge.common.cancel')}</button>
+                      <button type="submit" disabled={submitting || !docName.trim() || !content.trim() || !vendor || !platform || assetOptionsLoading} className="min-h-[40px] px-4 py-2 bg-accent hover:bg-accent-hover text-white rounded-xl text-xs font-semibold disabled:opacity-50 transition shadow-xs cursor-pointer sm:min-h-0">{submitting ? tx('ai.knowledge.ingestion.submitting') : tx('ai.knowledge.upload.parseIndex')}</button>
                     </div>
                   </form>
                 )}

@@ -90,8 +90,8 @@ const AutomationPlaybooksTab: React.FC<AutomationPlaybooksTabProps> = ({
   return (
     <div className="h-full flex flex-col overflow-hidden">
       <PageHero icon={FileText} title="Playbooks" subtitle={t('playbookDesc')} />
-      <div className="flex-1 flex flex-col px-6 py-5 overflow-hidden">
-      <div className="mb-4 flex items-center gap-2 rounded-xl border border-black/10 bg-white p-1 shadow-sm">
+      <div className="flex-1 flex flex-col px-3 sm:px-6 pt-3 pb-[calc(1rem+var(--safe-bottom))] sm:py-5 overflow-y-auto md:overflow-hidden">
+      <div className="mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-black/10 bg-white p-1 shadow-sm">
         <button type="button" onClick={() => setViewMode('execute')} className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${viewMode === 'execute' ? 'bg-slate-900 text-white' : 'text-slate-500 hover:bg-slate-50'}`}>{language === 'zh' ? '执行场景' : 'Execute scenario'}</button>
         <button type="button" onClick={() => setViewMode('versions')} className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${viewMode === 'versions' ? 'bg-cyan-600 text-white' : 'text-slate-500 hover:bg-slate-50'}`}>{language === 'zh' ? '受控版本编辑' : 'Controlled versions'}</button>
       </div>
@@ -101,7 +101,7 @@ const AutomationPlaybooksTab: React.FC<AutomationPlaybooksTabProps> = ({
           ? '标准流程：选择场景 -> 填写变量 -> 选择目标设备 -> Preview Commands -> Validation / Apply Changes。'
           : 'Standard workflow: Select scenario -> Fill variables -> Select targets -> Preview Commands -> Validation / Apply Changes.'}
       </div>
-      <div className="flex-1 grid grid-cols-1 md:grid-cols-12 gap-5 overflow-hidden">
+      <div className="flex-1 grid grid-cols-1 md:grid-cols-12 gap-5 overflow-visible md:overflow-hidden">
         <div className="md:col-span-3 flex flex-col bg-white rounded-2xl border border-black/5 shadow-sm overflow-hidden">
           <div className="p-4 border-b border-black/5 bg-black/[0.01] space-y-2">
             <h3 className="text-[10px] font-bold uppercase tracking-widest text-black/40">{t('chooseScenario')}</h3>
@@ -233,7 +233,7 @@ const AutomationPlaybooksTab: React.FC<AutomationPlaybooksTabProps> = ({
                 </div>
                 <div className="pt-2 space-y-2">
                   <p className="text-[10px] text-black/35 text-center"> {language === 'zh' ? '推荐：先运行校验确认无误，再应用变更' : 'Recommended: validate first, then apply changes'} </p>
-                  <div className="grid grid-cols-3 gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                     <button onClick={() => void onPreview()} className="flex items-center justify-center gap-1 px-3 py-2.5 border border-black/10 rounded-xl text-xs font-bold hover:bg-black/5 transition-all">
                       <Search size={12} /> {t('previewCommands')}
                     </button>

@@ -7,9 +7,12 @@ import { ActionButton, ActionIconButton, ActionIconGroup } from '../components/u
 import { CrudModal } from '../components/ui/CrudModal';
 import { FormSection } from '../components/ui/FormLayout';
 import { SelectField, TextField } from '../components/ui/FormField';
+import { MobileCard, MobileCardField, MobileCardList } from '../components/ui/MobileCardList';
+import Pagination from '../components/Pagination';
 import { ListSearchInput, ListToolbar } from '../components/ui/TableListControls';
 import { TableExportMenu, type TableExportData } from '../components/ui/TableExportMenu';
 import { VirtualDataTable, type VirtualColumnDef } from '../components/ui/VirtualDataTable';
+import { useIsMobile } from '../hooks/useIsMobile';
 import type {
   AlertMaintenanceCondition,
   AlertMaintenanceConditionField,
@@ -91,8 +94,10 @@ const normalizeConditions = (source?: AlertMaintenanceCondition[] | null) => {
   return items.length ? items : [buildEmptyMaintenanceCondition()];
 };
 
-const AlertMaintenanceTab: React.FC<AlertPageCommonProps> = ({ language, currentUsername, showToast }) => {
+const AlertMaintenanceTab: React.FC<AlertPageCommonProps> = ({ language, currentUsername, currentRole, showToast }) => {
+  const canManage = currentRole === 'Administrator' || currentRole === 'Operator';
   const zh = language === 'zh';
+  const isMobile = useIsMobile();
   const L = <T,>(z: T, e: T): T => (zh ? z : e);
   const location = useLocation();
   const [devices, setDevices] = useState<Device[]>([]);
@@ -104,6 +109,14 @@ const AlertMaintenanceTab: React.FC<AlertPageCommonProps> = ({ language, current
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
   const [searchQuery, setSearchQuery] = useState('');
+  const [draftSearch, setDraftSearch] = useState('');
+  const listRequest = useRef<AbortController | null>(null);
+  useEffect(() => {
+    if (draftSearch === searchQuery) return;
+    const timer = window.setTimeout(() => { setPage(1); setSearchQuery(draftSearch); }, 250);
+    return () => window.clearTimeout(timer);
+  }, [draftSearch, searchQuery]);
+  useEffect(() => () => listRequest.current?.abort(), []);
   const [statusFilter, setStatusFilter] = useState<RuntimeFilter>('all');
   const [showMaintenanceModal, setShowMaintenanceModal] = useState(false);
   const [showAssetPicker, setShowAssetPicker] = useState(false);
@@ -120,17 +133,21 @@ const AlertMaintenanceTab: React.FC<AlertPageCommonProps> = ({ language, current
   const [suppressedError, setSuppressedError] = useState<string | null>(null);
   const queriedIps = useRef<Set<string>>(new Set());
   const selectedWindow = useMemo(() => windows.find((w) => w.id === selectedWindowId) || null, [selectedWindowId, windows]);
+  const suppressedSequence = useRef(0);
   const loadSuppressedAlerts = async (windowId: string) => {
+    const seq = ++suppressedSequence.current;
+    setSuppressedData(null);
     setSuppressedLoading(true);
     setSuppressedError(null);
     try {
       const data = await listAlertMaintenanceSuppressedAlerts(windowId, 50);
-      setSuppressedData(data);
+      if (seq === suppressedSequence.current) setSuppressedData(data);
     } catch (error) {
+      if (seq !== suppressedSequence.current) return;
       setSuppressedData(null);
       setSuppressedError(error instanceof Error && error.message ? error.message : L('加载被屏蔽告警失败', 'Failed to load suppressed alerts'));
     } finally {
-      setSuppressedLoading(false);
+      if (seq === suppressedSequence.current) setSuppressedLoading(false);
     }
   };
   useEffect(() => {
@@ -140,6 +157,7 @@ const AlertMaintenanceTab: React.FC<AlertPageCommonProps> = ({ language, current
       return;
     }
     void loadSuppressedAlerts(selectedWindowId);
+    return () => { suppressedSequence.current += 1; };
   }, [selectedWindowId]);
   const assetByIp = useMemo(() => new Map(devices.filter((d) => Boolean(d.ip_address)).map((d) => [d.ip_address, d])), [devices]);
   const selectedAssets = useMemo(() => maintenanceForm.target_ips.map((ip) => assetByIp.get(ip)).filter(Boolean) as Device[], [assetByIp, maintenanceForm.target_ips]);
@@ -175,28 +193,34 @@ const AlertMaintenanceTab: React.FC<AlertPageCommonProps> = ({ language, current
     await Promise.all(missing.map((ip) => fetchLightDevices(ip, 20).then(mergeDeviceCache).catch(() => {})));
   };
   const loadMaintenanceWindows = async () => {
+    listRequest.current?.abort();
+    const controller = new AbortController();
+    listRequest.current = controller;
     setLoading(true);
     try {
       const params = new URLSearchParams({ page: String(page), page_size: String(pageSize), status: statusFilter, search: searchQuery });
-      const data = await listAlertMaintenanceWindows(params);
+      const data = await listAlertMaintenanceWindows(params, controller.signal);
+      if (controller.signal.aborted) return;
       const items = data.items || [];
       setWindows(items);
       setTotal(data.total && data.total > 0 ? data.total : items.length);
       setLoadIssue(null);
       if (selectedWindowId && !items.some((i) => i.id === selectedWindowId)) setSelectedWindowId(null);
     } catch (error) {
+      if (controller.signal.aborted) return;
+      setWindows([]); setTotal(0); setSelectedWindowId(null);
       console.error(error);
       setLoadIssue(maintenanceIssueForError(error));
       showToast(maintenanceErrorMessage(error, language, 'load'), 'error');
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
   };
-  useEffect(() => { fetch('/api/users', { headers: authHeaders() }).then((r) => (r.ok ? r.json() : [])).then(setUsers).catch(() => {}); }, []);
+  useEffect(() => { if (!canManage) return; fetch('/api/users', { headers: authHeaders() }).then((r) => (r.ok ? r.json() : [])).then(setUsers).catch(() => {}); }, [canManage]);
   useEffect(() => { void loadMaintenanceWindows(); }, [page, pageSize, searchQuery, statusFilter]);
   useEffect(() => {
     const params = new URLSearchParams(location.search);
-    if (params.get('open') !== '1') return;
+    if (!canManage || params.get('open') !== '1') return;
     const next = buildDefaultMaintenanceForm(null);
     next.name = params.get('name') || next.name;
     const targetIp = params.get('target_ip') || '';
@@ -214,7 +238,7 @@ const AlertMaintenanceTab: React.FC<AlertPageCommonProps> = ({ language, current
     }
     setMaintenanceForm(next);
     setShowMaintenanceModal(true);
-  }, [location.search]);
+  }, [location.search, canManage]);
   useEffect(() => {
     if (!showAssetPicker || !assetSearchQuery.trim()) {
       setAssetSearchResults([]); setAssetSearchLoading(false); return;
@@ -264,6 +288,7 @@ const AlertMaintenanceTab: React.FC<AlertPageCommonProps> = ({ language, current
     }
   };
   const handleWindowAction = async (windowId: string, action: 'cancel' | 'delete') => {
+    if (!canManage) return;
     setMaintenanceCancelingId(windowId);
     try {
       if (action === 'cancel') {
@@ -394,12 +419,12 @@ const AlertMaintenanceTab: React.FC<AlertPageCommonProps> = ({ language, current
       renderCell: (win) => (
         <ActionIconGroup label={L('维护窗操作', 'Maintenance window actions')}>
           <ActionIconButton icon={Eye} label={L(`查看维护窗 ${win.name}`, `View maintenance window ${win.name}`)} size="sm" onClick={() => setSelectedWindowId(win.id)} />
-          <ActionIconButton icon={Copy} label={L(`复制维护窗 ${win.name}`, `Copy maintenance window ${win.name}`)} size="sm" variant="accent" onClick={() => handleCopyWindow(win)} />
-          <ActionIconButton icon={Trash2} label={L(`删除维护窗 ${win.name}`, `Delete maintenance window ${win.name}`)} size="sm" variant="danger" onClick={() => void handleWindowAction(win.id, 'delete')} disabled={maintenanceCancelingId === win.id} />
+          <ActionIconButton disabled={!canManage} icon={Copy} label={L(`复制维护窗 ${win.name}`, `Copy maintenance window ${win.name}`)} size="sm" variant="accent" onClick={() => handleCopyWindow(win)} />
+          <ActionIconButton icon={Trash2} label={L(`删除维护窗 ${win.name}`, `Delete maintenance window ${win.name}`)} size="sm" variant="danger" onClick={() => void handleWindowAction(win.id, 'delete')} disabled={!canManage || maintenanceCancelingId === win.id} />
         </ActionIconGroup>
       ),
     },
-  ], [assetByIp, language, maintenanceCancelingId, zh]);
+  ], [assetByIp, canManage, language, maintenanceCancelingId, zh]);
   return (
     <>
       <div className="flex-1 flex flex-col overflow-hidden min-h-0">
@@ -408,24 +433,24 @@ const AlertMaintenanceTab: React.FC<AlertPageCommonProps> = ({ language, current
           eyebrow={L('告警中心', 'Alerts')}
           title={L('维护期', 'Maintenance Windows')}
           actions={
-            <button onClick={() => { setMaintenanceForm(buildDefaultMaintenanceForm(null)); setAssetPickerSelection([]); setAssetSearchQuery(''); setAssetSearchResults([]); setShowMaintenanceModal(true); }} className={alertPrimaryButtonClass}>
+            <button disabled={!canManage} onClick={() => { setMaintenanceForm(buildDefaultMaintenanceForm(null)); setAssetPickerSelection([]); setAssetSearchQuery(''); setAssetSearchResults([]); setShowMaintenanceModal(true); }} className={alertPrimaryButtonClass}>
               <Plus size={14} />{L('新建维护期', 'New Window')}
             </button>
           }
         />
-        <div className="flex-1 flex flex-col overflow-hidden px-6 py-5 min-h-0">
+        <div className="flex-1 flex flex-col overflow-hidden px-3 py-3 sm:px-6 sm:py-5 min-h-0">
           <div className={`${alertPanelClass} flex-1 min-h-0 flex flex-col overflow-hidden`}>
-            <ListToolbar className="min-w-0 flex-wrap items-center gap-2 border-b border-black/5 px-4 py-3">
+            <ListToolbar className="min-w-0 flex-wrap items-center gap-2 border-b border-black/5 px-3 py-3 sm:px-4">
               <ListSearchInput
-                language={language} className="min-w-[200px] flex-1 sm:max-w-[300px]"
+                language={language} className="min-w-0 w-full flex-1 sm:min-w-[200px] sm:max-w-[300px]"
                 aria-label={L('搜索维护期名称、资源 IP、描述、执行目标或创建人', 'Search maintenance window name, resource IP, description, execution target, or creator')}
-                value={searchQuery} onChange={(e) => { setPage(1); setSearchQuery(e.target.value); }} onClear={() => { setPage(1); setSearchQuery(''); }}
+                value={draftSearch} onChange={(e) => setDraftSearch(e.target.value)} onClear={() => { setPage(1); setDraftSearch(''); setSearchQuery(''); }}
                 placeholder={L('搜索名称、IP、目标', 'Search name, IP, target')}
               />
               <select
                 aria-label={L('按状态筛选维护期', 'Filter maintenance windows by status')} title={L('按状态筛选维护期', 'Filter maintenance windows by status')}
                 value={statusFilter} onChange={(e) => { setPage(1); setStatusFilter(e.target.value as RuntimeFilter); }}
-                className="h-9 shrink-0 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-2.5 text-xs text-[var(--ui-fg)] outline-none"
+                className="h-9 min-w-0 flex-1 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-2.5 text-xs text-[var(--ui-fg)] outline-none sm:flex-none"
               >
                 <option value="all">{L('全部状态', 'All Status')}</option>
                 <option value="active">{L('生效中', 'Active')}</option>
@@ -438,6 +463,72 @@ const AlertMaintenanceTab: React.FC<AlertPageCommonProps> = ({ language, current
                 <ActionIconButton icon={RefreshCw} label={L('刷新维护期列表', 'Refresh maintenance windows')} size="sm" iconClassName={loading ? 'animate-spin' : ''} className="h-9 w-9 shrink-0 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)]" onClick={() => void loadMaintenanceWindows()} />
               </div>
             </ListToolbar>
+            {isMobile ? (
+              <div className="flex flex-1 min-h-0 flex-col">
+                <div className="flex-1 min-h-0 overflow-y-auto px-3 py-3">
+                  {loading && windows.length === 0 ? (
+                    <div className="px-4 py-12 text-center text-sm text-[var(--ui-fg-muted)]">{L('正在加载维护期...', 'Loading maintenance windows...')}</div>
+                  ) : loadErrorText ? (
+                    <div role="alert" className="flex flex-col items-center gap-2 px-4 py-10 text-center text-sm text-rose-700">
+                      <span className="font-semibold">{loadErrorText}</span>
+                      <button type="button" onClick={() => void loadMaintenanceWindows()} className="min-h-10 rounded-lg border border-rose-300 px-3 py-1.5 text-xs font-semibold hover:bg-rose-50">{L('重试', 'Retry')}</button>
+                    </div>
+                  ) : windows.length > 0 ? (
+                    <MobileCardList>
+                      {windows.map((win) => {
+                        const targets = win.target_ips || (win.target_ip ? [win.target_ip] : []);
+                        const activeConds = (win.match_conditions || []).filter((i) => i.value.trim());
+                        const scopeText = (win.selection_mode || 'resources') === 'resources'
+                          ? `${targets[0] || '--'}${assetByIp.get(targets[0] || '')?.hostname ? ` (${assetByIp.get(targets[0] || '')?.hostname})` : targets.length > 1 ? ` +${targets.length - 1}` : ''}`
+                          : `${logicLabel(win.condition_logic)} · ${activeConds[0] ? condSummary(activeConds[0]) : '--'}${activeConds.length > 1 ? ` +${activeConds.length - 1}` : ''}`;
+                        const suppressedCount = win.suppressed_count ?? 0;
+                        return (
+                          <MobileCard
+                            key={win.id}
+                            title={
+                              <button type="button" onClick={() => setSelectedWindowId(win.id)} className="break-words text-left text-[#164e63] dark:text-[var(--app-text)]">
+                                {win.name}
+                              </button>
+                            }
+                            badge={<span className={`inline-flex whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11px] font-bold uppercase ${maintenanceBadgeClass(win.runtime_status)}`}>{maintenanceStatusLabel(win.runtime_status, language)}</span>}
+                            actions={
+                              <>
+                                <button type="button" onClick={() => setSelectedWindowId(win.id)} className="inline-flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-3 text-xs font-semibold text-[var(--ui-fg)]">
+                                  <Eye size={14} />{L('查看', 'View')}
+                                </button>
+                                <button type="button" disabled={!canManage} onClick={() => handleCopyWindow(win)} className="inline-flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-lg border border-cyan-200 bg-cyan-50 px-3 text-xs font-semibold text-cyan-800 disabled:opacity-45">
+                                  <Copy size={14} />{L('复制', 'Copy')}
+                                </button>
+                                <button type="button" disabled={!canManage || maintenanceCancelingId === win.id} onClick={() => void handleWindowAction(win.id, 'delete')} className="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 text-xs font-semibold text-rose-700 disabled:opacity-45">
+                                  <Trash2 size={14} />{L('删除', 'Delete')}
+                                </button>
+                              </>
+                            }
+                          >
+                            <MobileCardField label={L('执行目标', 'Target')} value={scopeText} />
+                            <MobileCardField label={L('开始时间', 'Start')} value={formatTs(win.starts_at)} />
+                            <MobileCardField label={L('结束时间', 'End')} value={formatTs(win.ends_at)} />
+                            <MobileCardField
+                              label={L('已屏蔽告警', 'Suppressed')}
+                              value={
+                                <button type="button" onClick={() => setSelectedWindowId(win.id)} className="font-semibold text-amber-700 underline-offset-2 hover:underline dark:text-amber-300">
+                                  {suppressedCount > 0 ? L(`${suppressedCount} 条`, `${suppressedCount}`) : '0'}
+                                </button>
+                              }
+                            />
+                          </MobileCard>
+                        );
+                      })}
+                    </MobileCardList>
+                  ) : (
+                    <div className="px-4 py-12 text-center text-sm text-[var(--ui-fg-muted)]">{L('当前没有维护窗。', 'No maintenance windows found.')}</div>
+                  )}
+                </div>
+                <div className="shrink-0 border-t border-[var(--ui-border)] px-3 pt-2.5 pb-[calc(0.625rem+var(--safe-bottom))]">
+                  <Pagination currentPage={page} totalItems={total} itemsPerPage={pageSize} onItemsPerPageChange={(v) => { setPage(1); setPageSize(v); }} onPageChange={setPage} language={language} alwaysVisible compactWhenSinglePage />
+                </div>
+              </div>
+            ) : (
             <div className="flex-1 min-h-0 overflow-hidden px-2 pb-2">
               <VirtualDataTable
                 rows={windows}
@@ -451,6 +542,7 @@ const AlertMaintenanceTab: React.FC<AlertPageCommonProps> = ({ language, current
                 pagination={{currentPage: page, totalItems: total, itemsPerPage: pageSize, onItemsPerPageChange: (v) => { setPage(1); setPageSize(v); }, onPageChange: setPage,}}
               />
             </div>
+            )}
           </div>
         </div>
       </div>
@@ -494,7 +586,7 @@ const AlertMaintenanceTab: React.FC<AlertPageCommonProps> = ({ language, current
                   label={L('组合逻辑', 'Condition Logic')} value={maintenanceForm.condition_logic}
                   onChange={(v) => updateField('condition_logic', v as AlertMaintenanceConditionLogic)}
                   options={CONDITION_LOGIC_OPTIONS.map((o) => ({ value: o.value, label: L(o.zh, o.en) }))}
-                  language={zh ? 'zh' : 'en'} hidePlaceholder className="min-w-[180px]"
+                  language={zh ? 'zh' : 'en'} hidePlaceholder className="min-w-0 w-full sm:min-w-[180px] sm:w-auto"
                 />
                 <ActionButton icon={Plus} variant="default" onClick={() => setMaintenanceForm((p) => ({ ...p, match_conditions: [...p.match_conditions, buildEmptyMaintenanceCondition()] }))}>
                   {L('添加条件', 'Add Condition')}
@@ -683,9 +775,9 @@ const AlertMaintenanceTab: React.FC<AlertPageCommonProps> = ({ language, current
           <div className="flex flex-wrap items-center gap-2">
             <ActionButton icon={Copy} variant="accent" size="md" onClick={() => handleCopyWindow(selectedWindow)}>{L('复制信息', 'Copy')}</ActionButton>
             {selectedWindow.runtime_status !== 'expired' && selectedWindow.runtime_status !== 'cancelled' && (
-              <ActionButton variant="default" onClick={() => void handleWindowAction(selectedWindow.id, 'cancel')} disabled={maintenanceCancelingId === selectedWindow.id}>{L('取消维护期', 'Cancel')}</ActionButton>
+              <ActionButton variant="default" onClick={() => void handleWindowAction(selectedWindow.id, 'cancel')} disabled={!canManage || maintenanceCancelingId === selectedWindow.id}>{L('取消维护期', 'Cancel')}</ActionButton>
             )}
-            <ActionButton icon={Trash2} variant="danger" size="md" onClick={() => void handleWindowAction(selectedWindow.id, 'delete')} disabled={maintenanceCancelingId === selectedWindow.id}>{L('删除', 'Delete')}</ActionButton>
+            <ActionButton icon={Trash2} variant="danger" size="md" onClick={() => void handleWindowAction(selectedWindow.id, 'delete')} disabled={!canManage || maintenanceCancelingId === selectedWindow.id}>{L('删除', 'Delete')}</ActionButton>
           </div>
         ) : undefined}
       >

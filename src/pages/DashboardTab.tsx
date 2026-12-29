@@ -140,7 +140,7 @@ const DashboardTab: React.FC<DashboardTabProps> = ({
                 type="button"
                 onClick={handleManualRefresh}
                 disabled={isManualRefreshing}
-                className="inline-flex min-h-9 min-w-9 items-center justify-center rounded-lg border border-transparent text-[var(--ui-fg-muted)] transition-colors hover:border-[var(--ui-border)] hover:bg-[var(--ui-surface-muted)] hover:text-[var(--ui-fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-accent)] disabled:cursor-wait disabled:opacity-50"
+                className="inline-flex min-h-11 min-w-11 sm:min-h-9 sm:min-w-9 items-center justify-center rounded-lg border border-transparent text-[var(--ui-fg-muted)] transition-colors hover:border-[var(--ui-border)] hover:bg-[var(--ui-surface-muted)] hover:text-[var(--ui-fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-accent)] disabled:cursor-wait disabled:opacity-50"
                 title={language === 'zh' ? '手动刷新' : 'Refresh Now'}
                 aria-label={isManualRefreshing
                   ? (language === 'zh' ? '正在刷新' : 'Refreshing')
@@ -152,7 +152,7 @@ const DashboardTab: React.FC<DashboardTabProps> = ({
               <button
                 type="button"
                 onClick={() => setAutoRefreshEnabled(!autoRefreshEnabled)}
-                className={`inline-flex min-h-9 min-w-9 items-center justify-center rounded-lg border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-accent)] ${autoRefreshEnabled ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300' : 'border-transparent text-[var(--ui-fg-muted)] hover:border-[var(--ui-border)] hover:bg-[var(--ui-surface-muted)]'}`}
+                className={`inline-flex min-h-11 min-w-11 sm:min-h-9 sm:min-w-9 items-center justify-center rounded-lg border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-accent)] ${autoRefreshEnabled ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300' : 'border-transparent text-[var(--ui-fg-muted)] hover:border-[var(--ui-border)] hover:bg-[var(--ui-surface-muted)]'}`}
                 title={autoRefreshEnabled ? (language === 'zh' ? '已开启轮询(15s)' : 'Auto-polling on') : (language === 'zh' ? '轮询已暂停' : 'Paused')}
                 aria-label={autoRefreshEnabled
                   ? (language === 'zh' ? '自动刷新已开启' : 'Auto-refresh on')
@@ -171,7 +171,7 @@ const DashboardTab: React.FC<DashboardTabProps> = ({
             <button
               type="button"
               onClick={() => navigate('/monitor/reports/interfaces')}
-              className="flex min-h-9 items-center gap-1.5 rounded-lg border border-emerald-200/80 bg-emerald-50 px-3.5 text-xs font-semibold text-emerald-700 shadow-2xs transition-all hover:bg-emerald-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-accent)] dark:border-emerald-800/60 dark:bg-emerald-950/40 dark:text-emerald-300 dark:hover:bg-emerald-900/60"
+              className="flex min-h-11 sm:min-h-9 items-center gap-1.5 rounded-lg border border-emerald-200/80 bg-emerald-50 px-3.5 text-xs font-semibold text-emerald-700 shadow-2xs transition-all hover:bg-emerald-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-accent)] dark:border-emerald-800/60 dark:bg-emerald-950/40 dark:text-emerald-300 dark:hover:bg-emerald-900/60"
               title={language === 'zh' ? '生成全网接口流量、网络设备健康与出口链路权威多工作表报表' : 'Generate authoritative multi-sheet Excel / CSV reports'}
             >
               <FileSpreadsheet size={13} className="text-emerald-600 dark:text-emerald-400" />
@@ -181,7 +181,7 @@ const DashboardTab: React.FC<DashboardTabProps> = ({
             <button
               type="button"
               onClick={() => navigate('/monitor/telemetry')}
-              className="flex min-h-9 items-center gap-1.5 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-3.5 text-xs font-semibold text-[var(--ui-fg)] shadow-2xs transition-all hover:bg-[var(--ui-surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-accent)]"
+              className="flex min-h-11 sm:min-h-9 items-center gap-1.5 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-3.5 text-xs font-semibold text-[var(--ui-fg)] shadow-2xs transition-all hover:bg-[var(--ui-surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-accent)]"
             >
               <MonitorSmartphone size={13} className="text-gray-500 dark:text-zinc-400" />
               <span>{language === 'zh' ? '宿主机指标' : 'Host Telemetry'}</span>
@@ -189,7 +189,7 @@ const DashboardTab: React.FC<DashboardTabProps> = ({
             {/* Primary Action: Run Automation */}
             <button
               onClick={() => navigate('/automation/quick-ops')}
-              className="flex items-center gap-1.5 px-4 py-1.5 rounded-full text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 shadow-xs hover:shadow-sm transition-all cursor-pointer active:scale-98 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-accent)]"
+              className="flex min-h-11 sm:min-h-0 items-center gap-1.5 px-4 py-1.5 rounded-full text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 shadow-xs hover:shadow-sm transition-all cursor-pointer active:scale-98 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-accent)]"
             >
               <Zap size={13} fill="currentColor" />
               <span>{t('openAutomation')}</span>
@@ -197,14 +197,14 @@ const DashboardTab: React.FC<DashboardTabProps> = ({
           </div>
         }
       />
-      <div className="flex-1 overflow-auto px-6 py-5 space-y-4">
+      <div className="flex-1 overflow-auto overflow-x-hidden px-3.5 py-4 sm:px-6 sm:py-5 space-y-4">
         {/* ── 2. Standardized Bento KPI Grid (5 Cards) ── */}
-        <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-5 gap-3.5">
+        <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-5 gap-2.5 sm:gap-3.5">
           {/* Card 1: Network Assets */}
           <div
             onClick={() => navigate('/assets/network-devices')}
             onKeyDown={(event) => activateFromKeyboard(event, () => navigate('/assets/network-devices'))}
-            className="bg-white dark:bg-zinc-900/90 p-4 rounded-2xl border border-gray-200/70 dark:border-zinc-800/80 shadow-2xs hover:shadow-md hover:border-blue-500/30 transition-all duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-accent)] group flex flex-col justify-between"
+            className="min-w-0 bg-white dark:bg-zinc-900/90 p-3.5 sm:p-4 rounded-2xl border border-gray-200/70 dark:border-zinc-800/80 shadow-2xs hover:shadow-md hover:border-blue-500/30 transition-all duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-accent)] group flex flex-col justify-between"
             role="button"
             tabIndex={0}
           >
@@ -240,7 +240,7 @@ const DashboardTab: React.FC<DashboardTabProps> = ({
               const hasOffline = devices.some(d => d.status === 'offline');
               navigate(hasOffline ? '/inventory/devices?status=offline' : '/inventory/devices');
             })}
-            className="bg-white dark:bg-zinc-900/90 p-4 rounded-2xl border border-gray-200/70 dark:border-zinc-800/80 shadow-2xs hover:shadow-md hover:border-emerald-500/30 transition-all duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-accent)] group flex flex-col justify-between"
+            className="min-w-0 bg-white dark:bg-zinc-900/90 p-3.5 sm:p-4 rounded-2xl border border-gray-200/70 dark:border-zinc-800/80 shadow-2xs hover:shadow-md hover:border-emerald-500/30 transition-all duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-accent)] group flex flex-col justify-between"
             role="button"
             tabIndex={0}
           >
@@ -271,7 +271,7 @@ const DashboardTab: React.FC<DashboardTabProps> = ({
           <div
             onClick={() => navigate('/compliance')}
             onKeyDown={(event) => activateFromKeyboard(event, () => navigate('/compliance'))}
-            className="bg-white dark:bg-zinc-900/90 p-4 rounded-2xl border border-gray-200/70 dark:border-zinc-800/80 shadow-2xs hover:shadow-md hover:border-blue-500/30 transition-all duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-accent)] group flex flex-col justify-between"
+            className="min-w-0 bg-white dark:bg-zinc-900/90 p-3.5 sm:p-4 rounded-2xl border border-gray-200/70 dark:border-zinc-800/80 shadow-2xs hover:shadow-md hover:border-blue-500/30 transition-all duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-accent)] group flex flex-col justify-between"
             role="button"
             tabIndex={0}
           >
@@ -296,7 +296,7 @@ const DashboardTab: React.FC<DashboardTabProps> = ({
           <div
             onClick={() => navigate('/automation/history')}
             onKeyDown={(event) => activateFromKeyboard(event, () => navigate('/automation/history'))}
-            className="bg-white dark:bg-zinc-900/90 p-4 rounded-2xl border border-gray-200/70 dark:border-zinc-800/80 shadow-2xs hover:shadow-md hover:border-blue-500/30 transition-all duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-accent)] group flex flex-col justify-between"
+            className="min-w-0 bg-white dark:bg-zinc-900/90 p-3.5 sm:p-4 rounded-2xl border border-gray-200/70 dark:border-zinc-800/80 shadow-2xs hover:shadow-md hover:border-blue-500/30 transition-all duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-accent)] group flex flex-col justify-between"
             role="button"
             tabIndex={0}
           >
@@ -324,7 +324,7 @@ const DashboardTab: React.FC<DashboardTabProps> = ({
           <div
             onClick={() => navigate('/monitor/telemetry')}
             onKeyDown={(event) => activateFromKeyboard(event, () => navigate('/monitor/telemetry'))}
-            className="col-span-2 md:col-span-1 bg-white dark:bg-zinc-900/90 p-4 rounded-2xl border border-gray-200/70 dark:border-zinc-800/80 shadow-2xs hover:shadow-md hover:border-blue-500/30 transition-all duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-accent)] group flex flex-col justify-between"
+            className="col-span-2 md:col-span-1 min-w-0 bg-white dark:bg-zinc-900/90 p-3.5 sm:p-4 rounded-2xl border border-gray-200/70 dark:border-zinc-800/80 shadow-2xs hover:shadow-md hover:border-blue-500/30 transition-all duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-accent)] group flex flex-col justify-between"
             role="button"
             tabIndex={0}
           >
@@ -370,7 +370,7 @@ const DashboardTab: React.FC<DashboardTabProps> = ({
                 <Bell size={16} />
               </div>
               <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <span className="text-xs font-bold text-gray-900 dark:text-white">待处理告警</span>
                   {criticalAlerts > 0 && (
                     <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-100 text-red-700"> {criticalAlerts} 严重 </span>
@@ -393,22 +393,22 @@ const DashboardTab: React.FC<DashboardTabProps> = ({
         {/* ── 4. Charts: Compliance Trend & Multi-Vendor Fleet Matrix ── */}
         <div className="grid grid-cols-12 gap-3.5">
           {/* Trend Chart (8 Cols) */}
-          <div className="col-span-12 lg:col-span-8 bg-white dark:bg-zinc-900/90 rounded-2xl border border-gray-200/70 dark:border-zinc-800/80 p-5 shadow-2xs">
-            <div className="flex items-center justify-between mb-5 flex-wrap gap-2">
-              <div>
+          <div className="col-span-12 lg:col-span-8 min-w-0 bg-white dark:bg-zinc-900/90 rounded-2xl border border-gray-200/70 dark:border-zinc-800/80 p-3.5 sm:p-5 shadow-2xs">
+            <div className="flex items-center justify-between mb-4 sm:mb-5 flex-wrap gap-2">
+              <div className="min-w-0">
                 <h3 className="text-sm font-bold text-gray-900 dark:text-white flex items-center gap-2">
-                  <TrendingUp size={16} className="text-blue-600" />
+                  <TrendingUp size={16} className="shrink-0 text-blue-600" />
                   <span>{t('complianceTrend')}</span>
                 </h3>
                 <p className="text-xs text-gray-400 dark:text-zinc-500 mt-0.5">{t('complianceTrendSub')}</p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 {/* Legend Toggles */}
                 <div role="group" aria-label={language === 'zh' ? '图表数据系列' : 'Chart series'} className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
                     onClick={() => setShowComplianceLine(!showComplianceLine)}
-                    className={`inline-flex min-h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-accent)] ${showComplianceLine ? 'border-blue-200 bg-blue-50 text-blue-800 dark:border-blue-900 dark:bg-blue-950/40 dark:text-blue-200' : 'border-transparent text-[var(--ui-fg-muted)] opacity-70 hover:border-[var(--ui-border)] hover:bg-[var(--ui-surface-muted)]'}`}
+                    className={`inline-flex min-h-10 sm:min-h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-accent)] ${showComplianceLine ? 'border-blue-200 bg-blue-50 text-blue-800 dark:border-blue-900 dark:bg-blue-950/40 dark:text-blue-200' : 'border-transparent text-[var(--ui-fg-muted)] opacity-70 hover:border-[var(--ui-border)] hover:bg-[var(--ui-surface-muted)]'}`}
                     aria-pressed={showComplianceLine}
                   >
                     <span className="h-2.5 w-2.5 rounded-full bg-blue-600" />
@@ -417,7 +417,7 @@ const DashboardTab: React.FC<DashboardTabProps> = ({
                   <button
                     type="button"
                     onClick={() => setShowJobSuccessLine(!showJobSuccessLine)}
-                    className={`inline-flex min-h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-accent)] ${showJobSuccessLine ? 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200' : 'border-transparent text-[var(--ui-fg-muted)] opacity-70 hover:border-[var(--ui-border)] hover:bg-[var(--ui-surface-muted)]'}`}
+                    className={`inline-flex min-h-10 sm:min-h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-accent)] ${showJobSuccessLine ? 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200' : 'border-transparent text-[var(--ui-fg-muted)] opacity-70 hover:border-[var(--ui-border)] hover:bg-[var(--ui-surface-muted)]'}`}
                     aria-pressed={showJobSuccessLine}
                   >
                     <span className="h-2.5 w-2.5 rounded-full bg-emerald-500" />
@@ -429,7 +429,7 @@ const DashboardTab: React.FC<DashboardTabProps> = ({
                   <button
                     type="button"
                     onClick={() => setTrendDays(7)}
-                    className={`min-h-8 rounded-lg px-3 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-accent)] ${trendDays === 7 ? 'bg-[var(--ui-surface)] text-[var(--ui-fg)] shadow-sm' : 'text-[var(--ui-fg-muted)] hover:text-[var(--ui-fg)]'}`}
+                    className={`min-h-10 sm:min-h-8 rounded-lg px-3 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-accent)] ${trendDays === 7 ? 'bg-[var(--ui-surface)] text-[var(--ui-fg)] shadow-sm' : 'text-[var(--ui-fg-muted)] hover:text-[var(--ui-fg)]'}`}
                     aria-pressed={trendDays === 7}
                     aria-label={language === 'zh' ? '显示最近 7 天' : 'Show last 7 days'}
                   >
@@ -438,7 +438,7 @@ const DashboardTab: React.FC<DashboardTabProps> = ({
                   <button
                     type="button"
                     onClick={() => setTrendDays(30)}
-                    className={`min-h-8 rounded-lg px-3 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-accent)] ${trendDays === 30 ? 'bg-[var(--ui-surface)] text-[var(--ui-fg)] shadow-sm' : 'text-[var(--ui-fg-muted)] hover:text-[var(--ui-fg)]'}`}
+                    className={`min-h-10 sm:min-h-8 rounded-lg px-3 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-accent)] ${trendDays === 30 ? 'bg-[var(--ui-surface)] text-[var(--ui-fg)] shadow-sm' : 'text-[var(--ui-fg-muted)] hover:text-[var(--ui-fg)]'}`}
                     aria-pressed={trendDays === 30}
                     aria-label={language === 'zh' ? '显示最近 30 天' : 'Show last 30 days'}
                   >
@@ -447,7 +447,7 @@ const DashboardTab: React.FC<DashboardTabProps> = ({
                 </div>
               </div>
             </div>
-            <div className="h-[250px] w-full">
+            <div className="h-[220px] sm:h-[250px] w-full min-w-0">
               <ResponsiveContainer width="100%" height="100%">
                 <AreaChart data={jobSuccessTrend}>
                   <defs>
@@ -492,13 +492,13 @@ const DashboardTab: React.FC<DashboardTabProps> = ({
             </div>
           </div>
           {/* Fleet Platform Matrix (4 Cols) */}
-          <div className="col-span-12 lg:col-span-4 bg-white dark:bg-zinc-900/90 rounded-2xl border border-gray-200/70 dark:border-zinc-800/80 p-5 shadow-2xs flex flex-col justify-between">
-            <div className="flex items-center justify-between mb-4">
-              <h3 className="text-sm font-bold text-gray-900 dark:text-white flex items-center gap-2">
-                <Layers size={16} className="text-emerald-600" />
-                <span>{t('platformDistribution')}</span>
+          <div className="col-span-12 lg:col-span-4 min-w-0 bg-white dark:bg-zinc-900/90 rounded-2xl border border-gray-200/70 dark:border-zinc-800/80 p-3.5 sm:p-5 shadow-2xs flex flex-col justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+              <h3 className="text-sm font-bold text-gray-900 dark:text-white flex items-center gap-2 min-w-0">
+                <Layers size={16} className="shrink-0 text-emerald-600" />
+                <span className="truncate">{t('platformDistribution')}</span>
               </h3>
-              <span className="text-[11px] font-semibold text-gray-400 font-mono">
+              <span className="shrink-0 text-[11px] font-semibold text-gray-400 font-mono">
                 {assetsTotal === null
                   ? '—'
                   : language === 'zh'
@@ -506,7 +506,7 @@ const DashboardTab: React.FC<DashboardTabProps> = ({
                     : `${assetsTotal} managed assets`}
               </span>
             </div>
-            <div className="h-[160px] w-full relative flex items-center justify-center">
+            <div className="h-[160px] w-full min-w-0 relative flex items-center justify-center">
               <ResponsiveContainer width="100%" height="100%">
                 <PieChart>
                   <Pie
@@ -541,15 +541,15 @@ const DashboardTab: React.FC<DashboardTabProps> = ({
                   onKeyDown={item.canOpenDeviceInventory
                     ? (event) => activateFromKeyboard(event, () => navigate(`/inventory/devices?platform=${encodeURIComponent(item.platform)}`))
                     : undefined}
-                  className={`flex items-center justify-between px-3 py-2 rounded-xl bg-gray-50 dark:bg-zinc-800/60 transition-all group ${item.canOpenDeviceInventory ? 'hover:bg-blue-50/60 dark:hover:bg-zinc-700/60 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-accent)]' : ''}`}
+                  className={`flex min-h-11 sm:min-h-0 items-center justify-between gap-2 px-3 py-2 rounded-xl bg-gray-50 dark:bg-zinc-800/60 transition-all group ${item.canOpenDeviceInventory ? 'hover:bg-blue-50/60 dark:hover:bg-zinc-700/60 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-accent)]' : ''}`}
                   role={item.canOpenDeviceInventory ? 'button' : undefined}
                   tabIndex={item.canOpenDeviceInventory ? 0 : undefined}
                 >
-                  <div className="flex items-center gap-2.5">
-                    <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: item.color }} />
-                    <span className={`text-xs font-semibold text-gray-700 dark:text-zinc-300 transition-colors ${item.canOpenDeviceInventory ? 'group-hover:text-blue-600' : ''}`}>{item.name}</span>
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <span className="w-2.5 h-2.5 shrink-0 rounded-full" style={{ backgroundColor: item.color }} />
+                    <span className={`truncate text-xs font-semibold text-gray-700 dark:text-zinc-300 transition-colors ${item.canOpenDeviceInventory ? 'group-hover:text-blue-600' : ''}`}>{item.name}</span>
                   </div>
-                  <span className="text-xs font-bold text-gray-900 dark:text-white font-mono">
+                  <span className="shrink-0 text-xs font-bold text-gray-900 dark:text-white font-mono">
                     {language === 'zh'
                       ? `${item.count} 台 · ${item.percentage.toFixed(1)}%`
                       : `${item.count} · ${item.percentage.toFixed(1)}%`}
@@ -573,18 +573,18 @@ const DashboardTab: React.FC<DashboardTabProps> = ({
         {/* ── 5. Recent Activity & Upcoming Jobs ── */}
         <div className="grid grid-cols-12 gap-3.5">
           {/* Recent Activity */}
-          <div className="col-span-12 lg:col-span-7 bg-white dark:bg-zinc-900/90 rounded-2xl border border-gray-200/70 dark:border-zinc-800/80 p-5 shadow-2xs">
-            <div className="flex items-center justify-between mb-4">
-              <div>
+          <div className="col-span-12 lg:col-span-7 min-w-0 bg-white dark:bg-zinc-900/90 rounded-2xl border border-gray-200/70 dark:border-zinc-800/80 p-3.5 sm:p-5 shadow-2xs">
+            <div className="flex items-center justify-between gap-2 mb-4">
+              <div className="min-w-0">
                 <h3 className="text-sm font-bold text-gray-900 dark:text-white flex items-center gap-2">
-                  <History size={16} className="text-gray-500" />
-                  <span>{t('recentActivity')}</span>
+                  <History size={16} className="shrink-0 text-gray-500" />
+                  <span className="truncate">{t('recentActivity')}</span>
                 </h3>
                 <p className="text-xs text-gray-400 mt-0.5">{t('recentActivitySub')}</p>
               </div>
               <button
                 onClick={() => navigate('/automation/history')}
-                className="text-xs font-semibold text-blue-600 hover:text-blue-700 flex items-center gap-0.5 cursor-pointer"
+                className="shrink-0 min-h-10 sm:min-h-0 text-xs font-semibold text-blue-600 hover:text-blue-700 flex items-center gap-0.5 cursor-pointer"
               >
                 <span>全部日志</span>
                 <ArrowUpRight size={13} />
@@ -596,24 +596,24 @@ const DashboardTab: React.FC<DashboardTabProps> = ({
                   key={job.id}
                   onClick={() => navigate('/automation/history')}
                   onKeyDown={(event) => activateFromKeyboard(event, () => navigate('/automation/history'))}
-                  className="flex items-center justify-between p-3 rounded-xl hover:bg-gray-50 dark:hover:bg-zinc-800/60 transition-all border border-transparent hover:border-gray-200/50 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-accent)] group"
+                  className="flex min-h-11 sm:min-h-0 items-center justify-between gap-2 p-3 rounded-xl hover:bg-gray-50 dark:hover:bg-zinc-800/60 transition-all border border-transparent hover:border-gray-200/50 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-accent)] group"
                   role="button"
                   tabIndex={0}
                   aria-label={language === 'zh' ? `查看作业历史：${job.task_name}` : `View job history: ${job.task_name}`}
                 >
-                  <div className="flex items-center gap-3">
-                    <div className={`h-8 w-8 rounded-xl flex items-center justify-center ${
+                  <div className="flex min-w-0 flex-1 items-center gap-3">
+                    <div className={`h-8 w-8 shrink-0 rounded-xl flex items-center justify-center ${
                       job.status === 'success' ? 'bg-emerald-50 text-emerald-600' :
                       job.status === 'failed' ? 'bg-rose-50 text-rose-600' : 'bg-blue-50 text-blue-600'
                     }`}>
                       <Zap size={14} />
                     </div>
-                    <div>
-                      <p className="text-xs font-bold text-gray-800 dark:text-zinc-100 group-hover:text-blue-600 transition-colors">{job.task_name}</p>
-                      <p className="text-[10px] text-gray-400 mt-0.5 font-mono">{new Date(job.created_at).toLocaleString()}</p>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-xs font-bold text-gray-800 dark:text-zinc-100 group-hover:text-blue-600 transition-colors">{job.task_name}</p>
+                      <p className="truncate text-[10px] text-gray-400 mt-0.5 font-mono">{new Date(job.created_at).toLocaleString()}</p>
                     </div>
                   </div>
-                  <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full uppercase ${
+                  <span className={`shrink-0 text-[10px] font-bold px-2.5 py-0.5 rounded-full uppercase ${
                     job.status === 'success' ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/60' : 
                     job.status === 'failed' ? 'bg-rose-50 text-rose-700 border border-rose-200/60' : 
                     'bg-blue-50 text-blue-700 border border-blue-200/60'
@@ -628,15 +628,15 @@ const DashboardTab: React.FC<DashboardTabProps> = ({
             </div>
           </div>
           {/* Upcoming Scheduled Tasks */}
-          <div className="col-span-12 lg:col-span-5 bg-white dark:bg-zinc-900/90 rounded-2xl border border-gray-200/70 dark:border-zinc-800/80 p-5 shadow-2xs">
-            <div className="flex items-center justify-between mb-4">
-              <h3 className="text-sm font-bold text-gray-900 dark:text-white flex items-center gap-2">
-                <Clock size={16} className="text-amber-500" />
-                <span>{t('upcomingTasks')}</span>
+          <div className="col-span-12 lg:col-span-5 min-w-0 bg-white dark:bg-zinc-900/90 rounded-2xl border border-gray-200/70 dark:border-zinc-800/80 p-3.5 sm:p-5 shadow-2xs">
+            <div className="flex items-center justify-between gap-2 mb-4">
+              <h3 className="text-sm font-bold text-gray-900 dark:text-white flex items-center gap-2 min-w-0">
+                <Clock size={16} className="shrink-0 text-amber-500" />
+                <span className="truncate">{t('upcomingTasks')}</span>
               </h3>
               <button
                 onClick={() => navigate('/automation/scheduled-jobs')}
-                className="text-xs font-semibold text-blue-600 hover:text-blue-700 flex items-center gap-0.5 cursor-pointer"
+                className="shrink-0 min-h-10 sm:min-h-0 text-xs font-semibold text-blue-600 hover:text-blue-700 flex items-center gap-0.5 cursor-pointer"
               >
                 <span>计划调度</span>
                 <ArrowUpRight size={13} />
@@ -644,15 +644,15 @@ const DashboardTab: React.FC<DashboardTabProps> = ({
             </div>
             <div className="space-y-2">
               {scheduledTasks.filter(st => st.status === 'active').slice(0, 3).map(task => (
-                <div key={task.id} className="flex items-center justify-between p-3 bg-gray-50/70 dark:bg-zinc-800/40 rounded-xl border border-gray-100 dark:border-zinc-800/60">
-                  <div className="flex items-center gap-3">
-                    <div className="h-8 w-8 bg-amber-50 dark:bg-amber-950/40 text-amber-600 rounded-xl flex items-center justify-center"> <Clock size={14} /> </div>
-                    <div>
-                      <p className="text-xs font-bold text-gray-800 dark:text-zinc-100">{task.task_name}</p>
-                      <p className="text-[10px] text-gray-400 font-mono mt-0.5">{task.scheduled_time || '周期调度'}</p>
+                <div key={task.id} className="flex items-center justify-between gap-2 p-3 bg-gray-50/70 dark:bg-zinc-800/40 rounded-xl border border-gray-100 dark:border-zinc-800/60">
+                  <div className="flex min-w-0 flex-1 items-center gap-3">
+                    <div className="h-8 w-8 shrink-0 bg-amber-50 dark:bg-amber-950/40 text-amber-600 rounded-xl flex items-center justify-center"> <Clock size={14} /> </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-xs font-bold text-gray-800 dark:text-zinc-100">{task.task_name}</p>
+                      <p className="truncate text-[10px] text-gray-400 font-mono mt-0.5">{task.scheduled_time || '周期调度'}</p>
                     </div>
                   </div>
-                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded-lg bg-blue-50 text-blue-600"> {task.schedule_type === 'recurring' ? '周期' : '单次'} </span>
+                  <span className="shrink-0 text-[10px] font-semibold px-2 py-0.5 rounded-lg bg-blue-50 text-blue-600"> {task.schedule_type === 'recurring' ? '周期' : '单次'} </span>
                 </div>
               ))}
               {scheduledTasks.filter(st => st.status === 'active').length === 0 && (

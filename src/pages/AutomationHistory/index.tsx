@@ -37,6 +37,8 @@ import { ColumnSettingsButton, ListSearchInput, ListToolbar } from '../../compon
 import { loadVisibleColumnKeys, saveVisibleColumnKeys, type ColumnPreferenceDefinition } from '../../components/ui/columnPreferences';
 import type { AutomationHistoryTabProps, ExecutionDevice, PlaybookExecution } from './types';
 import { useEscapeClose } from '../../hooks/useEscapeClose';
+import { useIsMobile } from '../../hooks/useIsMobile';
+import { MobileCard, MobileCardField, MobileCardList } from '../../components/ui/MobileCardList';
 import { fetchAllPaginatedItems } from '../../utils/pagination';
 import { splitOutputByCommand, downloadJSON, copyToClipboard, downloadTextFile } from './helpers';
 import { buildAutomationHistoryExportData, getAutomationHistoryStatusLabel, getAutomationHistoryTypeLabel } from './automationHistoryExport';
@@ -149,6 +151,7 @@ const AutomationHistoryTab: React.FC<AutomationHistoryTabProps> = ({
   onRerun,
 }) => {
   const isZh = language === 'zh';
+  const isMobile = useIsMobile();
   const [visibleHistoryColumnKeys, setVisibleHistoryColumnKeys] = useState<AutomationHistoryColumnKey[]>(() =>
     loadVisibleColumnKeys(AUTOMATION_HISTORY_COLUMN_STORAGE_KEY, AUTOMATION_HISTORY_COLUMN_DEFS),
   );
@@ -457,17 +460,17 @@ const AutomationHistoryTab: React.FC<AutomationHistoryTabProps> = ({
           <ActionIconButton icon={RotateCcw} label={isZh ? '刷新执行历史' : 'Refresh execution history'} variant="accent" onClick={() => void onRefreshHistory()} />
         }
       />
-      <div className="flex-1 flex flex-col px-6 py-5 overflow-hidden">
-      <div className="flex-1 bg-white rounded-2xl border border-black/5 shadow-sm overflow-hidden flex flex-col min-h-[500px]">
+      <div className="flex-1 flex flex-col px-3 py-3 sm:px-6 sm:py-5 overflow-hidden">
+      <div className="flex-1 bg-white rounded-2xl border border-black/5 shadow-sm overflow-hidden flex flex-col min-h-0 sm:min-h-[500px]">
         {/* Toolbar */}
-        <ListToolbar className="shrink-0 justify-between gap-4 border-b border-black/5 bg-black/[0.01] px-6 py-4">
+        <ListToolbar className="shrink-0 justify-between gap-3 sm:gap-4 border-b border-black/5 bg-black/[0.01] px-3 py-3 sm:px-6 sm:py-4">
           <div className="flex items-center gap-3">
             <div className="w-8 h-8 rounded-lg bg-indigo-50 flex items-center justify-center"> <History size={16} className="text-indigo-600" /> </div>
             <h3 className="text-sm font-bold text-blue-700">
               {playbookHistoryTotal > 0 ? `${playbookHistoryTotal} ${isZh ? '条记录' : 'Records'}` : `${playbookExecutions.length} ${isZh ? '条记录' : 'Records'}`}
             </h3>
           </div>
-          <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
+          <div className="flex w-full sm:w-auto min-w-0 flex-wrap items-center justify-start sm:justify-end gap-2">
             <ListSearchInput
               language={language}
               value={playbookHistoryScenarioSearch}
@@ -482,9 +485,9 @@ const AutomationHistoryTab: React.FC<AutomationHistoryTabProps> = ({
                 void onRefreshHistory(1, playbookHistoryStatusFilter, '');
               }}
               placeholder={isZh ? '搜索任务名称...' : 'Search scenario...'}
-              className="w-56 lg:w-64"
+              className="w-full sm:w-56 lg:w-64"
             />
-            <div className="flex items-center gap-1.5 p-1 rounded-xl bg-black/[0.03] border border-black/5">
+            <div className="flex flex-wrap items-center gap-1 sm:gap-1.5 p-1 rounded-xl bg-black/[0.03] border border-black/5">
               {[
                 { key: 'all', label: isZh ? '全部' : 'All', cls: 'bg-white shadow-sm text-black' },
                 { key: 'success', label: isZh ? '成功' : '✓', cls: 'bg-emerald-500 text-white shadow-sm shadow-emerald-500/20' },
@@ -501,7 +504,7 @@ const AutomationHistoryTab: React.FC<AutomationHistoryTabProps> = ({
                       onHistoryPageChange(1);
                       void onRefreshHistory(1, filterItem.key, playbookHistoryScenarioSearch);
                     }}
-                    className={`text-[10px] font-bold px-3 py-1.5 rounded-lg transition-all ${
+                    className={`min-h-9 sm:min-h-0 text-[11px] sm:text-[10px] font-bold px-3 py-1.5 rounded-lg transition-all ${
                       isActive ? filterItem.cls : 'text-black/40 hover:text-black/60 hover:bg-white/50'
                     }`}
                   >
@@ -520,11 +523,74 @@ const AutomationHistoryTab: React.FC<AutomationHistoryTabProps> = ({
           </div>
         </ListToolbar>
         {/* Table Content */}
-        <div className="flex-1 overflow-auto">
+        <div className={`flex-1 overflow-auto ${isMobile ? 'p-3' : ''}`}>
           {playbookExecutions.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-black/20 py-24">
               <History size={48} strokeWidth={1} className="opacity-10" />
               <p className="mt-3 text-sm font-medium">{t('noExecutions')}</p>
+            </div>
+          ) : isMobile ? (
+            <div data-testid="automation-history-mobile-list">
+            <MobileCardList>
+              {playbookExecutions.map((execution) => {
+                const isRowLive = execution.id === activeExecutionId && executionStatus === 'running';
+                const deviceCount = execution.total_devices || (() => { try { return JSON.parse(execution.device_ids || '[]').length; } catch { return 0; } })();
+                const st = getStatusMap(execution.status);
+                const scenarioTitle = execution.scenario_name || execution.task_name || (isZh ? '快捷命令' : 'Direct Command');
+                return (
+                  <MobileCard
+                    key={execution.id}
+                    title={scenarioTitle}
+                    subtitle={(
+                      <span className="inline-flex items-center gap-1.5 mt-0.5">
+                        <span className="text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-cyan-50 text-cyan-700">{getAutomationHistoryTypeLabel(execution, isZh ? 'zh' : 'en')}</span>
+                        <span className="font-mono text-[11px]">{new Date(execution.created_at).toLocaleString(isZh ? 'zh-CN' : 'en-US')}</span>
+                      </span>
+                    )}
+                    badge={(
+                      <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold ${st.cls}`}>
+                        <span className={`w-1.5 h-1.5 rounded-full ${st.dot}`} />
+                        {st.label}
+                      </span>
+                    )}
+                    onClick={() => {
+                      void onSelectExecution(execution);
+                      setIsDetailModalOpen(true);
+                    }}
+                    actions={(
+                      <>
+                        <ActionIconButton icon={RotateCcw} label={isZh ? '重复执行' : 'Rerun'} variant="accent" className="min-h-9 min-w-9" onClick={() => onRerun(execution)} />
+                        <ActionIconButton
+                          icon={Eye}
+                          label={isZh ? '查看执行详情' : 'View execution details'}
+                          variant="accent"
+                          className="min-h-9 min-w-9"
+                          onClick={() => {
+                            void onSelectExecution(execution);
+                            setIsDetailModalOpen(true);
+                          }}
+                        />
+                        <ActionIconButton
+                          icon={Trash2}
+                          label={isRowLive ? (isZh ? '执行中不可删除' : 'Cannot delete while running') : (isZh ? '删除执行记录' : 'Delete execution')}
+                          variant="danger"
+                          disabled={isRowLive}
+                          className="min-h-9 min-w-9"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void onDeleteExecution(execution);
+                          }}
+                        />
+                      </>
+                    )}
+                  >
+                    <MobileCardField label={isZh ? '设备数' : 'Total'} value={deviceCount} />
+                    <MobileCardField label={isZh ? '成功 / 失败' : 'Success / Failed'} value={<><span className="text-emerald-600">{execution.success_count || 0}</span><span className="mx-1 text-black/25">/</span><span className="text-rose-600">{execution.failed_count || 0}</span></>} />
+                    <MobileCardField label={isZh ? '执行人' : 'Operator'} value={execution.author || 'admin'} />
+                  </MobileCard>
+                );
+              })}
+            </MobileCardList>
             </div>
           ) : (
             <DataTable className="min-w-[1000px] text-left" exportConfig={{ filename: 'automation-execution-history', language: isZh ? 'zh' : 'en', disabled: playbookExecutions.length === 0, exportData: exportPlaybookHistory }}>
@@ -610,7 +676,7 @@ const AutomationHistoryTab: React.FC<AutomationHistoryTabProps> = ({
       {/* Detail Modal */}
       <AnimatePresence>
         {isDetailModalOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-0 sm:p-4">
             <motion.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
@@ -622,10 +688,10 @@ const AutomationHistoryTab: React.FC<AutomationHistoryTabProps> = ({
               initial={{ opacity: 0, scale: 0.95, y: 20 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.95, y: 20 }}
-              className="relative bg-white rounded-[2rem] shadow-2xl w-full max-w-6xl h-[90vh] overflow-hidden flex flex-col z-10 border border-black/10"
+              className="relative bg-white rounded-none sm:rounded-[2rem] shadow-2xl w-full max-w-6xl h-[100dvh] sm:h-[90dvh] overflow-hidden flex flex-col z-10 border border-black/10 pb-[env(safe-area-inset-bottom,0px)]"
             >
               {/* Modal Header */}
-              <div className="px-6 py-4 border-b border-black/5 flex items-center justify-between bg-black/[0.015] flex-shrink-0">
+              <div className="px-4 py-3 sm:px-6 sm:py-4 border-b border-black/5 flex flex-wrap items-center justify-between gap-2 bg-black/[0.015] flex-shrink-0">
                 <div className="flex items-center gap-3">
                   <div className="w-10 h-10 rounded-xl bg-indigo-50 flex items-center justify-center text-indigo-600 border border-indigo-100"> <History size={18} /> </div>
                   <div>
@@ -770,9 +836,9 @@ const AutomationHistoryTab: React.FC<AutomationHistoryTabProps> = ({
                     };
                     const executionSt = executionStatusMap[execution.status || ''] || { label: execution.status || 'Failed', cls: 'bg-red-500 text-white' };
                     return (
-                      <div className="flex flex-col md:flex-row h-full">
+                      <div className="flex flex-col md:flex-row h-full min-h-0">
                         {/* Device List (Left) */}
-                        <div className="w-full md:w-5/12 border-r border-black/5 flex flex-col h-full bg-slate-50/50">
+                        <div className="w-full md:w-5/12 max-h-[42%] shrink-0 border-b border-black/5 md:max-h-none md:border-b-0 md:border-r flex flex-col md:h-full bg-slate-50/50">
                           {/* Left Header */}
                           <div className="p-4 border-b border-black/5 bg-white">
                             <div className="flex items-center justify-between mb-3">
@@ -856,7 +922,7 @@ const AutomationHistoryTab: React.FC<AutomationHistoryTabProps> = ({
                           )}
                         </div>
                         {/* Device Detail Output (Right) */}
-                        <div className="w-full md:w-7/12 flex flex-col h-full bg-white relative">
+                        <div className="w-full md:w-7/12 min-h-0 flex-1 flex flex-col md:h-full bg-white relative">
                           {selectedDeviceDetailLoading ? (
                             <div className="h-full flex items-center justify-center text-black/30"><RotateCcw size={20} className="animate-spin" /></div>
                           ) : selectedDeviceDetail ? (
@@ -1031,7 +1097,7 @@ const AutomationHistoryTab: React.FC<AutomationHistoryTabProps> = ({
                                               {displayCmd && (
                                                 <div
                                                   onClick={() => toggleBlockCollapse(blockKey)}
-                                                  className="flex items-center justify-between px-4 py-2 bg-[#f6f8fa] border-b border-black/[0.06] cursor-pointer hover:bg-black/[0.03] transition-colors select-none"
+                                                  className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-2 bg-[#f6f8fa] border-b border-black/[0.06] cursor-pointer hover:bg-black/[0.03] transition-colors select-none"
                                                 >
                                                   <div className="flex items-center gap-2 min-w-0">
                                                     <ChevronRight size={14} className={`text-black/30 shrink-0 transition-transform duration-200 ${isCollapsed ? '' : 'rotate-90'}`} />

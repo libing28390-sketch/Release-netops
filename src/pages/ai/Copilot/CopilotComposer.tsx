@@ -329,7 +329,7 @@ export const CopilotComposer: React.FC<CopilotComposerProps> = ({
     choices: [T, string][],
   ) {
     return (
-      <div className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-2xl p-2 shadow-2xl w-48 space-y-1 text-xs select-none">
+      <div className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-2xl p-2 shadow-2xl w-full max-w-full sm:w-48 space-y-1 text-xs select-none">
         <div className="px-3 py-1.5 text-[11px] font-bold text-gray-500 border-b border-gray-100 dark:border-gray-700/60">{title}</div>
         {choices.map(([value, label]) => (
           <button
@@ -379,7 +379,7 @@ export const CopilotComposer: React.FC<CopilotComposerProps> = ({
   };
   const updateContext = (key: string, value: string) => { onContextChange?.({ ...context, [key]: value || undefined }); };
   return (
-    <div className="relative max-w-3xl mx-auto w-full shrink-0 px-3 sm:px-4 pb-4 pt-1 font-sans">
+    <div className="sticky bottom-0 z-10 max-w-3xl mx-auto w-full min-w-0 shrink-0 bg-white/95 dark:bg-gray-900/95 backdrop-blur-xs px-3 sm:px-4 pt-1.5 pb-[calc(0.75rem+var(--safe-bottom))] md:relative md:bg-transparent md:dark:bg-transparent md:backdrop-blur-none md:pt-1 font-sans">
       {(attachmentNotice || uploadError || attachedFiles.length > 0) && (
         <div className="mb-2 flex flex-wrap items-center gap-2 text-[11px] text-gray-500 dark:text-gray-400">
           {attachedFiles.map((file) => (
@@ -415,7 +415,7 @@ export const CopilotComposer: React.FC<CopilotComposerProps> = ({
           ref={quickMenuRef}
           role="listbox"
           aria-label="快捷指令列表"
-          className="absolute bottom-full left-3 z-20 mb-2 w-80 max-w-[calc(100vw-1rem)] space-y-1 rounded-2xl border border-gray-200/80 bg-white p-2 text-xs shadow-xl dark:border-gray-700 dark:bg-gray-800 sm:left-4 sm:w-96"
+          className="absolute bottom-full left-3 right-3 z-20 mb-2 max-h-[55dvh] overflow-y-auto space-y-1 rounded-2xl border border-gray-200/80 bg-white p-2 text-xs shadow-xl dark:border-gray-700 dark:bg-gray-800 sm:left-4 sm:right-auto sm:w-96 sm:max-w-[calc(100vw-2rem)]"
         >
           <div className="flex items-center justify-between px-2 py-1 text-[10px] font-semibold text-gray-400">
             <span>快捷指令</span>
@@ -446,10 +446,10 @@ export const CopilotComposer: React.FC<CopilotComposerProps> = ({
       )}
       {/* Model & Inference Setting Popover (Matching Image 1 Exact Style) */}
       {showModelPopover && (
-        <div ref={popoverRef} className="absolute bottom-full right-2 z-30 mb-3 flex max-w-[calc(100vw-1rem)] flex-col-reverse items-end gap-2 animate-fadeIn sm:right-14 sm:flex-row">
+        <div ref={popoverRef} className="absolute bottom-full left-3 right-3 z-30 mb-3 flex max-h-[65dvh] flex-col-reverse items-end gap-2 overflow-y-auto animate-fadeIn sm:left-auto sm:right-14 sm:max-h-none sm:max-w-[calc(100vw-2rem)] sm:flex-row sm:overflow-visible">
           {/* Sub-Panel 2: Model Picker Panel */}
           {activeSubPanel === 'models' && (
-            <div className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-2xl p-2 shadow-2xl w-64 space-y-1 text-xs select-none">
+            <div className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-2xl p-2 shadow-2xl w-full max-w-full sm:w-64 space-y-1 text-xs select-none">
               <div className="px-3 py-1.5 text-[11px] font-bold text-gray-500 dark:text-gray-400 border-b border-gray-100 dark:border-gray-700/60 flex items-center justify-between">
                 <span>选择 AI 模型</span>
                 <span className="text-[10px] text-indigo-500">可选 {effectiveModels.length} 个模型</span>
@@ -498,7 +498,7 @@ export const CopilotComposer: React.FC<CopilotComposerProps> = ({
             'speed', '响应速度 / 风格', speedLevel, setSpeedLevel,
             [['fast', '快速 (平衡 0.7)'], ['precise', '精确 (严谨 0.2)']],
           )}
-          <div className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-2xl p-2 shadow-2xl w-56 space-y-1 text-xs select-none">
+          <div className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-2xl p-2 shadow-2xl w-full max-w-full sm:w-56 space-y-1 text-xs select-none">
             {sectionButton('models', '模型', (
               <span className="truncate max-w-[90px] text-right font-medium" title={currentModelObj?.model_code}>{currentModelLabel || selectedModel}</span>
             ))}
@@ -528,7 +528,7 @@ export const CopilotComposer: React.FC<CopilotComposerProps> = ({
       {/* Input Box Container (Gemini Style Two-Row Rounded Card) */}
       <form
         onSubmit={handleSubmit}
-        className="flex flex-col rounded-3xl border border-gray-200/90 bg-white px-4 pt-3 pb-2.5 shadow-[0_2px_12px_rgba(15,23,42,0.06)] transition-all focus-within:border-gray-300 focus-within:shadow-[0_4px_20px_rgba(15,23,42,0.09)] dark:border-gray-700/80 dark:bg-gray-800/95 dark:focus-within:border-gray-600"
+        className="flex min-w-0 flex-col rounded-3xl border border-gray-200/90 bg-white px-3 sm:px-4 pt-3 pb-2.5 shadow-[0_2px_12px_rgba(15,23,42,0.06)] transition-all focus-within:border-gray-300 focus-within:shadow-[0_4px_20px_rgba(15,23,42,0.09)] dark:border-gray-700/80 dark:bg-gray-800/95 dark:focus-within:border-gray-600"
       >
         {/* Top Row: Full-Width Text Area */}
         <textarea
@@ -541,15 +541,15 @@ export const CopilotComposer: React.FC<CopilotComposerProps> = ({
           className="min-h-[36px] w-full resize-none border-none bg-transparent px-1 py-1 font-sans text-[15px] leading-relaxed text-gray-900 placeholder-gray-400 focus:outline-none dark:text-gray-100 dark:placeholder-gray-500"
         />
         {/* Bottom Row: Left Tools + Right Model & Send */}
-        <div className="mt-1.5 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1">
+        <div className="mt-1.5 flex min-w-0 flex-wrap items-center justify-between gap-2 sm:flex-nowrap">
+          <div className="flex min-w-0 items-center gap-1">
             {/* Quick Menu Toggle Button */}
             <button
               ref={quickMenuTriggerRef}
               type="button"
               onClick={() => setShowQuickMenu(!showQuickMenu)}
               aria-expanded={showQuickMenu}
-              className="inline-flex h-8 w-8 items-center justify-center rounded-full text-gray-500 transition hover:bg-gray-100 hover:text-gray-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-white"
+              className="inline-flex h-9 w-9 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-full text-gray-500 transition hover:bg-gray-100 hover:text-gray-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-white"
               title="打开快捷指令"
             >
               <Plus className="w-4 h-4" />
@@ -562,7 +562,7 @@ export const CopilotComposer: React.FC<CopilotComposerProps> = ({
                   type="button"
                   disabled={uploadingFile || disabled}
                   onClick={() => fileInputRef.current?.click()}
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-full text-gray-500 transition hover:bg-gray-100 hover:text-gray-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 disabled:opacity-50 dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-white"
+                  className="inline-flex h-9 w-9 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-full text-gray-500 transition hover:bg-gray-100 hover:text-gray-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 disabled:opacity-50 dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-white"
                   title="上传本地文档（支持 Word / Excel / PDF / 文本）"
                   aria-label="上传本地文档"
                 >
@@ -575,7 +575,7 @@ export const CopilotComposer: React.FC<CopilotComposerProps> = ({
               type="button"
               onClick={toggleWebSearch}
               aria-pressed={webSearchEnabled}
-              className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+              className={`inline-flex h-9 sm:h-8 shrink-0 items-center gap-1.5 rounded-full px-2.5 sm:px-3 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
                 webSearchEnabled
                   ? 'bg-blue-50 text-blue-600 hover:bg-blue-100/80 dark:bg-blue-950/60 dark:text-blue-300'
                   : 'text-gray-500 hover:bg-gray-100 hover:text-gray-800 dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-gray-200'
@@ -586,7 +586,7 @@ export const CopilotComposer: React.FC<CopilotComposerProps> = ({
               <span>联网</span>
             </button>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="ml-auto flex min-w-0 max-w-full items-center gap-1.5 sm:gap-2">
             {/* Model & Inference Selector Ghost Pill */}
             <button
               ref={modelPopoverTriggerRef}
@@ -596,7 +596,7 @@ export const CopilotComposer: React.FC<CopilotComposerProps> = ({
                 setActiveSubPanel('main');
               }}
               aria-expanded={showModelPopover}
-              className="inline-flex h-8 max-w-[11rem] items-center gap-1.5 rounded-full px-2.5 text-xs font-medium text-gray-600 transition hover:bg-gray-100 hover:text-gray-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:text-gray-300 dark:hover:bg-gray-700 dark:hover:text-white sm:max-w-[14rem]"
+              className="inline-flex h-9 sm:h-8 max-w-[9.5rem] min-w-0 items-center gap-1 sm:gap-1.5 rounded-full px-2 sm:px-2.5 text-xs font-medium text-gray-600 transition hover:bg-gray-100 hover:text-gray-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:text-gray-300 dark:hover:bg-gray-700 dark:hover:text-white sm:max-w-[14rem]"
               title="点击展开模型与推理控制面板"
             >
               <Zap className="w-3.5 h-3.5 shrink-0 text-amber-500 fill-amber-500" />
@@ -608,7 +608,7 @@ export const CopilotComposer: React.FC<CopilotComposerProps> = ({
               type={isStreaming ? 'button' : 'submit'}
               onClick={isStreaming ? onStop : undefined}
               disabled={isStreaming ? !onStop : disabled || !input.trim()}
-              className="inline-flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full bg-gray-900 text-white transition hover:bg-gray-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:bg-gray-200 disabled:text-gray-400 dark:bg-white dark:text-gray-900 dark:hover:bg-gray-200 dark:disabled:bg-gray-700 dark:disabled:text-gray-500"
+              className="inline-flex h-10 w-10 sm:h-8 sm:w-8 flex-shrink-0 items-center justify-center rounded-full bg-gray-900 text-white transition hover:bg-gray-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:bg-gray-200 disabled:text-gray-400 dark:bg-white dark:text-gray-900 dark:hover:bg-gray-200 dark:disabled:bg-gray-700 dark:disabled:text-gray-500"
               title={isStreaming ? '停止生成' : '发送'}
               aria-label={isStreaming ? '停止生成' : '发送'}
             >

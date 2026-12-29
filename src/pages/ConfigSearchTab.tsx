@@ -7,8 +7,10 @@ import {
 import { useSearchParams } from 'react-router-dom';
 import PageHero from '../components/PageHero';
 import { ActionButton, ActionIconButton } from '../components/ui/ActionIconButton';
+import { MobileBottomSheet } from '../components/ui/MobileBottomSheet';
 import { apiRequest, authHeaders } from '../api/http';
 import { useApiQuery } from '../hooks/useApiQuery';
+import { useIsMobile } from '../hooks/useIsMobile';
 
 type SearchType = 'AUTO' | 'TEXT' | 'EXACT_TEXT' | 'IPV4' | 'IPV6' | 'CIDR' | 'VLAN' | 'ASN' | 'INTERFACE' | 'PROTOCOL' | 'REGEX' | 'STRUCTURED';
 type SearchScope = 'LATEST_VALID_RUNNING' | 'LATEST_RUNNING' | 'ALL_LATEST' | 'HISTORY' | 'RUNNING_HISTORY' | 'STARTUP_HISTORY' | 'BASELINE' | 'TIME_RANGE' | 'SPECIFIC_VERSION' | 'TEMPLATES';
@@ -45,6 +47,7 @@ const fmtTime = (v: string, lang: string) => { if (!v) return '—'; const d = n
 const ConfigSearchTab: React.FC<{ t: (key: string) => string; language?: string }> = ({ t, language = 'zh' }) => {
   const zh = language === 'zh';
   const L = <T,>(a: T, b: T): T => (zh ? a : b);
+  const isMobile = useIsMobile();
   const [searchParams, setSearchParams] = useSearchParams();
   const [query, setQuery] = useState(searchParams.get('q') || '');
   const [searchType, setSearchType] = useState<SearchType>((searchParams.get('type') as SearchType) || 'AUTO');
@@ -153,9 +156,9 @@ const ConfigSearchTab: React.FC<{ t: (key: string) => string; language?: string 
           </button>
         }
       />
-      <div className="relative flex min-h-0 flex-1 flex-col gap-4 overflow-hidden px-5 py-4">
-        <section className="shrink-0 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-          <div className="flex flex-col gap-3 xl:flex-row">
+      <div className="relative flex min-h-0 flex-1 flex-col gap-3 sm:gap-4 overflow-hidden px-3 py-3 sm:px-5 sm:py-4">
+        <section className="shrink-0 rounded-2xl border border-slate-200 bg-white p-3 sm:p-4 shadow-sm">
+          <div className="flex flex-col gap-2.5 sm:gap-3 xl:flex-row">
             <div className="relative min-w-0 flex-1">
               <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
               <input autoFocus value={query} onChange={(e) => { setQuery(e.target.value); setShowSuggestions(true); }} onFocus={() => setShowSuggestions(true)}
@@ -173,10 +176,10 @@ const ConfigSearchTab: React.FC<{ t: (key: string) => string; language?: string 
                 </div>
               )}
             </div>
-            <select value={searchType} onChange={(e) => setSearchType(e.target.value as SearchType)} className="h-11 min-w-[160px] rounded-xl border border-slate-200 bg-white px-3 text-xs font-bold text-slate-700 outline-none focus:border-cyan-400" aria-label={L('搜索类型', 'Search type')}>
+            <select value={searchType} onChange={(e) => setSearchType(e.target.value as SearchType)} className="h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-xs font-bold text-slate-700 outline-none focus:border-cyan-400 sm:w-auto sm:min-w-[160px]" aria-label={L('搜索类型', 'Search type')}>
               {SEARCH_TYPE_OPTIONS.map(([v, z, en]) => <option key={v} value={v}>{zh ? z : en}</option>)}
             </select>
-            <select value={scope} onChange={(e) => setScope(e.target.value as SearchScope)} className="h-11 min-w-[190px] rounded-xl border border-slate-200 bg-white px-3 text-xs font-bold text-slate-700 outline-none focus:border-cyan-400" aria-label={L('搜索作用域', 'Search scope')}>
+            <select value={scope} onChange={(e) => setScope(e.target.value as SearchScope)} className="h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-xs font-bold text-slate-700 outline-none focus:border-cyan-400 sm:w-auto sm:min-w-[190px]" aria-label={L('搜索作用域', 'Search scope')}>
               {SCOPE_OPTIONS.map(([v, z, en]) => <option key={v} value={v}>{zh ? z : en}</option>)}
             </select>
             <button type="button" onClick={() => setShowFilters((v) => !v)} className={`relative inline-flex h-11 items-center justify-center gap-2 rounded-xl border px-4 text-xs font-bold ${showFilters || activeFilterCount > 1 ? 'border-cyan-300 bg-cyan-50 text-cyan-700' : 'border-slate-200 bg-white text-slate-600 hover:border-cyan-300'}`}>
@@ -188,7 +191,7 @@ const ConfigSearchTab: React.FC<{ t: (key: string) => string; language?: string 
             {QUICK_QUERIES.map(([val, lbl]) => (
               <button type="button" key={val} onClick={() => { setQuery(val); setSearchType('AUTO'); }} className="rounded-lg border border-slate-100 bg-slate-50 px-2.5 py-1 text-[10px] font-semibold text-slate-500 hover:border-cyan-200 hover:bg-cyan-50 hover:text-cyan-700">{lbl}</button>
             ))}
-            <span className="ml-auto text-[10px] text-slate-400">{L('默认仅检索最新、完整性有效的 running-config', 'Default: latest valid running-config only')}</span>
+            <span className="w-full text-[10px] text-slate-400 sm:ml-auto sm:w-auto">{L('默认仅检索最新、完整性有效的 running-config', 'Default: latest valid running-config only')}</span>
           </div>
           {showFilters && (
             <div className="mt-4 grid grid-cols-1 gap-3 rounded-xl border border-cyan-100 bg-cyan-50/40 p-4 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-6">
@@ -234,7 +237,7 @@ const ConfigSearchTab: React.FC<{ t: (key: string) => string; language?: string 
                 </div>
               ))}
             </section>
-            <div className={`flex min-h-0 gap-4 overflow-hidden ${isResultsFullscreen ? 'fixed inset-3 z-50 rounded-2xl bg-slate-50 p-3 shadow-2xl ring-1 ring-slate-200' : 'flex-1'}`}>
+            <div className={`flex min-h-0 gap-4 overflow-hidden ${isResultsFullscreen ? 'fixed inset-0 z-50 rounded-none bg-slate-50 pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)] sm:inset-3 sm:rounded-2xl sm:p-3 sm:shadow-2xl sm:ring-1 sm:ring-slate-200' : 'flex-1'}`}>
               <aside className="hidden w-56 shrink-0 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-3 shadow-sm lg:block">
                 <div className="mb-3 flex items-center gap-2 border-b border-slate-100 pb-2"><SlidersHorizontal size={14} className="text-cyan-600" /><h3 className="text-xs font-black text-slate-700">{L('结果分面', 'Result facets')}</h3></div>
                 <div className="space-y-4">
@@ -268,7 +271,7 @@ const ConfigSearchTab: React.FC<{ t: (key: string) => string; language?: string 
                     </div>
                     <p className="mt-0.5 truncate text-[10px] text-slate-500">{response.interpretation.description}</p>
                   </div>
-                  <div className="flex items-center gap-1">
+                  <div className="flex flex-wrap items-center gap-1">
                     <ActionIconButton icon={isResultsFullscreen ? Minimize2 : Maximize2} label={isResultsFullscreen ? L('退出沉浸查看', 'Exit focus view') : L('沉浸查看结果', 'Focus results')} variant={isResultsFullscreen ? 'accent' : 'default'} size="sm" aria-pressed={isResultsFullscreen} onClick={() => setIsResultsFullscreen((v) => !v)} />
                     <button type="button" onClick={() => setWrapLines((v) => !v)} className={`rounded-lg border p-2 ${wrapLines ? 'border-cyan-200 bg-cyan-50 text-cyan-700' : 'border-slate-200 text-slate-500 hover:text-slate-800'}`} title={L('切换自动换行', 'Toggle line wrapping')}><WrapText size={13} /></button>
                     {(['csv', 'xlsx', 'json', 'markdown'] as const).map((fmt) => (
@@ -277,7 +280,7 @@ const ConfigSearchTab: React.FC<{ t: (key: string) => string; language?: string 
                   </div>
                 </div>
                 {response.interpretation.warnings.length > 0 && <div className="shrink-0 border-b border-amber-100 bg-amber-50 px-4 py-2 text-[10px] text-amber-800">{response.interpretation.warnings.join('；')}</div>}
-                <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
+                <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-2.5 sm:p-4">
                   {response.results.length === 0 ? (
                     <div className="flex h-full min-h-[260px] flex-col items-center justify-center text-center">
                       <span className="flex h-16 w-16 items-center justify-center rounded-2xl bg-slate-50 text-slate-300"><FileSearch size={30} /></span>
@@ -289,7 +292,7 @@ const ConfigSearchTab: React.FC<{ t: (key: string) => string; language?: string 
                     const matches = expanded ? res.matches : res.matches.slice(0, 3);
                     return (
                       <article key={res.snapshot_id} className="overflow-hidden rounded-xl border border-slate-200 bg-white transition hover:border-cyan-200 hover:shadow-md">
-                        <button type="button" onClick={() => setExpandedResults((c) => (c.has(res.snapshot_id) ? new Set() : new Set([res.snapshot_id])))} className="flex w-full items-center gap-3 bg-slate-50/70 px-4 py-3 text-left">
+                        <button type="button" onClick={() => setExpandedResults((c) => (c.has(res.snapshot_id) ? new Set() : new Set([res.snapshot_id])))} className="flex w-full flex-wrap items-center gap-2.5 bg-slate-50/70 px-3 py-2.5 text-left sm:flex-nowrap sm:gap-3 sm:px-4 sm:py-3">
                           <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${res.integrity_status === 'verified' ? 'bg-emerald-50 text-emerald-600' : 'bg-amber-50 text-amber-600'}`}><Server size={15} /></span>
                           <div className="min-w-0 flex-1">
                             <div className="flex flex-wrap items-center gap-2">
@@ -304,10 +307,10 @@ const ConfigSearchTab: React.FC<{ t: (key: string) => string; language?: string 
                         <div className={`bg-[#0b1220] font-mono text-[11px] leading-5 text-slate-300 ${expanded ? 'max-h-[min(60vh,560px)] overflow-y-auto' : ''}`}>
                           {matches.map((m, mi) => (
                             <div key={`${m.line}-${mi}`} className="border-b border-white/5 last:border-0">
-                              <div className="flex items-center gap-2 bg-white/[0.025] px-3 py-1 text-[9px] text-slate-500"><span className="rounded bg-cyan-500/10 px-1.5 text-cyan-300">{m.object_type}</span>{m.object_key && <span className="max-w-[360px] truncate">{m.object_key}</span>}<span className="ml-auto text-cyan-400">{m.match_reason}</span></div>
+                              <div className="flex items-center gap-2 bg-white/[0.025] px-3 py-1 text-[9px] text-slate-500"><span className="shrink-0 rounded bg-cyan-500/10 px-1.5 text-cyan-300">{m.object_type}</span>{m.object_key && <span className="max-w-[160px] truncate sm:max-w-[360px]">{m.object_key}</span>}<span className="ml-auto shrink-0 text-cyan-400">{m.match_reason}</span></div>
                               {(m.context?.length ? m.context : [{ line: m.line, content: m.content }]).map((l) => (
-                                <div key={`${m.line}-${l.line}`} className={`flex px-3 py-0.5 ${l.line === m.line ? 'bg-cyan-400/10' : ''}`}>
-                                  <span className="w-12 shrink-0 select-none pr-3 text-right text-slate-600">{l.line}</span>
+                                <div key={`${m.line}-${l.line}`} className={`flex px-2 py-0.5 sm:px-3 ${l.line === m.line ? 'bg-cyan-400/10' : ''}`}>
+                                  <span className="w-9 shrink-0 select-none pr-2 text-right text-slate-600 sm:w-12 sm:pr-3">{l.line}</span>
                                   <code className={`${wrapLines ? 'whitespace-pre-wrap break-all' : 'whitespace-pre'} min-w-0 flex-1 overflow-x-auto`}>{l.line === m.line ? renderHighlighted(l.content) : l.content}</code>
                                 </div>
                               ))}
@@ -350,7 +353,38 @@ const ConfigSearchTab: React.FC<{ t: (key: string) => string; language?: string 
             </div>
           </div>
         )}
-        {showLibrary && (
+        {showLibrary && (isMobile ? (
+          <MobileBottomSheet
+            open={showLibrary}
+            onClose={() => setShowLibrary(false)}
+            title={L('个人搜索库', 'Personal search library')}
+            subtitle={L('保存条件并回看最近检索', 'Saved conditions and recent searches')}
+            closeLabel={L('关闭', 'Close')}
+          >
+            <div className="mb-3 flex gap-2 border-b border-slate-100 pb-3">
+              <input value={saveName} onChange={(e) => setSaveName(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') void saveCurrentSearch(); }} placeholder={L('为当前条件命名…', 'Name current search…')} className={inputCls} />
+              <button type="button" onClick={() => void saveCurrentSearch()} disabled={saving || !saveName.trim() || !query.trim()} className="inline-flex min-h-[38px] shrink-0 items-center gap-1 rounded-xl bg-slate-900 px-3 text-xs font-bold text-white disabled:opacity-40">{saving ? <Loader2 size={12} className="animate-spin" /> : <Save size={12} />}{L('保存', 'Save')}</button>
+            </div>
+            <p className="mb-2 flex items-center gap-2 text-[10px] font-black uppercase tracking-wider text-slate-400"><Star size={12} /> {L('已保存', 'Saved')}</p>
+            <div className="space-y-2">
+              {savedSearches.length === 0 ? <p className="rounded-xl border border-dashed border-slate-200 py-5 text-center text-[10px] text-slate-400">{L('尚未保存搜索条件', 'No saved searches')}</p> : savedSearches.map((item) => (
+                <div key={item.id} className="flex items-center gap-2 rounded-xl border border-slate-200 p-2.5">
+                  <button type="button" onClick={() => applySavedSearch(item)} className="min-w-0 flex-1 text-left"><p className="truncate text-xs font-black text-slate-700">{item.name || item.query_text}</p><p className="mt-0.5 truncate font-mono text-[10px] text-slate-400">{item.query_text} · {item.search_type}</p></button>
+                  <ActionIconButton icon={Trash2} label={L('删除已保存搜索', 'Delete saved search')} size="sm" variant="danger" onClick={async () => { try { await apiRequest(`/api/configs/search/saved/${encodeURIComponent(item.id)}`, { method: 'DELETE' }); reloadLibrary(); } catch (e) { setError(e instanceof Error ? e.message : L('删除失败。', 'Delete failed.')); } }} />
+                </div>
+              ))}
+            </div>
+            <p className="mb-2 mt-5 flex items-center gap-2 text-[10px] font-black uppercase tracking-wider text-slate-400"><Clock3 size={12} /> {L('最近搜索', 'Recent')}</p>
+            <div className="space-y-1">
+              {recentSearches.map((item) => (
+                <button type="button" key={item.id} onClick={() => applySavedSearch(item)} className="flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-left hover:bg-slate-50">
+                  <History size={12} className="shrink-0 text-slate-300" />
+                  <div className="min-w-0 flex-1"><p className="truncate font-mono text-xs text-slate-600">{item.query_text}</p><p className="text-[10px] text-slate-400">{item.search_type} · {item.result_count || 0} {L('条结果', 'results')} · {item.duration_ms || 0} ms</p></div>
+                </button>
+              ))}
+            </div>
+          </MobileBottomSheet>
+        ) : (
           <aside className="absolute bottom-4 right-5 top-4 z-40 flex w-[390px] max-w-[calc(100%-2.5rem)] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
             <div className="flex items-center gap-3 border-b border-slate-100 px-4 py-3">
               <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-cyan-50 text-cyan-700"><Bookmark size={16} /></span>
@@ -382,7 +416,7 @@ const ConfigSearchTab: React.FC<{ t: (key: string) => string; language?: string 
               </div>
             </div>
           </aside>
-        )}
+        ))}
       </div>
     </div>
   );

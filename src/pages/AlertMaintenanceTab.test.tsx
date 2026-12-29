@@ -24,7 +24,7 @@ describe('AlertMaintenanceTab', () => {
     }));
     render(
       <MemoryRouter>
-        <AlertMaintenanceTab language="zh" currentUsername="operator" showToast={showToast} activeAlertSection="maintenance" onNavigateAlertSection={vi.fn()} />
+        <AlertMaintenanceTab currentRole="Operator" language="zh" currentUsername="operator" showToast={showToast} activeAlertSection="maintenance" onNavigateAlertSection={vi.fn()} />
       </MemoryRouter>,
     );
     const permissionState = await screen.findByRole('alert');
@@ -88,7 +88,7 @@ describe('AlertMaintenanceTab', () => {
 
     render(
       <MemoryRouter>
-        <AlertMaintenanceTab language="zh" currentUsername="admin" showToast={showToast} activeAlertSection="maintenance" onNavigateAlertSection={vi.fn()} />
+        <AlertMaintenanceTab currentRole="Operator" language="zh" currentUsername="admin" showToast={showToast} activeAlertSection="maintenance" onNavigateAlertSection={vi.fn()} />
       </MemoryRouter>,
     );
 
@@ -113,7 +113,7 @@ describe('AlertMaintenanceTab', () => {
 
     render(
       <MemoryRouter>
-        <AlertMaintenanceTab language="zh" currentUsername="admin" showToast={showToast} activeAlertSection="maintenance" onNavigateAlertSection={vi.fn()} />
+        <AlertMaintenanceTab currentRole="Operator" language="zh" currentUsername="admin" showToast={showToast} activeAlertSection="maintenance" onNavigateAlertSection={vi.fn()} />
       </MemoryRouter>,
     );
 

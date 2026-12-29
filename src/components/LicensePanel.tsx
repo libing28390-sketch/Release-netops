@@ -218,7 +218,7 @@ const LicensePanel: React.FC<LicensePanelProps> = ({ language, resolvedTheme, cu
                 </h4>
                 {lic?.license_id && (
                   <span
-                    className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                    className={`break-all rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
                       isDark ? 'bg-white/10 text-white/75' : 'bg-white/80 text-slate-600 border border-slate-200'
                     }`}
                   >
@@ -263,7 +263,7 @@ const LicensePanel: React.FC<LicensePanelProps> = ({ language, resolvedTheme, cu
             type="button"
             onClick={() => void loadLiveLicense()}
             disabled={refreshing}
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+            className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors sm:min-h-0 ${
               isDark
                 ? 'border-white/15 bg-white/5 text-white/80 hover:bg-white/10'
                 : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
@@ -289,9 +289,9 @@ const LicensePanel: React.FC<LicensePanelProps> = ({ language, resolvedTheme, cu
                 : 'Send this fingerprint to the vendor to issue a host-bound offline .lic certificate.'}
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex w-full min-w-0 flex-wrap items-center gap-2 sm:w-auto">
             <code
-              className={`rounded-lg border px-2.5 py-1.5 font-mono text-xs font-semibold select-all ${
+              className={`min-w-0 max-w-full break-all rounded-lg border px-2.5 py-1.5 font-mono text-xs font-semibold select-all ${
                 isDark
                   ? 'border-white/10 bg-slate-900/70 text-cyan-300'
                   : 'border-slate-200 bg-slate-50 text-slate-800'
@@ -302,7 +302,7 @@ const LicensePanel: React.FC<LicensePanelProps> = ({ language, resolvedTheme, cu
             <button
               type="button"
               onClick={() => void handleCopyMachineId()}
-              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+              className={`inline-flex min-h-[40px] shrink-0 items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors sm:min-h-0 ${
                 copiedMid
                   ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
                   : isDark
@@ -357,7 +357,7 @@ const LicensePanel: React.FC<LicensePanelProps> = ({ language, resolvedTheme, cu
 
       {/* Module Matrix */}
       <div className={`rounded-xl border p-4 ${cardBg}`}>
-        <div className="mb-2.5 flex items-center justify-between">
+        <div className="mb-2.5 flex flex-wrap items-center justify-between gap-1.5">
           <span className="text-xs font-bold">{isZh ? '高级收费模块授权状态' : 'Paid Module Entitlements'}</span>
           <span className={`text-[11px] ${mutedText}`}>
             {isZh ? '基础免费功能（台账/基础监控/基础备份/普通终端/工单）永久可用' : 'Base Free features remain available'}
@@ -380,7 +380,7 @@ const LicensePanel: React.FC<LicensePanelProps> = ({ language, resolvedTheme, cu
                 }`}
               >
                 <div className="min-w-0">
-                  <div className="text-xs font-semibold truncate">{isZh ? mod.zh : mod.en}</div>
+                  <div className="break-words text-xs font-semibold sm:truncate">{isZh ? mod.zh : mod.en}</div>
                   <div className={`mt-0.5 text-[10px] leading-snug ${mutedText}`}>{isZh ? mod.descZh : mod.descEn}</div>
                 </div>
                 <span
@@ -435,7 +435,7 @@ const LicensePanel: React.FC<LicensePanelProps> = ({ language, resolvedTheme, cu
           </div>
           <a
             href="/management/license"
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-bold text-white shadow-sm transition-colors hover:bg-blue-700"
+            className="inline-flex min-h-[40px] w-full shrink-0 items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-bold text-white shadow-sm transition-colors hover:bg-blue-700 sm:min-h-0 sm:w-auto"
           >
             <ShieldCheck size={14} />
             {isZh ? '前往授权管理页面' : 'Open License Management'}

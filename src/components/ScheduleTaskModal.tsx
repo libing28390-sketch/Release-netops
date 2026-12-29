@@ -26,13 +26,13 @@ const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({open, language, t,
   useEscapeClose(open && Boolean(schedulingTask), onClose);
   if (!open || !schedulingTask) return null;
   return (
-    <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-      <motion.div initial={{ scale: 0.95, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} className="bg-white rounded-2xl w-full max-w-md shadow-2xl overflow-hidden" >
-        <div className="p-6 border-b border-black/5 flex justify-between items-center bg-black/5">
-          <div> <h3 className="text-lg font-medium">{t('scheduleTask')}</h3> <p className="text-xs text-black/40">{schedulingTask} for {selectedDevice?.hostname}</p> </div>
-          <button onClick={onClose} title={language === 'zh' ? '关闭定时任务窗口' : 'Close schedule dialog'} className="text-black/40 hover:text-black"> <XCircle size={24} /> </button>
+    <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-2 sm:p-4">
+      <motion.div initial={{ scale: 0.95, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} className="bg-white rounded-2xl w-full max-w-md max-h-[92dvh] flex flex-col shadow-2xl overflow-hidden" >
+        <div className="p-4 sm:p-6 border-b border-black/5 flex justify-between items-center gap-2 bg-black/5 shrink-0">
+          <div className="min-w-0"> <h3 className="text-lg font-medium">{t('scheduleTask')}</h3> <p className="text-xs text-black/40 truncate">{schedulingTask} for {selectedDevice?.hostname}</p> </div>
+          <button onClick={onClose} title={language === 'zh' ? '关闭定时任务窗口' : 'Close schedule dialog'} className="shrink-0 text-black/40 hover:text-black"> <XCircle size={24} /> </button>
         </div>
-        <div className="p-6 space-y-6">
+        <div className="p-4 sm:p-6 space-y-6 flex-1 min-h-0 overflow-y-auto">
           <div className="space-y-2">
             <label className="text-[10px] font-bold uppercase text-black/40">{t('scheduleType')}</label>
             <div className="flex gap-2">
@@ -85,7 +85,7 @@ const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({open, language, t,
             </select>
           </div>
         </div>
-        <div className="p-6 bg-white border-t border-black/5 flex justify-end gap-4">
+        <div className="p-4 sm:p-6 bg-white border-t border-black/5 flex flex-wrap justify-end gap-3 sm:gap-4 shrink-0">
           <button onClick={onClose} className="px-6 py-2 text-sm font-medium text-black/60 hover:text-black"> {t('cancel')} </button>
           <button onClick={onSubmit} className="px-8 py-2 bg-black text-white rounded-xl text-sm font-medium hover:bg-black/80 transition-all shadow-lg shadow-black/20">
             {t('schedule')}

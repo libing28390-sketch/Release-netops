@@ -18,7 +18,9 @@ import { ActionIconButton } from '../components/ui/ActionIconButton';
 import { FormActionBar, FormDialogShell, FormSection } from '../components/ui/FormLayout';
 import { PasswordInputField } from '../components/ui/PasswordInputField';
 import { TableActionCell, TableActionHeader } from '../components/ui/TableActionColumn';
+import { MobileCard, MobileCardField, MobileCardList } from '../components/ui/MobileCardList';
 import { useEscapeClose } from '../hooks/useEscapeClose';
+import { useIsMobile } from '../hooks/useIsMobile';
 
 interface StorageManagementPageProps { language: string; currentUser?: { role?: string; role_profile?: string } | null;}
 
@@ -70,6 +72,7 @@ const formatDate = (value: string | null | undefined, zh: boolean) => {
 
 const StorageManagementPage: React.FC<StorageManagementPageProps> = ({ language, currentUser }) => {
   const zh = language === 'zh';
+  const isMobile = useIsMobile();
   const isAdmin = currentUser?.role === 'Administrator' || currentUser?.role_profile === 'System Administrator';
   const [items, setItems] = useState<StorageProvider[]>([]);
   const [effectiveDefaultId, setEffectiveDefaultId] = useState<string | null>(null);
@@ -228,18 +231,18 @@ const StorageManagementPage: React.FC<StorageManagementPageProps> = ({ language,
   const formRowLabelClass = 'pt-2 text-xs font-semibold text-[var(--muted-text)]';
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden">
-      <div className="min-h-0 flex-1 overflow-auto bg-[var(--app-bg)] px-4 py-4 sm:px-6 sm:py-5">
+      <div className="min-h-0 flex-1 overflow-auto bg-[var(--app-bg)] px-3 pt-4 pb-[calc(1rem+var(--safe-bottom))] sm:px-6 sm:py-5">
         {!isAdmin && !permissionDenied && !loadError && <div className="mb-4 flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800"><ShieldCheck size={17} className="mt-0.5 shrink-0" /><span>{zh ? '当前账号为只读模式，仅管理员可以修改存储设置。' : 'This account is read-only. Only administrators can change storage settings.'}</span></div>}
         {permissionDenied && <div className="mb-4 flex items-start gap-2 rounded-md border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800"><XCircle size={17} className="mt-0.5 shrink-0" /><span>{zh ? '无权访问存储设置，请联系管理员。' : 'You do not have access to storage settings. Contact an administrator.'}</span></div>}
         <section className="overflow-hidden rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] shadow-sm">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--ui-border)] px-5 pt-1 sm:px-6">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--ui-border)] px-4 pt-1 sm:px-6">
             <h1 className="py-3 text-sm font-semibold text-[var(--heading-text)]">{zh ? '存储配置' : 'Storage Settings'}</h1>
             <div className="mb-1 flex items-center gap-2">
-              <button type="button" className="rounded-md p-2 text-[var(--muted-text)] transition hover:bg-[var(--ui-surface-muted)] hover:text-[var(--ui-fg)] disabled:opacity-50" onClick={() => { void load(); }} disabled={loading} aria-label={zh ? '刷新存储设置' : 'Refresh storage settings'} title={zh ? '刷新' : 'Refresh'}><RefreshCw size={15} className={loading ? 'animate-spin' : ''} /></button>
-              <button type="button" className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-3.5 py-2 text-sm font-semibold text-white transition hover:bg-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50" onClick={openCreate} disabled={!isAdmin || permissionDenied}><Plus size={15} />{zh ? '新增' : 'New'}</button>
+              <button type="button" className="min-h-[40px] min-w-[40px] rounded-md p-2 text-[var(--muted-text)] transition hover:bg-[var(--ui-surface-muted)] hover:text-[var(--ui-fg)] disabled:opacity-50 sm:min-h-0 sm:min-w-0" onClick={() => { void load(); }} disabled={loading} aria-label={zh ? '刷新存储设置' : 'Refresh storage settings'} title={zh ? '刷新' : 'Refresh'}><RefreshCw size={15} className={loading ? 'animate-spin' : ''} /></button>
+              <button type="button" className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md bg-emerald-600 px-3.5 py-2 text-sm font-semibold text-white transition hover:bg-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-0" onClick={openCreate} disabled={!isAdmin || permissionDenied}><Plus size={15} />{zh ? '新增' : 'New'}</button>
             </div>
           </div>
-          <div className="p-5 sm:p-6">
+          <div className="p-4 sm:p-6">
             <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
               <div> <h2 className="text-sm font-semibold text-[var(--heading-text)]">{zh ? '对象存储配置' : 'Object storage profiles'}</h2> </div>
               <div className="flex items-center gap-2 text-xs text-[var(--muted-text)]">
@@ -250,6 +253,64 @@ const StorageManagementPage: React.FC<StorageManagementPageProps> = ({ language,
               </div>
             </div>
             {loadError && !permissionDenied && <div className="mb-4 flex items-center justify-between gap-3 rounded-md border border-rose-200 bg-rose-50 px-3 py-2.5 text-sm text-rose-800"><span>{loadError}</span><button type="button" className="font-semibold underline" onClick={() => void load()}>{zh ? '重试' : 'Retry'}</button></div>}
+            {isMobile ? (
+              <div data-testid="storage-mobile-card-list">
+                {loading ? (
+                  <div className="flex h-36 items-center justify-center gap-2 text-sm text-[var(--muted-text)]">
+                    <Loader2 size={17} className="animate-spin" />{zh ? '正在加载配置…' : 'Loading profiles…'}
+                  </div>
+                ) : items.length === 0 ? (
+                  <div className="flex flex-col items-center rounded-md border border-[var(--ui-border)] px-4 py-12 text-center">
+                    <span className="mb-3 flex h-11 w-11 items-center justify-center rounded-full bg-[var(--ui-surface-muted)] text-[var(--ui-accent)]"><Cloud size={21} /></span>
+                    <strong className="text-sm font-semibold text-[var(--heading-text)]">{zh ? '尚未配置对象存储' : 'No object storage configured'}</strong>
+                    <button type="button" onClick={openCreate} disabled={!isAdmin || permissionDenied} className={`${primaryActionBtnClass} mt-4 min-h-[40px]`}><Plus size={15} />{zh ? '创建存储配置' : 'Create profile'}</button>
+                  </div>
+                ) : (
+                  <MobileCardList>
+                    {items.map((provider) => {
+                      const isEnvironment = provider.source === 'environment';
+                      const isEffective = provider.id === effectiveDefaultId;
+                      const rowTest = savedTests[provider.id];
+                      return (
+                        <div key={provider.id} className="space-y-1.5">
+                          <MobileCard
+                            title={provider.name}
+                            subtitle={<span className="font-mono break-all">{provider.endpoint_url || '—'}</span>}
+                            badge={(
+                              <div className="flex flex-wrap justify-end gap-1">
+                                {isEffective && <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">{zh ? '当前默认' : 'Default'}</span>}
+                                {provider.is_default && !isEffective && <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">{zh ? '默认' : 'Default'}</span>}
+                                {isEnvironment && <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">.env</span>}
+                              </div>
+                            )}
+                            actions={(
+                              <>
+                                <ActionIconButton icon={TestTube2} label={zh ? `测试 ${provider.name}` : `Test ${provider.name}`} tooltip={zh ? '测试连接' : 'Test connection'} variant="accent" className="min-h-[40px] min-w-[40px]" onClick={() => void handleTestSaved(provider)} disabled={!isAdmin || permissionDenied || testingId === provider.id} />
+                                <ActionIconButton icon={Pencil} label={zh ? `编辑 ${provider.name}` : `Edit ${provider.name}`} tooltip={zh ? '编辑' : 'Edit'} className="min-h-[40px] min-w-[40px]" onClick={() => openEdit(provider)} disabled={!isAdmin || permissionDenied || isEnvironment} />
+                                <ActionIconButton icon={Trash2} label={zh ? `删除 ${provider.name}` : `Delete ${provider.name}`} tooltip={zh ? '删除' : 'Delete'} variant="danger" className="min-h-[40px] min-w-[40px]" onClick={() => void handleDelete(provider)} disabled={!isAdmin || permissionDenied || deletingId === provider.id || isEnvironment} />
+                              </>
+                            )}
+                          >
+                            <MobileCardField label="Bucket" value={<span className="break-all">{provider.bucket || '—'}</span>} />
+                            <MobileCardField
+                              label={zh ? '访问凭据' : 'Credentials'}
+                              value={`${provider.access_key_id_masked || (provider.has_access_key ? (zh ? '已配置' : 'Configured') : '—')} · ${provider.has_secret_key ? (zh ? 'Secret 已配置' : 'Secret configured') : (zh ? '无 Secret' : 'No secret')}`}
+                            />
+                            <MobileCardField label={zh ? '更新时间' : 'Updated'} value={formatDate(provider.updated_at || provider.created_at, zh)} />
+                          </MobileCard>
+                          {rowTest && (
+                            <span className={`inline-flex w-full items-center gap-1.5 rounded-md px-3 py-2 text-xs ${rowTest.kind === 'success' ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'}`}>
+                              {rowTest.kind === 'success' ? <CheckCircle2 size={13} className="shrink-0" /> : <XCircle size={13} className="shrink-0" />}
+                              <span>{rowTest.message}</span>
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </MobileCardList>
+                )}
+              </div>
+            ) : (
             <div className="overflow-x-auto rounded-md border border-[var(--ui-border)]">
               <DataTable unstyled exportConfig={{ filename: 'storage-configurations' }} className="min-w-[920px] w-full border-collapse text-left text-sm">
                 <thead className="bg-[var(--ui-surface-muted)] text-xs text-[var(--muted-text)]">
@@ -301,6 +362,7 @@ const StorageManagementPage: React.FC<StorageManagementPageProps> = ({ language,
                 </tbody>
               </DataTable>
             </div>
+            )}
             <div className="mt-3 rounded-md border border-[var(--ui-border)] bg-[var(--ui-surface-muted)] px-3 py-2.5 text-xs text-[var(--muted-text)]">
               <p className="font-semibold text-[var(--heading-text)]">{zh ? '存储用途' : 'Storage usage'}</p>
               <p className="mt-1">
@@ -318,19 +380,19 @@ const StorageManagementPage: React.FC<StorageManagementPageProps> = ({ language,
           </div>
         </section>
       </div>
-      {modalOpen && <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-[2px] sm:p-6" onMouseDown={(event) => { if (event.target === event.currentTarget && !saving) closeModal(); }}>
+      {modalOpen && <div className="fixed inset-0 z-[70] flex items-end justify-center bg-slate-950/50 p-0 backdrop-blur-[2px] sm:items-center sm:p-6" onMouseDown={(event) => { if (event.target === event.currentTarget && !saving) closeModal(); }}>
         <FormDialogShell
           title={mode === 'create' ? (zh ? '创建存储设置' : 'Create storage settings') : (zh ? '编辑存储设置' : 'Edit storage settings')}
           onClose={closeModal}
           closeDisabled={saving}
           language={zh ? 'zh' : 'en'}
           widthClassName="max-w-4xl"
-          className="relative z-10 w-full rounded-xl !border-[var(--ui-border)] !bg-[var(--ui-surface)] sm:max-h-[calc(100vh-3rem)]"
+          className="relative z-10 max-h-[92dvh]! w-full max-w-full! rounded-t-2xl! rounded-b-none! border-[var(--ui-border)]! bg-[var(--ui-surface)]! sm:max-h-[calc(100vh-3rem)]! sm:rounded-xl!"
           bodyClassName="space-y-4"
           actions={(
-            <FormActionBar className="!justify-between !border-0 !bg-transparent !px-5 !py-3.5">
-              <button type="button" className={secondaryActionBtnClass} onClick={() => void handleTestForm()} disabled={testingId === 'form' || saving}><TestTube2 size={15} />{testingId === 'form' ? (zh ? '测试中…' : 'Testing…') : (zh ? '测试连接' : 'Test connection')}</button>
-              <div className="flex gap-2"><button type="button" className={secondaryActionBtnClass} onClick={closeModal} disabled={saving}>{zh ? '取消' : 'Cancel'}</button><button type="submit" form="storage-settings-form" className={primaryActionBtnClass} disabled={saving}><Save size={15} />{saving ? (zh ? '保存中…' : 'Saving…') : (zh ? '保存' : 'Save')}</button></div>
+            <FormActionBar className="flex-wrap! justify-between! gap-2! border-0! bg-transparent! px-4! pt-3.5! pb-[calc(0.875rem+var(--safe-bottom))]! sm:px-5! sm:pb-3.5!">
+              <button type="button" className={`${secondaryActionBtnClass} max-md:min-h-[40px]`} onClick={() => void handleTestForm()} disabled={testingId === 'form' || saving}><TestTube2 size={15} />{testingId === 'form' ? (zh ? '测试中…' : 'Testing…') : (zh ? '测试连接' : 'Test connection')}</button>
+              <div className="flex flex-wrap gap-2"><button type="button" className={`${secondaryActionBtnClass} max-md:min-h-[40px]`} onClick={closeModal} disabled={saving}>{zh ? '取消' : 'Cancel'}</button><button type="submit" form="storage-settings-form" className={`${primaryActionBtnClass} max-md:min-h-[40px]`} disabled={saving}><Save size={15} />{saving ? (zh ? '保存中…' : 'Saving…') : (zh ? '保存' : 'Save')}</button></div>
             </FormActionBar>
           )}
         >

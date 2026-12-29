@@ -19,7 +19,7 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({isOpen, o
     <AnimatePresence>
       {isOpen && deleteTarget && (
         <motion.div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-3 backdrop-blur-sm"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
@@ -31,7 +31,7 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({isOpen, o
             aria-modal="true"
             aria-labelledby={dialogTitleId}
             aria-describedby={dialogDescriptionId}
-            className="nx-form-dialog-surface w-full max-w-sm rounded-xl border p-5 shadow-2xl"
+            className="nx-form-dialog-surface max-h-[92dvh] w-full max-w-sm overflow-y-auto rounded-xl border p-5 shadow-2xl"
             onClick={e => e.stopPropagation()}
             initial={{ scale: 0.96, opacity: 0 }}
             animate={{ scale: 1, opacity: 1 }}
@@ -51,11 +51,11 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({isOpen, o
                 <span>{error}</span>
               </div>
             )}
-            <div className="nx-form-dialog-footer -mx-5 -mb-5 flex justify-end gap-2 px-5 py-3">
-              <button type="button" onClick={onClose} data-delete-cancel className="nx-dialog-action-secondary rounded-lg border px-3 py-1.5 text-xs" >
+            <div className="nx-form-dialog-footer -mx-5 -mb-5 flex justify-end gap-2 px-5 pt-3 pb-[calc(0.75rem+var(--safe-bottom))] sm:py-3">
+              <button type="button" onClick={onClose} data-delete-cancel className="nx-dialog-action-secondary min-h-10 rounded-lg border px-3 py-1.5 text-xs sm:min-h-0" >
                 {zh ? '取消' : 'Cancel'}
               </button>
-              <button type="button" onClick={handleDelete} className="nx-dialog-action-danger rounded-lg border px-3 py-1.5 text-xs font-bold" > {zh ? '删除' : 'Delete'} </button>
+              <button type="button" onClick={handleDelete} className="nx-dialog-action-danger min-h-10 rounded-lg border px-3 py-1.5 text-xs font-bold sm:min-h-0" > {zh ? '删除' : 'Delete'} </button>
             </div>
           </motion.div>
         </motion.div>

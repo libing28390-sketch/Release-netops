@@ -53,6 +53,17 @@ describe('useAuth reconnect', () => {
     expect(localStorage.getItem('netops_token')).toBeNull();
     expect(sessionStorage.getItem('netops_session_snapshot')).toBeNull();
   });
+  it('distinguishes a cached identity awaiting validation from an expired session', async () => {
+    sessionStorage.setItem('netops_session_snapshot', JSON.stringify({ username: 'viewer', role: 'Viewer' }));
+    let rejectSession!: (value: Response) => void;
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(resolve => { rejectSession = resolve; })));
+    const { result } = renderHook(() => useAuth(callbacks));
+    expect(result.current.restoringSnapshot).toBe(true);
+    await act(async () => { rejectSession(new Response(null, { status: 401 })); });
+    expect(result.current.restoringSnapshot).toBe(false);
+    expect(result.current.isAuthenticated).toBe(false);
+  });
+
   it('ignores a stale session response after the token is cleared', async () => {
     let resolveSession!: (response: ReturnType<typeof reply>) => void;
     vi.stubGlobal('fetch', vi.fn(() => new Promise((resolve) => { resolveSession = resolve; })));

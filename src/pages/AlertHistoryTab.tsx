@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Calendar, ChevronDown, ChevronUp, Eye, History, MapPin, RefreshCw, Repeat, Search, X } from 'lucide-react';
 import type { AlertDetailResponse, AlertListResponse, AlertRecord } from '../types';
 import PageHero from '../components/PageHero';
 import { ActionIconButton } from '../components/ui/ActionIconButton';
 import { CrudModal } from '../components/ui/CrudModal';
+import { MobileCard, MobileCardField, MobileCardList } from '../components/ui/MobileCardList';
 import Pagination from '../components/Pagination';
 import { VirtualDataTable, type VirtualColumnDef } from '../components/ui/VirtualDataTable';
 import { TableExportMenu, type TableExportData } from '../components/ui/TableExportMenu';
@@ -11,6 +12,7 @@ import { severityBadgeClass } from '../components/shared';
 import DateTimePicker from '../components/DateTimePicker';
 import { authHeaders } from '../api/http';
 import { listSites } from '../api/cmdb';
+import { useIsMobile } from '../hooks/useIsMobile';
 import { fetchAllPaginatedItems } from '../utils/pagination';
 import { alertSiteLabel, buildAlertHistoryExportData, buildAlertSiteLabels, getAlertHistoryExportHeaders } from './alertTableExport';
 import { useAlertSiteLabels } from './useAlertSiteLabels';
@@ -33,15 +35,25 @@ const NOTIF_BADGE: Record<string, string> = { succeeded: 'bg-emerald-50 text-eme
 
 const AlertHistoryTab: React.FC<AlertHistoryTabProps> = ({ language, showToast, onNavigateToDevice, onNavigateToTopology }) => {
   const zh = language === 'zh';
+  const isMobile = useIsMobile();
   const L = <T,>(z: T, e: T): T => (zh ? z : e);
   const [rows, setRows] = useState<AlertRecord[]>([]);
   const [total, setTotal] = useState(0);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [loading, setLoading] = useState(false);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
   const [severityFilter, setSeverityFilter] = useState('all');
   const [notificationStatusFilter, setNotificationStatusFilter] = useState('all');
   const [search, setSearch] = useState('');
+  const [draftSearch, setDraftSearch] = useState('');
+  const listRequest = useRef<AbortController | null>(null);
+  useEffect(() => {
+    if (draftSearch === search) return;
+    const timer = window.setTimeout(() => { setPage(1); setSearch(draftSearch); }, 250);
+    return () => window.clearTimeout(timer);
+  }, [draftSearch, search]);
+  useEffect(() => () => listRequest.current?.abort(), []);
   const [createdFrom, setCreatedFrom] = useState('');
   const [createdTo, setCreatedTo] = useState('');
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -59,26 +71,42 @@ const AlertHistoryTab: React.FC<AlertHistoryTabProps> = ({ language, showToast, 
     return status || '--';
   }, [zh]);
   const buildFilterParams = useCallback((withPage = false) => {
-    const params = new URLSearchParams({ status: 'resolved', severity: severityFilter, notification_status: notificationStatusFilter, site: 'all', assignee: 'all', search, });
+    const params = new URLSearchParams({ status: 'resolved', include_filters: 'false', severity: severityFilter, notification_status: notificationStatusFilter, site: 'all', assignee: 'all', search, });
     if (withPage) { params.set('page', String(page)); params.set('page_size', String(pageSize)); }
-    if (createdFrom) params.set('created_from', createdFrom);
-    if (createdTo) params.set('created_to', createdTo);
+    if (createdFrom) params.set('created_from', new Date(createdFrom).toISOString().slice(0, 19));
+    if (createdTo) {
+      const end = new Date(createdTo);
+      end.setSeconds(59, 999);
+      params.set('created_to', end.toISOString());
+    }
     return params;
   }, [page, pageSize, severityFilter, notificationStatusFilter, search, createdFrom, createdTo]);
   const loadAlerts = useCallback(async () => {
+    listRequest.current?.abort();
+    const controller = new AbortController();
+    listRequest.current = controller;
     setLoading(true);
     try {
-      if (!localStorage.getItem('netops_token')) { setRows([]); setTotal(0); return; }
-      const resp = await fetch(`/api/alerts?${buildFilterParams(true).toString()}`, { headers: authHeaders() });
+      if (!localStorage.getItem('netops_token')) throw new Error('Sign in required');
+      const resp = await fetch(`/api/alerts?${buildFilterParams(true).toString()}`, { headers: authHeaders(), signal: controller.signal });
       if (!resp.ok) throw new Error('Failed');
       const data: AlertListResponse = await resp.json();
-      const items = data.items || [];
+      if (controller.signal.aborted) return;
+      if (!Array.isArray(data.items)) throw new Error('Invalid list');
+      const items = data.items;
+      if (page > 1 && !items.length && Number(data.total) <= (page - 1) * pageSize) {
+        setPage(Math.max(1, Math.ceil(Number(data.total) / pageSize)));
+        return;
+      }
+      setLoadFailed(false);
       setRows(items);
       setTotal(data.total && data.total > 0 ? data.total : items.length);
     } catch {
+      if (controller.signal.aborted) return;
+      setRows([]); setTotal(0); setSelectedAlertId(null); setSelectedDetail(null); setLoadFailed(true);
       showToast(L('加载历史告警失败', 'Failed to load alert history'), 'error');
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
   }, [buildFilterParams, showToast, zh]);
   useEffect(() => { void loadAlerts(); }, [loadAlerts]);
@@ -86,11 +114,13 @@ const AlertHistoryTab: React.FC<AlertHistoryTabProps> = ({ language, showToast, 
     if (!selectedAlertId) return;
     setSelectedDetail(null);
     setDetailLoading(true);
-    fetch(`/api/alerts/${selectedAlertId}`, { headers: authHeaders() })
+    const controller = new AbortController();
+    fetch(`/api/alerts/${encodeURIComponent(selectedAlertId)}`, { headers: authHeaders(), signal: controller.signal })
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error('Failed'))))
-      .then((data: AlertDetailResponse) => setSelectedDetail(data))
-      .catch(() => showToast(L('加载详情失败', 'Failed to load detail'), 'error'))
-      .finally(() => setDetailLoading(false));
+      .then((data: AlertDetailResponse) => { if (!controller.signal.aborted) setSelectedDetail(data); })
+      .catch(() => { if (!controller.signal.aborted) showToast(L('加载详情失败', 'Failed to load detail'), 'error'); })
+      .finally(() => { if (!controller.signal.aborted) setDetailLoading(false); });
+    return () => controller.abort();
   }, [selectedAlertId]);
   const exportAllAlerts = async (): Promise<TableExportData> => {
     const [items, sites] = await Promise.all([ fetchAllPaginatedItems<AlertRecord>('/api/alerts', buildFilterParams(false), 100), listSites().catch(() => []), ]);
@@ -150,23 +180,23 @@ const AlertHistoryTab: React.FC<AlertHistoryTabProps> = ({ language, showToast, 
           eyebrow={L('告警中心', 'Alerts')}
           title={L('历史告警', 'Alert History')}
         />
-        <div className="flex-1 flex flex-col overflow-hidden px-6 py-4 min-h-0">
+        <div className="flex-1 flex flex-col overflow-hidden px-3 py-3 sm:px-6 sm:py-4 min-h-0">
           <div className={`${alertPanelClass} flex-1 min-h-0 flex flex-col overflow-hidden`}>
-            <div className="flex flex-col gap-2 border-b border-black/5 px-4 py-3">
+            <div className="flex flex-col gap-2 border-b border-black/5 px-3 py-3 sm:px-4">
               <div className="flex min-w-0 flex-wrap items-center gap-2">
-                <label className="alert-management-search relative min-w-[200px] flex-1 sm:max-w-[280px]">
+                <label className="alert-management-search relative min-w-0 w-full flex-1 sm:min-w-[200px] sm:max-w-[280px]">
                   <Search size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-black/30 dark:text-white/40" />
                   <input
-                    type="search" value={search} onChange={(e) => { setPage(1); setSearch(e.target.value); }}
+                    type="search" value={draftSearch} onChange={(e) => setDraftSearch(e.target.value)}
                     placeholder={L('搜索标题、设备、接口、IP', 'Search title, device, interface, IP')}
                     className={`${alertInputClass} h-9 rounded-lg py-0 pl-9 pr-3 text-xs`}
                   />
                 </label>
-                <select title={L('按级别筛选', 'Filter by severity')} value={severityFilter} onChange={(e) => { setPage(1); setSeverityFilter(e.target.value); }} className="h-9 shrink-0 whitespace-nowrap rounded-lg border border-black/10 bg-white px-2.5 text-xs text-[#164e63] outline-none">
+                <select title={L('按级别筛选', 'Filter by severity')} value={severityFilter} onChange={(e) => { setPage(1); setSeverityFilter(e.target.value); }} className="h-9 min-w-0 flex-1 whitespace-nowrap rounded-lg border border-black/10 bg-white px-2.5 text-xs text-[#164e63] outline-none sm:flex-none">
                   <option value="all">{L('全部级别', 'All Severity')}</option>
                   {(['critical', 'major', 'warning'] as const).map((s) => <option key={s} value={s}>{severityLabel(s, language)}</option>)}
                 </select>
-                <select title={L('按通知投递状态筛选', 'Filter by notification delivery')} value={notificationStatusFilter} onChange={(e) => { setPage(1); setNotificationStatusFilter(e.target.value); }} className="h-9 shrink-0 whitespace-nowrap rounded-lg border border-black/10 bg-white px-2.5 text-xs text-[#164e63] outline-none">
+                <select title={L('按通知投递状态筛选', 'Filter by notification delivery')} value={notificationStatusFilter} onChange={(e) => { setPage(1); setNotificationStatusFilter(e.target.value); }} className="h-9 min-w-0 flex-1 whitespace-nowrap rounded-lg border border-black/10 bg-white px-2.5 text-xs text-[#164e63] outline-none sm:flex-none">
                   <option value="all">{L('全部通知状态', 'All Delivery Status')}</option>
                   <option value="succeeded">{L('已发送', 'Sent')}</option>
                   <option value="retrying">{L('重试中', 'Retrying')}</option>
@@ -190,7 +220,7 @@ const AlertHistoryTab: React.FC<AlertHistoryTabProps> = ({ language, showToast, 
               </div>
               {showAdvanced && (
                 <div className="max-w-full overflow-x-auto">
-                  <div className="flex w-max flex-nowrap items-end gap-3 rounded-xl border border-black/5 bg-[#f8fafc] px-3 py-2.5">
+                  <div className="flex w-full flex-col items-stretch gap-2.5 rounded-xl border border-black/5 bg-[#f8fafc] px-3 py-2.5 sm:w-max sm:flex-row sm:flex-nowrap sm:items-end sm:gap-3">
                     <div className="alert-management-time-search">
                       <p className="mb-1 text-[11px] font-semibold text-black/45">{L('开始时间', 'From')}</p>
                       <DateTimePicker value={createdFrom} onChange={(v) => { setCreatedFrom(v); setPage(1); }} language={language} placeholder={L('选择开始时间', 'Select start time')} />
@@ -215,6 +245,58 @@ const AlertHistoryTab: React.FC<AlertHistoryTabProps> = ({ language, showToast, 
                 </div>
               )}
             </div>
+            {isMobile ? (
+              <div className="flex-1 min-h-0 overflow-y-auto px-3 py-3">
+                {loading && rows.length === 0 ? (
+                  <div className="px-4 py-12 text-center text-sm text-black/40">{L('正在加载历史告警...', 'Loading alert history...')}</div>
+                ) : loadFailed && rows.length === 0 ? (
+                  <div role="alert" className="flex flex-col items-center gap-2 px-4 py-10 text-center text-sm text-rose-700">
+                    <span className="font-semibold">{L('加载失败，请刷新重试', 'Load failed. Refresh to retry.')}</span>
+                    <button type="button" onClick={() => void loadAlerts()} className="min-h-10 rounded-lg border border-rose-300 px-3 py-1.5 text-xs font-semibold hover:bg-rose-50">{L('重试', 'Retry')}</button>
+                  </div>
+                ) : rows.length > 0 ? (
+                  <MobileCardList>
+                    {rows.map((row) => (
+                      <MobileCard
+                        key={row.id}
+                        title={
+                          <button type="button" onClick={() => setSelectedAlertId(row.id)} className="text-left break-words text-[#164e63]">
+                            {row.title || '--'}
+                          </button>
+                        }
+                        subtitle={
+                          row.device_id
+                            ? <button type="button" onClick={() => onNavigateToDevice?.(row.device_id!)} className="text-[#2b6b8f] hover:underline">{row.hostname || '--'}</button>
+                            : (row.hostname || '--')
+                        }
+                        badge={
+                          <div className="flex flex-col items-end gap-1">
+                            <span className={`inline-flex whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-bold ${severityBadgeClass(row.severity)}`}>{severityLabel(row.severity, language)}</span>
+                            <span className={`inline-flex whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-bold ${NOTIF_BADGE[row.notification_status || ''] || 'bg-slate-100 text-slate-500'}`}>{notificationLabel(row.notification_status)}</span>
+                          </div>
+                        }
+                        actions={
+                          <button
+                            type="button"
+                            onClick={() => setSelectedAlertId(row.id)}
+                            className="inline-flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-lg border border-black/10 bg-white px-3 text-xs font-semibold text-black/75 active:bg-black/5"
+                          >
+                            <Eye size={14} />{L('查看详情', 'View detail')}
+                          </button>
+                        }
+                      >
+                        {row.message && <p className="line-clamp-2 break-words text-xs leading-4 text-black/55">{row.message}</p>}
+                        <MobileCardField label={L('发生时间', 'Created')} value={formatTs(row.created_at)} />
+                        <MobileCardField label={L('持续时间', 'Duration')} value={formatDuration(row.duration_seconds, language)} />
+                        <MobileCardField label={L('站点', 'Site')} value={alertSiteLabel(row, siteLabels, L('未分配站点', 'Unassigned site'))} />
+                      </MobileCard>
+                    ))}
+                  </MobileCardList>
+                ) : (
+                  <div className="px-4 py-12 text-center text-sm text-black/40">{L('当前筛选条件下没有历史告警。', 'No historical alerts found.')}</div>
+                )}
+              </div>
+            ) : (
             <div className="flex-1 min-h-0 overflow-auto px-2">
               <VirtualDataTable
                 rows={rows}
@@ -222,10 +304,11 @@ const AlertHistoryTab: React.FC<AlertHistoryTabProps> = ({ language, showToast, 
                 getRowKey={(row) => row.id}
                 language={language}
                 loading={loading}
-                emptyTitle={L('当前筛选条件下没有历史告警。', 'No historical alerts found.')}
+                emptyTitle={loadFailed ? L('加载失败，请刷新重试', 'Load failed. Refresh to retry.') : L('当前筛选条件下没有历史告警。', 'No historical alerts found.')}
               />
             </div>
-            <div className="shrink-0 border-t border-black/5 px-5 py-3">
+            )}
+            <div className="shrink-0 border-t border-black/5 px-3 pt-2.5 pb-[calc(0.625rem+var(--safe-bottom))] sm:px-5 sm:py-3">
               <Pagination
                 currentPage={page}
                 totalItems={total}

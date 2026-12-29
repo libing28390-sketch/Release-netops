@@ -150,12 +150,12 @@ export const TerminalAccessModal: React.FC<TerminalAccessModalProps> = ({
                 </div>
               )}
             </div>
-            <div className="px-6 py-5 bg-white/[0.02] border-t border-white/[0.06] flex items-center justify-between">
+            <div className="px-5 pt-3 pb-[calc(0.75rem+var(--safe-bottom))] sm:px-6 sm:py-5 bg-white/[0.02] border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-2">
               <div className="text-[10px] text-white/20 flex items-center gap-1.5 font-medium italic">
                 <Lock size={10} />
                 {zh ? `受 ${systemInfo?.system_name || 'Nexora'} PAM 审计保护` : `Audited by ${systemInfo?.system_name || 'Nexora'} PAM`}
               </div>
-              <div className="flex gap-2">
+              <div className="ml-auto flex gap-2">
                 <button type="button" onClick={onClose} className="min-h-10 rounded-lg px-4 py-2 text-xs font-bold text-white/70 transition-colors hover:bg-white/5 hover:text-white">{zh ? '取消' : 'Cancel'}</button>
                 <button
                   type="button"
@@ -166,7 +166,7 @@ export const TerminalAccessModal: React.FC<TerminalAccessModalProps> = ({
                     requestTerminalAccess();
                   }}
                   disabled={terminalRequesting || (terminalAccessLevel === 'admin' && (!approvalData.ticket || !approvalData.mfa || !terminalReason.trim()))}
-                  className={`px-6 py-2 rounded-xl text-xs font-bold shadow-lg transition-all ${terminalAccessLevel === 'admin' ? 'bg-gradient-to-r from-orange-500 to-red-500 text-white shadow-orange-500/20' : 'bg-[#00bceb] text-white shadow-cyan-500/20'} hover:scale-[1.02] active:scale-[0.98] disabled:opacity-30`}
+                  className={`min-h-10 px-6 py-2 rounded-xl text-xs font-bold shadow-lg transition-all ${terminalAccessLevel === 'admin' ? 'bg-gradient-to-r from-orange-500 to-red-500 text-white shadow-orange-500/20' : 'bg-[#00bceb] text-white shadow-cyan-500/20'} hover:scale-[1.02] active:scale-[0.98] disabled:opacity-30`}
                 >
                   {terminalRequesting ? <Loader2 size={14} className="animate-spin" /> : (zh ? '提交并登录' : 'Submit & Login')}
                 </button>

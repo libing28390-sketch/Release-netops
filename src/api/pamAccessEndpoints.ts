@@ -38,14 +38,32 @@ export async function listAccessEndpointSummariesBatch(
   for (let index = 0; index < uniqueIds.length; index += 200) {
     batches.push(uniqueIds.slice(index, index + 200));
   }
-  const results = await Promise.all(batches.map(async batch => {
-    const params = new URLSearchParams({ asset_ids: batch.join(',') });
-    const payload = await apiRequest<EndpointCollection | AccessEndpointSummary[]>(
-      `/api/pam/access-endpoints?${params.toString()}`,
-      { signal, cache: 'no-store' },
-    );
-    return getItems(payload);
-  }));
+  const results: AccessEndpointSummary[][] = [];
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  signal?.throwIfAborted();
+  signal?.addEventListener('abort', abort, { once: true });
+  let next = 0;
+  const worker = async () => {
+    while (next < batches.length && !controller.signal.aborted) {
+      const index = next++;
+      const params = new URLSearchParams({ asset_ids: batches[index].join(',') });
+      const payload = await apiRequest<EndpointCollection | AccessEndpointSummary[]>(
+        `/api/pam/access-endpoints?${params.toString()}`,
+        { signal: controller.signal, cache: 'no-store' },
+      );
+      results[index] = getItems(payload);
+    }
+  };
+  try {
+    await Promise.all(Array.from({ length: Math.min(4, batches.length) }, worker));
+    signal?.throwIfAborted();
+  } catch (error) {
+    abort();
+    throw error;
+  } finally {
+    signal?.removeEventListener('abort', abort);
+  }
   return results.flat();
 }
 

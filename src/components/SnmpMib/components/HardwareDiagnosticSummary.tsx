@@ -129,7 +129,7 @@ const MetricSummaryCard: React.FC<{ metric: LibreNMSHardwareMetricSummary; zh: b
         {summaryStatusLabel(metric.status, zh)}
       </span>
     </div>
-    <div className="mt-2 grid grid-cols-3 gap-2 text-[9px]">
+    <div className="mt-2 grid grid-cols-1 gap-2 text-[9px] sm:grid-cols-3">
       <div><div className="text-black/40 dark:text-white/40">{zh ? '实体' : 'Entities'}</div><div className="mt-0.5 font-semibold tabular-nums">{metric.entity_count}</div></div>
       <div><div className="text-black/40 dark:text-white/40">{zh ? '有数值' : 'With value'}</div><div className="mt-0.5 font-semibold tabular-nums">{metric.value_count}</div></div>
       <div><div className="text-black/40 dark:text-white/40">{zh ? '新鲜数值' : 'Fresh values'}</div><div className="mt-0.5 font-semibold tabular-nums">{metric.fresh_count}</div></div>
@@ -151,9 +151,9 @@ const RuleSource: React.FC<{ row: LibreNMSHardwareSensor | LibreNMSHardwareNativ
 );
 
 const SensorRows: React.FC<{ sensors: LibreNMSHardwareSensor[]; zh: boolean; localSource: boolean }> = ({ sensors, zh, localSource }) => (
-  <div className="mt-2 max-h-80 overflow-auto rounded-md border border-black/8 dark:border-white/10">
+  <div className="nx-scroll-hint-x mt-2 max-h-80 overflow-auto rounded-md border border-black/8 dark:border-white/10">
     <div className="grid min-w-[960px] grid-cols-[minmax(160px,1.4fr)_minmax(100px,.8fr)_minmax(130px,1fr)_minmax(120px,.8fr)_minmax(130px,1fr)_minmax(175px,1.2fr)] gap-2 border-b border-black/8 bg-black/[.025] px-2.5 py-1.5 text-[9px] font-semibold text-black/45 dark:border-white/10 dark:bg-white/[.03] dark:text-white/45">
-      <span>{zh ? '传感器实体' : 'Sensor entity'}</span>
+      <span className="nx-mobile-sticky-col -ml-2.5 pl-2.5 pr-2">{zh ? '传感器实体' : 'Sensor entity'}</span>
       <span>{zh ? (localSource ? '传感器类别' : '原生类别') : (localSource ? 'Sensor class' : 'Native class')}</span>
       <span>{zh ? (localSource ? '当前值' : '原生当前值') : (localSource ? 'Current value' : 'Native current value')}</span>
       <span>{zh ? '数值状态' : 'Value status'}</span>
@@ -165,7 +165,7 @@ const SensorRows: React.FC<{ sensors: LibreNMSHardwareSensor[]; zh: boolean; loc
       const oidAndIndex = `${displayValue(sensor.sensor_oid)} · ${displayValue(sensor.sensor_index)}`;
       return (
         <div key={String(id)} className="grid min-w-[960px] grid-cols-[minmax(160px,1.4fr)_minmax(100px,.8fr)_minmax(130px,1fr)_minmax(120px,.8fr)_minmax(130px,1fr)_minmax(175px,1.2fr)] gap-2 border-b border-black/[.04] px-2.5 py-1.5 text-[10px] last:border-b-0 dark:border-white/[.05]">
-          <span className="truncate font-medium text-black/75 dark:text-white/80" title={displayValue(sensor.sensor_descr)}>{displayValue(sensor.sensor_descr)}</span>
+          <span className="nx-mobile-sticky-col -ml-2.5 truncate pl-2.5 pr-2 font-medium text-black/75 dark:text-white/80" title={displayValue(sensor.sensor_descr)}>{displayValue(sensor.sensor_descr)}</span>
           <span className="truncate text-black/55 dark:text-white/55" title={displayValue(sensor.sensor_class)}>{displayValue(sensor.sensor_class)}</span>
           <span className="truncate font-mono text-black/70 dark:text-white/70" title={displayValue(sensor.sensor_current)}>{displayValue(sensor.sensor_current)}</span>
           <span className="text-black/60 dark:text-white/60">{valueStatusLabel(sensor.value_status, zh)} · {freshnessLabel(sensor.freshness, zh)}</span>
@@ -192,9 +192,9 @@ const NativeComputeRows: React.FC<{
   <div className="min-w-0">
     <div className="mb-1.5 text-[10px] font-semibold text-black/65 dark:text-white/70">{title}</div>
     {rows.length > 0 ? (
-      <div className="max-h-56 overflow-auto rounded-md border border-black/8 dark:border-white/10">
+      <div className="nx-scroll-hint-x max-h-56 overflow-auto rounded-md border border-black/8 dark:border-white/10">
         <div className="grid min-w-[700px] grid-cols-[minmax(150px,1.2fr)_minmax(130px,1fr)_minmax(120px,.8fr)_minmax(160px,1fr)] gap-2 border-b border-black/8 bg-black/[.025] px-2.5 py-1.5 text-[9px] font-semibold text-black/45 dark:border-white/10 dark:bg-white/[.03] dark:text-white/45">
-          <span>{zh ? (localSource ? '采集实体' : '原生实体') : (localSource ? 'Collected entity' : 'Native entity')}</span>
+          <span className="nx-mobile-sticky-col -ml-2.5 pl-2.5 pr-2">{zh ? (localSource ? '采集实体' : '原生实体') : (localSource ? 'Collected entity' : 'Native entity')}</span>
           <span>{zh ? (localSource ? '当前值' : 'LibreNMS 当前值') : (localSource ? 'Current value' : 'LibreNMS current value')}</span>
           <span>{zh ? '数值与新鲜度' : 'Value and freshness'}</span>
           <span>{zh ? (localSource ? '样本时间' : '原生样本时间') : (localSource ? 'Sample time' : 'Native sample time')}</span>
@@ -207,7 +207,7 @@ const NativeComputeRows: React.FC<{
           const sampleTime = sample.lastupdate || sample.observed_at;
           return (
             <div key={String(id)} className="grid min-w-[700px] grid-cols-[minmax(150px,1.2fr)_minmax(130px,1fr)_minmax(120px,.8fr)_minmax(160px,1fr)] gap-2 border-b border-black/[.04] px-2.5 py-1.5 text-[10px] last:border-b-0 dark:border-white/[.05]">
-              <span className="min-w-0 font-medium text-black/75 dark:text-white/80">
+              <span className="nx-mobile-sticky-col -ml-2.5 min-w-0 pl-2.5 pr-2 font-medium text-black/75 dark:text-white/80">
                 <span className="block truncate" title={displayValue(sample.sensor_descr || String(sample.sensor_id ?? ''))}>{displayValue(sample.sensor_descr || (sample.sensor_id !== undefined ? `#${sample.sensor_id}` : '—'))}</span>
                 {localSource && <RuleSource row={sample} />}
               </span>
@@ -426,9 +426,9 @@ const HardwareDiagnosticSummary: React.FC<HardwareDiagnosticSummaryProps> = ({re
                 ? 'These are hardware-rule names and descriptions, not numeric samples. CPU and memory readings appear above only when local current-value rows are available.'
                 : 'These are LibreNMS health graph names and descriptions, not numeric samples. CPU and memory readings appear above only when native current-value rows are available.')}</span>
           </div>
-          <div className="max-h-48 overflow-auto rounded-md border border-black/8 dark:border-white/10">
+          <div className="nx-scroll-hint-x max-h-48 overflow-auto rounded-md border border-black/8 dark:border-white/10">
             {healthGraphs.map((graph, index) => (
-              <div key={`${graph.health_type || ''}-${graph.name || ''}-${index}`} className="grid grid-cols-[minmax(90px,.7fr)_minmax(120px,1fr)_minmax(0,2fr)] gap-2 border-b border-black/[.04] px-2.5 py-1.5 text-[10px] last:border-b-0 dark:border-white/[.05]">
+              <div key={`${graph.health_type || ''}-${graph.name || ''}-${index}`} className="grid min-w-[480px] grid-cols-[minmax(90px,.7fr)_minmax(120px,1fr)_minmax(0,2fr)] gap-2 border-b border-black/[.04] px-2.5 py-1.5 text-[10px] last:border-b-0 dark:border-white/[.05]">
                 <span className="font-mono text-black/50 dark:text-white/50">{displayValue(graph.health_type)}</span>
                 <span className="break-words font-medium text-black/70 dark:text-white/75">{displayValue(graph.name)}</span>
                 <span className="break-words text-black/55 dark:text-white/55">{displayValue(graph.desc)}</span>
@@ -440,9 +440,9 @@ const HardwareDiagnosticSummary: React.FC<HardwareDiagnosticSummaryProps> = ({re
       {wirelessSensors.length > 0 && (
         <div className="mt-3">
           <div className="mb-1.5 text-[10px] font-semibold text-black/65 dark:text-white/70">{localSource ? (zh ? '本地无线传感器' : 'Local wireless sensors') : (zh ? '原生无线传感器' : 'Native wireless sensors')}</div>
-          <div className="max-h-56 overflow-auto rounded-md border border-black/8 dark:border-white/10">
+          <div className="nx-scroll-hint-x max-h-56 overflow-auto rounded-md border border-black/8 dark:border-white/10">
             {wirelessSensors.map((sensor, index) => (
-              <div key={String(sensor.sensor_id ?? `${sensor.sensor_index ?? ''}-${index}`)} className="grid grid-cols-[minmax(130px,1fr)_minmax(90px,.8fr)_minmax(100px,.8fr)_minmax(150px,1.3fr)] gap-2 border-b border-black/[.04] px-2.5 py-1.5 text-[10px] last:border-b-0 dark:border-white/[.05]">
+              <div key={String(sensor.sensor_id ?? `${sensor.sensor_index ?? ''}-${index}`)} className="grid min-w-[540px] grid-cols-[minmax(130px,1fr)_minmax(90px,.8fr)_minmax(100px,.8fr)_minmax(150px,1.3fr)] gap-2 border-b border-black/[.04] px-2.5 py-1.5 text-[10px] last:border-b-0 dark:border-white/[.05]">
                 <span className="truncate" title={displayValue(sensor.sensor_descr)}>{displayValue(sensor.sensor_descr)}</span>
                 <span>{displayValue(sensor.sensor_class)}</span>
                 <span className="font-mono">{displayValue(sensor.sensor_current)}</span>
@@ -455,9 +455,9 @@ const HardwareDiagnosticSummary: React.FC<HardwareDiagnosticSummaryProps> = ({re
       {transceivers.length > 0 && (
         <div className="mt-3">
           <div className="mb-1.5 text-[10px] font-semibold text-black/65 dark:text-white/70">{localSource ? (zh ? '本地光模块' : 'Local transceivers') : (zh ? '原生光模块' : 'Native transceivers')}</div>
-          <div className="max-h-56 overflow-auto rounded-md border border-black/8 dark:border-white/10">
+          <div className="nx-scroll-hint-x max-h-56 overflow-auto rounded-md border border-black/8 dark:border-white/10">
             {transceivers.map((transceiver, index) => (
-              <div key={String(transceiver.port_id ?? `${transceiver.ifIndex ?? ''}-${index}`)} className="grid grid-cols-[minmax(120px,1fr)_minmax(90px,.8fr)_minmax(100px,.8fr)_minmax(130px,1fr)_minmax(130px,1fr)] gap-2 border-b border-black/[.04] px-2.5 py-1.5 text-[10px] last:border-b-0 dark:border-white/[.05]">
+              <div key={String(transceiver.port_id ?? `${transceiver.ifIndex ?? ''}-${index}`)} className="grid min-w-[620px] grid-cols-[minmax(120px,1fr)_minmax(90px,.8fr)_minmax(100px,.8fr)_minmax(130px,1fr)_minmax(130px,1fr)] gap-2 border-b border-black/[.04] px-2.5 py-1.5 text-[10px] last:border-b-0 dark:border-white/[.05]">
                 <span className="truncate" title={displayValue(transceiver.ifName || transceiver.ifDescr)}>{displayValue(transceiver.ifName || transceiver.ifDescr)}</span>
                 <span>{displayValue(transceiver.vendor)}</span>
                 <span>{displayValue(transceiver.part_number)}</span>

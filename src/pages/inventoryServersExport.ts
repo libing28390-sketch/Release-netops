@@ -58,8 +58,8 @@ const COLUMN_HEADERS: Record<ServerExportColumnKey, { zh: string; en: string }> 
 };
 
 const STATUS_LABELS: Record<string, { zh: string; en: string }> = {
-  active: { zh: '在线', en: 'Online' },
-  inactive: { zh: '离线', en: 'Offline' },
+  active: { zh: '在用', en: 'Active' },
+  inactive: { zh: '停用', en: 'Inactive' },
   maintenance: { zh: '维护中', en: 'Maintenance' },
   decommissioned: { zh: '已退役', en: 'Retired' },
 };

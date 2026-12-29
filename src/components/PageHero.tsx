@@ -42,14 +42,14 @@ const DEFAULT_ACCENT = 'var(--ui-accent)';
 const PageHero: React.FC<PageHeroProps> = ({icon: Icon, title, subtitle, eyebrow, accent = DEFAULT_ACCENT, actions, extras, compact = false, className,}) => {
   return (
     <div
-      className={`flex-shrink-0 px-6 ${compact ? 'py-3' : 'pt-5 pb-4'} border-b ${className ?? ''}`}
+      className={`flex-shrink-0 px-3.5 sm:px-6 ${compact ? 'py-2.5 sm:py-3' : 'pt-4 pb-3.5 sm:pt-5 sm:pb-4'} border-b ${className ?? ''}`}
       style={{background: 'var(--header-bg)', borderColor: 'var(--header-border)',}}
     >
       <div className="flex flex-wrap items-start justify-between gap-3 sm:gap-4">
         {/* Left: icon tile + title block */}
-        <div className={`flex items-center min-w-0 ${compact ? 'gap-3' : 'gap-3.5'}`}>
+        <div className={`flex items-center min-w-0 max-w-full ${compact ? 'gap-2.5 sm:gap-3' : 'gap-3 sm:gap-3.5'}`}>
           <div
-            className={`${compact ? 'w-10 h-10 rounded-lg' : 'w-12 h-12 rounded-xl'} flex items-center justify-center flex-shrink-0 shadow-sm`}
+            className={`${compact ? 'w-9 h-9 sm:w-10 sm:h-10 rounded-lg' : 'w-10 h-10 sm:w-12 sm:h-12 rounded-xl'} flex items-center justify-center flex-shrink-0 shadow-sm`}
             style={{
               background: accent,
               color: '#ffffff',
@@ -58,21 +58,21 @@ const PageHero: React.FC<PageHeroProps> = ({icon: Icon, title, subtitle, eyebrow
                 : `0 6px 16px -6px ${accent}66`,
             }}
           >
-            <Icon className={`${compact ? 'w-5 h-5' : 'w-6 h-6'}`} strokeWidth={1.8} />
+            <Icon className={`${compact ? 'w-4 h-4 sm:w-5 sm:h-5' : 'w-5 h-5 sm:w-6 sm:h-6'}`} strokeWidth={1.8} />
           </div>
           <div className="min-w-0">
             {eyebrow && (
               <div className="nx-page-eyebrow mb-0.5" style={{ color: accent }} > {eyebrow} </div>
             )}
-            <h1 className="nx-page-title truncate" style={{ color: 'var(--heading-text)' }} > {title} </h1>
+            <h1 className="nx-page-title break-words sm:truncate" style={{ color: 'var(--heading-text)' }} > {title} </h1>
             {subtitle && (
-              <p className="nx-page-subtitle mt-0.5 truncate" style={{ color: 'var(--muted-text)' }} > {subtitle} </p>
+              <p className="nx-page-subtitle mt-0.5 break-words sm:truncate" style={{ color: 'var(--muted-text)' }} > {subtitle} </p>
             )}
           </div>
         </div>
         {/* Right: actions area */}
         {actions && (
-          <div className="flex flex-wrap items-center gap-2 min-w-0"> {actions} </div>
+          <div className="w-full sm:w-auto flex flex-wrap items-center gap-2 min-w-0"> {actions} </div>
         )}
       </div>
       {extras && (

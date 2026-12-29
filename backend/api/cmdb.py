@@ -51,10 +51,7 @@ _VLAN_EXPORT_COLUMNS = [
     '站点', '设备名称', '设备IP', 'VLAN ID', 'VLAN描述', '网关', '网段', '接入接口', '接口描述',
     'ARP/MAC信息', '接口采集时间', 'ARP采集时间', 'MAC采集时间', '业务系统', '业务部门', '负责人',
 ]
-_ONLINE_STATUS_SQL = (
-    "COALESCE(NULLIF(d.status, ''), CASE WHEN pa.status = 'active' THEN 'online' "
-    "WHEN pa.status IN ('inactive', 'maintenance', 'decommissioned') THEN 'offline' ELSE 'pending' END)"
-)
+_ONLINE_STATUS_SQL = cmdb_service.ONLINE_STATUS_SQL
 @contextmanager
 def _db_conn():
     conn = get_db_connection()
@@ -486,7 +483,7 @@ def api_cmdb_asset_tree(_user=require_role("Viewer")):
             f"{_ONLINE_STATUS_SQL} AS online_status, COUNT(*) AS asset_count "
             f"FROM physical_assets pa LEFT JOIN sites s ON s.id = pa.site_id LEFT JOIN devices d ON d.asset_id = pa.id "
             f"{'WHERE ' + ' AND '.join(sc) if sc else ''} "
-            f"GROUP BY pa.site_id, s.site_name, s.site_code, pa.asset_type, pa.device_category, pa.device_role, pa.status, d.status "
+            f"GROUP BY pa.site_id, s.site_name, s.site_code, pa.asset_type, pa.device_category, pa.device_role, {_ONLINE_STATUS_SQL} "
             f"ORDER BY site_name, asset_type, device_category, device_role, online_status",
             tuple(sp),
         ).fetchall()
@@ -495,6 +492,8 @@ def api_cmdb_asset_tree(_user=require_role("Viewer")):
 def api_cmdb_assets(
     site_id: str = "", asset_type: str = "all", device_category: str = "", device_role: str = "",
     status: str = "all", tag_ids: str = "", tag_match_all: bool = True, q: str = "",
+    search_field: str = "all", search_mode: str = "fuzzy", vendor: str = "", platform: str = "",
+    lifecycle_status: str = "all", include_counts: bool = False,
     page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=1000), _user=require_role("Viewer"),
 ):
     with _db_conn() as conn:
@@ -516,8 +515,20 @@ def api_cmdb_assets(
         if req_tags:
             exists = ["EXISTS (SELECT 1 FROM tag_assignments dt_filter WHERE dt_filter.resource_type='device' AND dt_filter.resource_id = d.id AND dt_filter.tag_id = ?)"] * len(req_tags)
             conditions.append(f"({(' AND ' if tag_match_all else ' OR ').join(exists)})"); params.extend(req_tags)
-        if q:
-            conditions.append("(pa.hostname ILIKE ? OR pa.asset_tag ILIKE ? OR pa.serial_number ILIKE ? OR pa.vendor ILIKE ? OR pa.model ILIKE ? OR pa.management_ip ILIKE ?)"); params.extend([f"%{q}%"] * 6)
+        for field, value in (("vendor", vendor.strip()), ("platform", platform.strip())):
+            if value:
+                conditions.append(f"LOWER(pa.{field}) = LOWER(?)")
+                params.append(value)
+        if lifecycle_status and lifecycle_status != 'all':
+            conditions.append("pa.lifecycle_status = ?")
+            params.append(lifecycle_status)
+        if q := q.strip():
+            fields = ("hostname", "asset_tag", "serial_number", "vendor", "model", "management_ip", "business_ip", "platform")
+            targets = ("management_ip", "business_ip") if search_field == "ip" else ((search_field,) if search_field in fields else fields)
+            exact = search_mode == "exact"
+            predicate = "LOWER(pa.{}) = LOWER(?)" if exact else "pa.{} ILIKE ?"
+            conditions.append("(" + " OR ".join(predicate.format(field) for field in targets) + ")")
+            params.extend([q if exact else f"%{q}%"] * len(targets))
         where, offset = (f" WHERE {' AND '.join(conditions)}" if conditions else ""), (page - 1) * page_size
         rows = conn.execute(
             f"SELECT {_CMDB_PA_SELECT_SQL}, d.id AS device_id, s.site_code, s.site_name, {_ONLINE_STATUS_SQL} AS online_status, "
@@ -525,7 +536,7 @@ def api_cmdb_assets(
             f"COALESCE(NULLIF(pa.admin_username, ''), d.admin_username, '') AS admin_username, "
             f"COALESCE(NULLIF(pa.username, ''), d.username, '') AS username, COUNT(*) OVER() AS _total_count "
             f"FROM physical_assets pa LEFT JOIN sites s ON s.id = pa.site_id LEFT JOIN devices d ON d.asset_id = pa.id "
-            f"{where} ORDER BY pa.updated_at DESC, pa.created_at DESC LIMIT ? OFFSET ?",
+            f"{where} ORDER BY pa.updated_at DESC, pa.created_at DESC, pa.id, d.id LIMIT ? OFFSET ?",
             params + [page_size, offset],
         ).fetchall()
         total = int(rows[0]["_total_count"] or 0) if rows else (int(conn.execute(f"SELECT COUNT(*) FROM physical_assets pa LEFT JOIN devices d ON d.asset_id = pa.id{where}", params).fetchone()[0] or 0) if offset > 0 else 0)
@@ -535,6 +546,12 @@ def api_cmdb_assets(
             for flag in _ASSET_SECRET_FLAGS:
                 item[flag] = bool(item.get(flag))
             items.append(item)
+        if include_counts:
+            ids = [item["device_id"] for item in items if item.get("device_id")]
+            interfaces = cmdb_service._distinct_interface_counts(conn, device_ids=ids)
+            links = cmdb_service.device_link_counts(conn, ids)
+            for item in items:
+                item.update(interface_count=interfaces.get(item["device_id"], 0), link_count=links.get(item["device_id"], 0))
         _attach_asset_tags(conn, items)
         return _ok({"items": items, "total": total, "page": page, "page_size": page_size, "total_pages": max(1, -(-total // page_size))})
 @router.get("/cmdb/resources")

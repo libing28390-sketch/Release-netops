@@ -495,7 +495,7 @@ export function VirtualDataTable<T>({
             </thead>
             <tbody>
               {loading && displayedRows.length === 0 ? (
-                <tr> <td colSpan={totalColSpan} className="py-10 text-center text-xs text-[var(--ui-fg-muted)]"> {zh ? '加载中...' : 'Loading...'} </td> </tr>
+                <tr><td colSpan={totalColSpan} className="py-10 text-center text-xs text-[var(--ui-fg-muted)]">{zh ? '加载中...' : 'Loading...'}</td></tr>
               ) : displayedRows.length === 0 ? (
                 <tr>
                   <td colSpan={totalColSpan} className="p-4">
@@ -505,11 +505,11 @@ export function VirtualDataTable<T>({
               ) : shouldVirtualize ? (
                 <>
                   {paddingTop > 0 && (
-                    <tr aria-hidden="true"> <td colSpan={totalColSpan} style={{ height: paddingTop, padding: 0, border: 0 }} /> </tr>
+                    <tr aria-hidden="true"><td colSpan={totalColSpan} style={{ height: paddingTop, padding: 0, border: 0 }} /></tr>
                   )}
                   {virtualItems.map((virtualRow) => renderRow(displayedRows[virtualRow.index], virtualRow.index))}
                   {paddingBottom > 0 && (
-                    <tr aria-hidden="true"> <td colSpan={totalColSpan} style={{ height: paddingBottom, padding: 0, border: 0 }} /> </tr>
+                    <tr aria-hidden="true"><td colSpan={totalColSpan} style={{ height: paddingBottom, padding: 0, border: 0 }} /></tr>
                   )}
                 </>
               ) : (

@@ -372,11 +372,11 @@ const DeviceDetailModal: React.FC<DeviceDetailModalProps> = ({
     }
   };
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-2 sm:p-4 backdrop-blur-sm">
       <motion.div
         initial={{ scale: 0.95, opacity: 0 }}
         animate={{ scale: 1, opacity: 1 }}
-        className="flex max-h-[92vh] w-full max-w-[1400px] flex-col overflow-hidden rounded-2xl bg-white shadow-2xl"
+        className="flex max-h-[92dvh] w-full max-w-[1400px] flex-col overflow-hidden rounded-2xl bg-white shadow-2xl"
       >
         <div className="flex shrink-0 flex-wrap items-start justify-between gap-3 border-b border-black/5 bg-black/[0.02] px-5 py-4 sm:px-6">
           <div className="flex min-w-0 items-center gap-3">
@@ -588,23 +588,23 @@ const DeviceDetailModal: React.FC<DeviceDetailModalProps> = ({
             </div>
           )}
         </div>
-        <div className="shrink-0 border-t border-black/5 bg-black/[0.01] px-5 py-4 sm:px-6">
+        <div className="shrink-0 border-t border-black/5 bg-black/[0.01] px-4 pt-3 pb-[calc(0.75rem+var(--safe-bottom))] sm:px-6 sm:py-4">
           <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
-            <div className="flex flex-wrap gap-3">
+            <div className="flex flex-wrap gap-2 sm:gap-3">
               <a
                 href={`/monitor/grafana?asset_id=${encodeURIComponent(viewingDevice.asset_id || viewingDevice.id)}`}
-                className="flex items-center gap-2 rounded-xl border border-cyan-500/20 bg-cyan-50 px-6 py-2 text-sm font-medium text-cyan-700 transition-all hover:bg-cyan-100 dark:bg-cyan-950/30 dark:text-cyan-300"
+                className="flex min-h-10 items-center gap-2 rounded-xl border border-cyan-500/20 bg-cyan-50 px-3.5 py-2 text-xs font-medium text-cyan-700 transition-all hover:bg-cyan-100 sm:min-h-0 sm:px-6 sm:text-sm dark:bg-cyan-950/30 dark:text-cyan-300"
                 title={language === 'zh' ? '打开这台设备的 Grafana 硬件详情' : 'Open this device hardware detail in Grafana'}
               >
                 <Activity size={16} />
                 {language === 'zh' ? 'Grafana 设备详情' : 'Grafana Device Details'}
               </a>
-              <button onClick={() => onTestConnection(viewingDevice, 'quick')} disabled={isTestingConnection} className="flex items-center gap-2 rounded-xl bg-blue-50 px-6 py-2 text-sm font-medium text-blue-600 transition-all hover:bg-blue-100 disabled:opacity-50"><Activity size={16} />{isTestingConnection ? (language === 'zh' ? '检测中…' : 'Testing...') : (language === 'zh' ? '快速连通性' : 'Reachability Check')}</button>
-              <button onClick={() => onTestConnection(viewingDevice, 'deep')} disabled={isTestingConnection} className="flex items-center gap-2 rounded-xl bg-violet-50 px-6 py-2 text-sm font-medium text-violet-700 transition-all hover:bg-violet-100 disabled:opacity-50"><ShieldCheck size={16} />{isTestingConnection ? (language === 'zh' ? '检测中…' : 'Testing...') : (language === 'zh' ? 'SSH 登录校验' : 'SSH Login Check')}</button>
-              <button onClick={() => onSnmpSyncNow(viewingDevice.id)} disabled={snmpSyncingId === viewingDevice.id} className="flex items-center gap-2 rounded-xl bg-cyan-50 px-6 py-2 text-sm font-medium text-cyan-700 transition-all hover:bg-cyan-100 disabled:opacity-50"><RotateCcw size={16} className={snmpSyncingId === viewingDevice.id ? 'animate-spin' : ''} />{snmpSyncingId === viewingDevice.id ? (language === 'zh' ? '同步中...' : 'Syncing...') : (language === 'zh' ? '立即同步SNMP' : 'SNMP Sync Now')}</button>
-              <button onClick={() => onGoToAutomation(viewingDevice)} className="flex items-center gap-2 rounded-xl border border-black/10 px-6 py-2 text-sm font-medium text-black transition-all hover:bg-black/5"><Zap size={16} />{language === 'zh' ? '进入自动化' : 'Go to Automation'}</button>
+              <button onClick={() => onTestConnection(viewingDevice, 'quick')} disabled={isTestingConnection} className="flex min-h-10 items-center gap-2 rounded-xl bg-blue-50 px-3.5 py-2 text-xs font-medium text-blue-600 transition-all hover:bg-blue-100 disabled:opacity-50 sm:min-h-0 sm:px-6 sm:text-sm"><Activity size={16} />{isTestingConnection ? (language === 'zh' ? '检测中…' : 'Testing...') : (language === 'zh' ? '快速连通性' : 'Reachability Check')}</button>
+              <button onClick={() => onTestConnection(viewingDevice, 'deep')} disabled={isTestingConnection} className="flex min-h-10 items-center gap-2 rounded-xl bg-violet-50 px-3.5 py-2 text-xs font-medium text-violet-700 transition-all hover:bg-violet-100 disabled:opacity-50 sm:min-h-0 sm:px-6 sm:text-sm"><ShieldCheck size={16} />{isTestingConnection ? (language === 'zh' ? '检测中…' : 'Testing...') : (language === 'zh' ? 'SSH 登录校验' : 'SSH Login Check')}</button>
+              <button onClick={() => onSnmpSyncNow(viewingDevice.id)} disabled={snmpSyncingId === viewingDevice.id} className="flex min-h-10 items-center gap-2 rounded-xl bg-cyan-50 px-3.5 py-2 text-xs font-medium text-cyan-700 transition-all hover:bg-cyan-100 disabled:opacity-50 sm:min-h-0 sm:px-6 sm:text-sm"><RotateCcw size={16} className={snmpSyncingId === viewingDevice.id ? 'animate-spin' : ''} />{snmpSyncingId === viewingDevice.id ? (language === 'zh' ? '同步中...' : 'Syncing...') : (language === 'zh' ? '立即同步SNMP' : 'SNMP Sync Now')}</button>
+              <button onClick={() => onGoToAutomation(viewingDevice)} className="flex min-h-10 items-center gap-2 rounded-xl border border-black/10 px-3.5 py-2 text-xs font-medium text-black transition-all hover:bg-black/5 sm:min-h-0 sm:px-6 sm:text-sm"><Zap size={16} />{language === 'zh' ? '进入自动化' : 'Go to Automation'}</button>
             </div>
-            <div className="flex justify-end"><button onClick={onClose} className="rounded-xl bg-black px-8 py-2 text-sm font-medium text-white shadow-lg shadow-black/20 transition-all hover:bg-black/80">{t('close')}</button></div>
+            <div className="flex justify-end"><button onClick={onClose} className="min-h-10 rounded-xl bg-black px-6 py-2 text-sm font-medium text-white shadow-lg shadow-black/20 transition-all hover:bg-black/80 sm:min-h-0 sm:px-8">{t('close')}</button></div>
           </div>
         </div>
       </motion.div>

@@ -7,7 +7,9 @@ import Pagination from '../../components/Pagination';
 import { DataTable, DataTableFrame } from '../../components/DataTable';
 import { ActionIconButton } from '../../components/ui/ActionIconButton';
 import { TableActionCell, TableActionHeader } from '../../components/ui/TableActionColumn';
+import { MobileCard, MobileCardField, MobileCardList } from '../../components/ui/MobileCardList';
 import { useEscapeClose } from '../../hooks/useEscapeClose';
+import { useIsMobile } from '../../hooks/useIsMobile';
 import { fetchAllIpamExportItems } from './ipamExport';
 import {
   buildDiscoveredEndpointQuery,
@@ -176,6 +178,7 @@ const formatObserved = (value: string | null | undefined, includeSeconds = true)
 const formatObservedCompact = (value: string | null | undefined): string => formatObserved(value, false);
 
 const DiscoveredEndpointsTab: React.FC<DiscoveredEndpointsTabProps> = ({ language, currentUserRole }) => {
+  const isMobile = useIsMobile();
   const zh = language === 'zh';
   const normalizedRole = (currentUserRole || '').trim().toLowerCase();
   const canWrite = !currentUserRole || normalizedRole === 'administrator' || normalizedRole === 'admin' || normalizedRole === 'operator';
@@ -223,7 +226,14 @@ const DiscoveredEndpointsTab: React.FC<DiscoveredEndpointsTabProps> = ({ languag
       if (!response.ok) {
         const message = authorizationError(response.status, zh);
         setLoadError(message || (zh ? '加载发现终端失败，请稍后重试。' : 'Failed to load discovered endpoints. Retry shortly.'));
-        if (!silent) {
+        const denied = response.status === 401 || response.status === 403;
+        if (denied) {
+          detailRequestRef.current?.abort();
+          setSelected(null); setDetail(null); setRegisterItem(null);
+          setRegistrationNotice('');
+          setSites([]); setVrfs([]); setDevices([]);
+        }
+        if (!silent || denied) {
           setItems([]);
           setTotal(0);
         }
@@ -346,8 +356,8 @@ const DiscoveredEndpointsTab: React.FC<DiscoveredEndpointsTabProps> = ({ languag
             {devices.map((device) => <option key={device.id} value={device.id}>{device.label}</option>)}
           </select>
         </label>
-        <form onSubmit={(event) => { event.preventDefault(); applySearch(); }} className="flex min-w-0 items-end gap-1.5 xl:self-end">
-          <label className="relative min-w-0 flex-1">
+        <form onSubmit={(event) => { event.preventDefault(); applySearch(); }} className="flex min-w-0 flex-wrap items-end gap-1.5 sm:flex-nowrap xl:self-end">
+          <label className="relative min-w-[160px] flex-1">
             <span className="sr-only">{zh ? '搜索 IP、MAC 或设备' : 'Search IP, MAC, or device'}</span>
             <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--muted-text)]" />
             <input value={searchDraft} onChange={(event) => setSearchDraft(event.target.value)} placeholder={zh ? '搜索 IP、MAC、设备...' : 'Search IP, MAC, device...'} className="h-9 w-full rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] pl-9 pr-3 text-[var(--ui-text-body)] text-[var(--ui-fg)]" />
@@ -436,6 +446,62 @@ const DiscoveredEndpointsTab: React.FC<DiscoveredEndpointsTabProps> = ({ languag
             <div className="flex h-full min-h-40 items-center justify-center gap-2 text-[var(--ui-text-body)] text-[var(--muted-text)]"><RefreshCw size={14} className="animate-spin" />{zh ? '正在加载采集记录…' : 'Loading existing discovery records…'}</div>
           ) : loadError && visibleRows.length === 0 ? (
             <div className="flex h-full min-h-40 items-center justify-center text-[var(--ui-text-body)] text-[var(--muted-text)]">{zh ? '无法显示列表，请修复错误后重试。' : 'The list is unavailable. Retry after resolving the error.'}</div>
+          ) : isMobile ? (
+            <div className="p-2.5">
+              {visibleRows.length ? (
+                <MobileCardList>
+                  {visibleRows.map((item) => {
+                    const scopeGuidance = (item.scope_status === 'scope_pending' || item.scope_status === 'conflict') ? getDiscoveryScopeGuidance(item, zh) : null;
+                    return (
+                      <MobileCard
+                        key={item.id}
+                        title={<span className="break-all font-mono">{item.ip || item.mac || '—'}</span>}
+                        subtitle={item.ip && item.mac ? <span className="break-all font-mono">{item.mac}</span> : undefined}
+                        badge={<span className="inline-flex rounded-full bg-[var(--ui-surface-muted)] px-2 py-0.5 text-[10px] font-semibold text-[var(--ui-fg)]">{getEndpointClassLabel(item.endpoint_class, zh)}</span>}
+                        onClick={() => setSelected(item)}
+                        actions={
+                          <div className="flex items-center gap-1">
+                            <ActionIconButton
+                              icon={Eye}
+                              label={zh ? (scopeGuidance ? '查看归属说明' : '查看详情') : (scopeGuidance ? 'View assignment explanation' : 'View details')}
+                              onClick={() => setSelected(item)}
+                            />
+                            {canWrite && canRegisterEndpoint(item) && <ActionIconButton icon={Plus} label={zh ? '登记到 IPAM' : 'Register in IPAM'} onClick={() => setRegisterItem(item)} />}
+                          </div>
+                        }
+                      >
+                        {(item.site_name || (!item.vrf_context_inferred && item.vrf_name) || item.vlan) && (
+                          <MobileCardField label={zh ? '网络位置' : 'Location'} value={[item.site_name, !item.vrf_context_inferred ? item.vrf_name : '', item.vlan ? `VLAN ${item.vlan}` : ''].filter(Boolean).join(' · ')} />
+                        )}
+                        <MobileCardField label={zh ? '采集来源' : 'Source'} value={getDiscoveryObservationSourceLabel(item.observation_source, item.source_type, zh)} />
+                        {(item.switch_port || getDiscoveryPathLabel(item, zh)) && (
+                          <MobileCardField label={zh ? '接入接口' : 'Port / path'} value={[item.switch_port, getDiscoveryPathLabel(item, zh)].filter(Boolean).join(' · ')} />
+                        )}
+                        {item.registration_status && item.registration_status !== 'scope_pending' && (
+                          <MobileCardField label={zh ? 'IPAM 台账' : 'Ledger'} value={getDiscoveryRegistrationLabel(item.registration_status, zh)} />
+                        )}
+                        {item.observed_at && (
+                          <MobileCardField label={zh ? '最近采集' : 'Collected'} value={<span className="tabular-nums">{formatObservedCompact(item.observed_at)}</span>} />
+                        )}
+                        {scopeGuidance && (
+                          <div className={`rounded-lg px-2 py-1.5 text-[11px] ${item.scope_status === 'conflict' ? 'bg-rose-50 text-rose-700' : 'bg-amber-50 text-amber-800'}`}>
+                            {scopeGuidance.title}{' '}
+                            <Link
+                              className="font-semibold text-[var(--ui-accent)] hover:underline"
+                              to={item.scope_status === 'conflict' ? '/ipam/prefixes' : (item.source_device_id ? `/ipam/routing-contexts?device_id=${encodeURIComponent(item.source_device_id)}` : '/ipam/routing-contexts')}
+                            >
+                              {zh ? (item.scope_status === 'conflict' ? '核对网段' : '核对设备归属') : (item.scope_status === 'conflict' ? 'Review prefix' : 'Review device scope')}
+                            </Link>
+                          </div>
+                        )}
+                      </MobileCard>
+                    );
+                  })}
+                </MobileCardList>
+              ) : (
+                <div className="py-12 text-center text-[var(--ui-text-body)] text-[var(--ui-fg-muted)]">{zh ? '没有符合条件的记录，请调整筛选或重置。' : 'No discovery records match the current filters. Clear or change the filters.'}</div>
+              )}
+            </div>
           ) : (
             <DataTable className="min-w-[1080px] text-[var(--ui-text-body)] text-left [&_td]:align-top [&_td]:leading-relaxed" exportConfig={{ filename: 'ipam-discovered-endpoints', exportData: exportAll, language: zh ? 'zh' : 'en', disabled: loading || visibleRows.length === 0 }}>
               <thead><tr>
@@ -518,12 +584,12 @@ const DiscoveredEndpointsTab: React.FC<DiscoveredEndpointsTabProps> = ({ languag
       }} />}
       {selected && (
         <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/45 p-3" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setSelected(null); }}>
-          <section role="dialog" aria-modal="true" aria-labelledby="endpoint-detail-title" className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[var(--ui-border)] bg-[var(--ui-surface)] shadow-2xl">
-            <header className="flex items-start justify-between gap-3 border-b border-[var(--ui-border)] px-5 py-4">
+          <section role="dialog" aria-modal="true" aria-labelledby="endpoint-detail-title" className="flex max-h-[92dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[var(--ui-border)] bg-[var(--ui-surface)] shadow-2xl">
+            <header className="flex items-start justify-between gap-3 border-b border-[var(--ui-border)] px-4 py-3.5 sm:px-5 sm:py-4">
               <div><h2 id="endpoint-detail-title" className="text-base font-bold text-[var(--ui-fg)]">{zh ? '终端详情' : 'Endpoint details'}</h2></div>
-              <button type="button" aria-label={zh ? '关闭详情' : 'Close detail'} onClick={() => setSelected(null)} className="rounded-lg p-2 text-[var(--ui-fg-muted)] hover:bg-[var(--ui-surface-muted)]"><X size={16} /></button>
+              <button type="button" aria-label={zh ? '关闭详情' : 'Close detail'} onClick={() => setSelected(null)} className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-[var(--ui-fg-muted)] hover:bg-[var(--ui-surface-muted)] md:min-h-0 md:min-w-0 md:p-2"><X size={16} /></button>
             </header>
-            <div className="min-h-0 flex-1 overflow-y-auto p-5">
+            <div className="min-h-0 flex-1 overflow-y-auto px-4 pt-4 pb-[calc(1rem+var(--safe-bottom))] sm:p-5">
               {detailLoading && <div className="flex items-center gap-2 py-6 text-[var(--ui-text-body)] text-[var(--ui-fg-muted)]"><RefreshCw size={14} className="animate-spin" />{zh ? '正在加载证据…' : 'Loading evidence…'}</div>}
               {detailError && <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-[var(--ui-text-body)] text-rose-800">{detailError}</div>}
               {detail && (

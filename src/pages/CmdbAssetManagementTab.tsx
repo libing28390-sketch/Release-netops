@@ -8,6 +8,8 @@ import CmdbInterfaceCollectionProgress from "../components/CmdbInterfaceCollecti
 import { ActionIconButton } from "../components/ui/ActionIconButton";
 import { ColumnSettingsButton, ListSearchInput, ListToolbar } from "../components/ui/TableListControls";
 import { TableExportMenu } from "../components/ui/TableExportMenu";
+import { MobileCard, MobileCardField, MobileCardList } from "../components/ui/MobileCardList";
+import { useIsMobile } from "../hooks/useIsMobile";
 import { useJobPolling } from "../hooks/useJobPolling";
 import { apiRequest } from "../api/http";
 import { fetchAllPaginatedItems } from "../utils/pagination";
@@ -189,6 +191,7 @@ function filterBusinessTags(row: AssetRow): AssetTag[] {
 
 const CmdbAssetManagementTab: React.FC<Props> = ({ language = "zh", currentUser, defaultView, defaultAdvanced }) => {
   const zh = language !== "en";
+  const isMobile = useIsMobile();
   const role = currentUser?.role;
   const canWrite = !role || role === "Operator" || role === "Administrator";
   const canManageTags = !role || role === "Administrator";
@@ -309,14 +312,9 @@ const CmdbAssetManagementTab: React.FC<Props> = ({ language = "zh", currentUser,
     return count;
   }, [advanced.asset_type, advanced.device_category, advanced.lifecycle_status, advanced.search_field, advanced.search_mode, advanced.tag_match_all, debouncedPlatform, debouncedVendor]);
 
-  const useResourceEndpoint = Boolean(
-    isDeviceView
-    || activeAdvancedCount > 0
-    || visibleColumns.platform
-    || visibleColumns.business_ip
-    || visibleColumns.interface_count
-    || visibleColumns.link_count,
-  );
+  const endpoint = isDeviceView ? "/api/cmdb/resources" : "/api/cmdb/assets";
+  const includeCounts = !isDeviceView && (visibleColumns.interface_count || visibleColumns.link_count);
+  const [listError, setListError] = useState("");
 
   const loadTree = useCallback(async () => {
     setTreeLoading(true);
@@ -351,38 +349,40 @@ const CmdbAssetManagementTab: React.FC<Props> = ({ language = "zh", currentUser,
       if (value) params.set(key, value);
     });
     if (filterTagIds.length) params.set("tag_ids", filterTagIds.join(","));
-    if (useResourceEndpoint) {
-      params.set("search_field", advanced.search_field);
-      params.set("search_mode", advanced.search_mode);
-      params.set("lifecycle_status", advanced.lifecycle_status);
-      params.set("tag_match_all", String(advanced.tag_match_all));
-      if (!params.get("asset_type") && advanced.asset_type !== "all") params.set("asset_type", advanced.asset_type);
-      if (!params.get("device_category") && advanced.device_category) params.set("device_category", advanced.device_category);
-      if (selectedBranch.device_role) params.set("device_role", selectedBranch.device_role);
-      if (debouncedVendor) params.set("vendor", debouncedVendor);
-      if (debouncedPlatform) params.set("platform", debouncedPlatform);
-    }
+    if (includeCounts) params.set("include_counts", "true");
+    params.set("search_field", advanced.search_field);
+    params.set("search_mode", advanced.search_mode);
+    params.set("lifecycle_status", advanced.lifecycle_status);
+    params.set("tag_match_all", String(advanced.tag_match_all));
+    if (!params.get("asset_type") && advanced.asset_type !== "all") params.set("asset_type", advanced.asset_type);
+    if (!params.get("device_category") && advanced.device_category) params.set("device_category", advanced.device_category);
+    if (selectedBranch.device_role) params.set("device_role", selectedBranch.device_role);
+    if (debouncedVendor) params.set("vendor", debouncedVendor);
+    if (debouncedPlatform) params.set("platform", debouncedPlatform);
     return params;
-  }, [advanced.asset_type, advanced.device_category, advanced.lifecycle_status, advanced.search_field, advanced.search_mode, advanced.tag_match_all, debouncedPlatform, debouncedQuery, debouncedVendor, filterTagIds, selectedBranch, status, useResourceEndpoint]);
+  }, [advanced.asset_type, advanced.device_category, advanced.lifecycle_status, advanced.search_field, advanced.search_mode, advanced.tag_match_all, debouncedPlatform, debouncedQuery, debouncedVendor, filterTagIds, selectedBranch, status, includeCounts]);
 
   const loadAssets = useCallback(async (signal?: AbortSignal) => {
     const requestId = ++assetRequestIdRef.current;
     setLoading(true);
     try {
-      const endpoint = useResourceEndpoint ? "/api/cmdb/resources" : "/api/cmdb/assets";
       const response = await fetch(`${endpoint}?${buildParams(page, pageSize).toString()}`, { headers: authHeaders(), signal });
       const json = await response.json();
       if (signal?.aborted || requestId !== assetRequestIdRef.current) return;
       if (!response.ok || json.success === false) throw new Error(json.detail || json.message || "Failed to load assets");
+      setListError("");
       setAssets(json.data?.items || []);
       setTotal(Number(json.data?.total || 0));
     } catch (err) {
       if (signal?.aborted || requestId !== assetRequestIdRef.current) return;
-      setError(err instanceof Error ? err.message : String(err));
+      setAssets([]);
+      setSelectedIds([]);
+      setTotal(0);
+      setListError(err instanceof Error ? err.message : String(err));
     } finally {
       if (!signal?.aborted && requestId === assetRequestIdRef.current) setLoading(false);
     }
-  }, [buildParams, page, pageSize, useResourceEndpoint]);
+  }, [buildParams, page, pageSize, endpoint]);
 
   useEffect(() => { void loadTree(); void loadTags(); }, [loadTags, loadTree]);
   useEffect(() => {
@@ -590,7 +590,7 @@ const CmdbAssetManagementTab: React.FC<Props> = ({ language = "zh", currentUser,
   return (
     <div className="flex h-full min-h-0 min-w-0 w-full flex-col overflow-hidden">
       <PageHero icon={Server} eyebrow="CMDB" title={zh ? "资产与设备" : "Assets & Devices"} />
-      <div className="min-h-0 min-w-0 flex-1 overflow-auto bg-slate-50/70 p-4 md:p-5">
+      <div className="min-h-0 min-w-0 flex-1 overflow-auto bg-slate-50/70 p-3 pb-[calc(0.75rem+var(--safe-bottom))] sm:p-4 md:p-5">
         {error && (
           <div className="mb-3 flex items-center justify-between rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-700">
             <span>{error}</span><button type="button" onClick={() => setError("")}><X size={14} /></button>
@@ -609,16 +609,27 @@ const CmdbAssetManagementTab: React.FC<Props> = ({ language = "zh", currentUser,
             <CmdbInterfaceCollectionProgress job={interfaceJobStatus || interfaceJobSummary} language={language} loading={interfaceSyncing && !interfaceJobStatus?.job_id} />
           </div>
         )}
-        <div className={`grid min-w-0 items-stretch gap-4 ${treeCollapsed ? "lg:grid-cols-[48px_minmax(0,1fr)]" : "lg:grid-cols-[240px_minmax(0,1fr)]"}`}>
+        <div className={`grid min-w-0 items-stretch gap-3 sm:gap-4 ${treeCollapsed ? "lg:grid-cols-[48px_minmax(0,1fr)]" : "lg:grid-cols-[240px_minmax(0,1fr)]"}`}>
           <aside className={`rounded-2xl border border-slate-200 bg-white shadow-sm ${treeCollapsed ? "p-2" : "p-3"}`}>
-            <div className={`mb-2 flex items-center border-b border-slate-100 pb-2.5 ${treeCollapsed ? "justify-center px-0" : "justify-between px-2"}`}>
-              {!treeCollapsed && <span className="text-xs font-bold text-slate-800">{zh ? "资产分类" : "Asset tree"}</span>}
-              <div className="flex items-center gap-1">
+            <div className={`flex items-center border-slate-100 ${treeCollapsed ? "justify-between px-1 lg:mb-2 lg:justify-center lg:border-b lg:px-0 lg:pb-2.5" : "mb-2 justify-between border-b px-2 pb-2.5"}`}>
+              {treeCollapsed ? (
+                <button
+                  type="button"
+                  onClick={() => setTreeCollapsed(false)}
+                  className="flex min-h-[38px] min-w-0 flex-1 items-center gap-2 rounded-lg px-2 text-left text-xs font-semibold text-slate-700 lg:hidden"
+                >
+                  <FolderTree size={14} className="shrink-0 text-cyan-600" />
+                  <span className="truncate">{zh ? "资产分类" : "Asset tree"}: {selectedLabel}</span>
+                </button>
+              ) : (
+                <span className="text-xs font-bold text-slate-800">{zh ? "资产分类" : "Asset tree"}</span>
+              )}
+              <div className="flex shrink-0 items-center gap-1">
                 {!treeCollapsed && treeLoading && <RefreshCw size={13} className="animate-spin text-cyan-600" />}
                 <button
                   type="button"
                   onClick={() => setTreeCollapsed((cur) => !cur)}
-                  className="rounded-lg p-1 text-slate-400 transition-colors hover:bg-cyan-50 hover:text-cyan-700"
+                  className="flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg p-1 text-slate-400 transition-colors hover:bg-cyan-50 hover:text-cyan-700 lg:min-h-0 lg:min-w-0"
                   title={treeCollapsed ? (zh ? "展开分类树" : "Expand tree") : (zh ? "收起分类树" : "Collapse tree")}
                   aria-label={treeCollapsed ? (zh ? "展开分类树" : "Expand tree") : (zh ? "收起分类树" : "Collapse tree")}
                 >
@@ -627,22 +638,22 @@ const CmdbAssetManagementTab: React.FC<Props> = ({ language = "zh", currentUser,
               </div>
             </div>
             {!treeCollapsed && (
-              <div className="max-h-[calc(100vh-260px)] overflow-y-auto">
+              <div className="max-h-[45dvh] overflow-y-auto lg:max-h-[calc(100vh-260px)]">
                 {tree.length ? tree.map((node) => renderNode(node)) : <div className="px-2 py-8 text-center text-xs text-slate-400">{treeLoading ? "Loading…" : zh ? "暂无资产" : "No assets"}</div>}
               </div>
             )}
           </aside>
-          <section className="flex min-h-[calc(100vh-200px)] min-w-0 flex-col rounded-2xl border border-slate-200 bg-white shadow-sm">
-            <ListToolbar className="relative border-b border-slate-100 p-3.5">
+          <section className="flex min-h-0 min-w-0 flex-col rounded-2xl border border-slate-200 bg-white shadow-sm lg:min-h-[calc(100vh-200px)]">
+            <ListToolbar className="relative border-b border-slate-100 p-3 sm:p-3.5">
               <ListSearchInput
                 language={language}
-                className="min-w-[210px]"
+                className="w-full min-w-0 sm:w-auto sm:min-w-[210px]"
                 value={query}
                 onChange={(event) => { setQuery(event.target.value); }}
                 placeholder={zh ? "搜索设备名、编号、SN、IP、厂商…" : "Search hostname, tag, SN, IP, vendor…"}
                 onClear={() => { setQuery(""); setDebouncedQuery(""); setPage(1); setSelectedIds([]); }}
               />
-              <select value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); setSelectedIds([]); }} className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-600">
+              <select value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); setSelectedIds([]); }} className="min-h-[40px] min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-600 sm:min-h-0 sm:flex-none">
                 <option value="all">{zh ? "全部状态" : "All statuses"}</option>
                 <option value="online">{zh ? "在线" : "Online"}</option>
                 <option value="offline">{zh ? "离线" : "Offline"}</option>
@@ -652,7 +663,7 @@ const CmdbAssetManagementTab: React.FC<Props> = ({ language = "zh", currentUser,
               <button
                 type="button"
                 onClick={() => setAdvancedOpen((cur) => !cur)}
-                className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition ${advancedOpen || activeAdvancedCount ? "border-cyan-200 bg-cyan-50 text-cyan-700" : "border-slate-200 bg-white text-slate-600 hover:border-cyan-300"}`}
+                className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition sm:min-h-0 ${advancedOpen || activeAdvancedCount ? "border-cyan-200 bg-cyan-50 text-cyan-700" : "border-slate-200 bg-white text-slate-600 hover:border-cyan-300"}`}
               >
                 <SlidersHorizontal size={13} />
                 {zh ? "高级筛选" : "Advanced"}
@@ -670,9 +681,8 @@ const CmdbAssetManagementTab: React.FC<Props> = ({ language = "zh", currentUser,
                 tableRef={assetTableRef}
                 filename="cmdb-assets-devices"
                 language={zh ? "zh" : "en"}
-                disabled={loading}
+                disabled={loading || !!listError}
                 exportData={async () => {
-                  const endpoint = useResourceEndpoint ? "/api/cmdb/resources" : "/api/cmdb/assets";
                   const allAssets = await fetchAllPaginatedItems<AssetRow>(endpoint, buildParams(1, 1000), 1000);
                   return buildCmdbExportData(allAssets, activeColumns.map((column) => ({
                     key: column.key,
@@ -682,33 +692,33 @@ const CmdbAssetManagementTab: React.FC<Props> = ({ language = "zh", currentUser,
                 }}
               />
               {canManageTags && (
-                <button disabled={!selectedIds.length} onClick={() => setTagModalOpen(true)} className="inline-flex items-center gap-1.5 rounded-xl bg-cyan-600 px-3 py-2 text-xs font-semibold text-white shadow-sm hover:bg-cyan-700 disabled:cursor-not-allowed disabled:opacity-40">
+                <button disabled={!selectedIds.length} onClick={() => setTagModalOpen(true)} className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-cyan-600 px-3 py-2 text-xs font-semibold text-white shadow-sm hover:bg-cyan-700 disabled:cursor-not-allowed disabled:opacity-40 sm:min-h-0">
                   <Tag size={13} />{zh ? "编辑标签" : "Edit tags"}{selectedIds.length ? ` (${selectedIds.length})` : ""}
                 </button>
               )}
             </ListToolbar>
             {advancedOpen && (
               <div className="border-b border-slate-100 bg-slate-50/70 px-3.5 py-3">
-                <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7">
-                  <select value={advanced.search_field} onChange={(e) => { setAdvanced((c) => ({ ...c, search_field: e.target.value })); setPage(1); setSelectedIds([]); }} className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-600">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7">
+                  <select value={advanced.search_field} onChange={(e) => { setAdvanced((c) => ({ ...c, search_field: e.target.value })); setPage(1); setSelectedIds([]); }} className="min-h-[40px] w-full min-w-0 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-600 sm:min-h-0">
                     {FIELD_OPTIONS.map(([value, zhL, enL]) => <option key={value} value={value}>{zh ? zhL : enL}</option>)}
                   </select>
-                  <div className="flex rounded-lg border border-slate-200 bg-white p-0.5">
+                  <div className="flex min-h-[40px] rounded-lg border border-slate-200 bg-white p-0.5 sm:min-h-0">
                     {(["fuzzy", "exact"] as const).map((mode) => (
                       <button key={mode} type="button" onClick={() => { setAdvanced((c) => ({ ...c, search_mode: mode })); setPage(1); setSelectedIds([]); }} className={`flex-1 rounded-md px-2 py-1 text-[11px] font-semibold ${advanced.search_mode === mode ? "bg-slate-800 text-white" : "text-slate-500"}`}>
                         {mode === "fuzzy" ? (zh ? "模糊" : "Fuzzy") : (zh ? "精确" : "Exact")}
                       </button>
                     ))}
                   </div>
-                  <select value={advanced.asset_type} onChange={(e) => { setAdvanced((c) => ({ ...c, asset_type: e.target.value })); setPage(1); setSelectedIds([]); }} className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-600">
+                  <select value={advanced.asset_type} onChange={(e) => { setAdvanced((c) => ({ ...c, asset_type: e.target.value })); setPage(1); setSelectedIds([]); }} className="min-h-[40px] w-full min-w-0 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-600 sm:min-h-0">
                     {TYPE_OPTIONS.map(([value, zhL, enL]) => <option key={value} value={value}>{zh ? zhL : enL}</option>)}
                   </select>
-                  <select value={advanced.device_category} onChange={(e) => { setAdvanced((c) => ({ ...c, device_category: e.target.value })); setPage(1); setSelectedIds([]); }} className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-600">
+                  <select value={advanced.device_category} onChange={(e) => { setAdvanced((c) => ({ ...c, device_category: e.target.value })); setPage(1); setSelectedIds([]); }} className="min-h-[40px] w-full min-w-0 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-600 sm:min-h-0">
                     {CATEGORY_OPTIONS.map(([value, zhL, enL]) => <option key={value} value={value}>{zh ? zhL : enL}</option>)}
                   </select>
-                  <input value={advanced.vendor} onChange={(e) => { setAdvanced((c) => ({ ...c, vendor: e.target.value })); }} placeholder={zh ? "厂商" : "Vendor"} className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs outline-none focus:border-cyan-400" />
-                  <input value={advanced.platform} onChange={(e) => { setAdvanced((c) => ({ ...c, platform: e.target.value })); }} placeholder={zh ? "平台" : "Platform"} className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs outline-none focus:border-cyan-400" />
-                  <select value={advanced.lifecycle_status} onChange={(e) => { setAdvanced((c) => ({ ...c, lifecycle_status: e.target.value })); setPage(1); setSelectedIds([]); }} className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-600">
+                  <input value={advanced.vendor} onChange={(e) => { setAdvanced((c) => ({ ...c, vendor: e.target.value })); }} placeholder={zh ? "厂商" : "Vendor"} className="min-h-[40px] w-full min-w-0 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs outline-none focus:border-cyan-400 sm:min-h-0" />
+                  <input value={advanced.platform} onChange={(e) => { setAdvanced((c) => ({ ...c, platform: e.target.value })); }} placeholder={zh ? "平台" : "Platform"} className="min-h-[40px] w-full min-w-0 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs outline-none focus:border-cyan-400 sm:min-h-0" />
+                  <select value={advanced.lifecycle_status} onChange={(e) => { setAdvanced((c) => ({ ...c, lifecycle_status: e.target.value })); setPage(1); setSelectedIds([]); }} className="min-h-[40px] w-full min-w-0 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-600 sm:min-h-0">
                     <option value="all">{zh ? "全部生命周期" : "All lifecycle"}</option>
                     {Object.entries(LIFECYCLE_LABELS).map(([k, v]) => <option key={k} value={k}>{zh ? v[0] : v[1]}</option>)}
                   </select>
@@ -728,6 +738,88 @@ const CmdbAssetManagementTab: React.FC<Props> = ({ language = "zh", currentUser,
               <span className="ml-auto">{total} {zh ? "条" : "items"}</span>
             </div>
             <div className="min-h-0 min-w-0 flex-1 overflow-auto">
+              {isMobile ? (
+                <div className="p-3">
+                  {loading ? (
+                    <div className="py-12 text-center text-xs text-slate-400"><RefreshCw size={18} className="mx-auto mb-2 animate-spin text-cyan-600" />{zh ? "加载中…" : "Loading…"}</div>
+                  ) : listError ? (
+                    <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-8 text-center text-xs text-rose-700">
+                      <p className="break-words">{listError}</p>
+                      <button type="button" className="mt-2 min-h-[36px] rounded-lg border border-rose-200 bg-white px-3 py-1 font-semibold underline" onClick={() => void loadAssets()}>{zh ? "重试" : "Retry"}</button>
+                    </div>
+                  ) : assets.length === 0 ? (
+                    <div className="py-12 text-center text-xs text-slate-400">{zh ? "暂无匹配资产" : "No matching assets"}</div>
+                  ) : (
+                    <>
+                      {canManageTags && (
+                        <label className="mb-2.5 flex min-h-[40px] items-center gap-2 rounded-xl border border-slate-200 bg-slate-50/70 px-3 text-xs font-medium text-slate-600">
+                          <input
+                            type="checkbox"
+                            checked={allPageSelected}
+                            onChange={(e) => setSelectedIds(e.target.checked ? assets.map(rowKeyOf) : [])}
+                            className="h-4 w-4 accent-cyan-600"
+                          />
+                          <span>{zh ? "全选本页资产" : "Select all on page"}</span>
+                          {selectedIds.length > 0 && <span className="ml-auto text-cyan-700">{selectedIds.length} {zh ? "已选" : "selected"}</span>}
+                        </label>
+                      )}
+                      <MobileCardList>
+                        {assets.map((asset) => {
+                          const rk = rowKeyOf(asset);
+                          const checked = selectedIds.includes(rk);
+                          const typeLabel = labelOf(CMDB_ASSET_TYPE_LABELS, asset.asset_type, zh);
+                          const roleText = asset.device_role ? deviceRoleLabel(asset.device_role, zh ? "zh" : "en") : "";
+                          const extraCols = activeColumns.filter((c) => !["hostname", "management_ip", "type_role", "site_name", "status", "tags"].includes(c.key));
+                          return (
+                            <MobileCard
+                              key={rk}
+                              className={checked ? "border-cyan-300 bg-cyan-50/30" : ""}
+                              title={(
+                                <label className="flex min-w-0 items-center gap-2">
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    aria-label={asset.hostname || rk}
+                                    onChange={(e) => setSelectedIds((cur) => (e.target.checked ? [...cur, rk] : cur.filter((id) => id !== rk)))}
+                                    className="h-4 w-4 shrink-0 accent-cyan-600"
+                                  />
+                                  <span className="min-w-0 break-words">{asset.hostname || "—"}</span>
+                                </label>
+                              )}
+                              subtitle={<span className="font-mono">{asset.management_ip || "—"}</span>}
+                              badge={renderCell(asset, "status")}
+                              actions={canWrite && asset.device_id ? (
+                                <button
+                                  type="button"
+                                  disabled={interfaceSyncing}
+                                  onClick={() => void triggerDeviceInterfaceSync(asset)}
+                                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-cyan-200 bg-cyan-50 px-3 text-xs font-semibold text-cyan-700 disabled:opacity-50"
+                                >
+                                  <RefreshCw size={13} className={interfaceSyncing ? "animate-spin" : ""} />
+                                  {zh ? "采集接口" : "Collect interfaces"}
+                                </button>
+                              ) : undefined}
+                            >
+                              {visibleColumns.type_role && (
+                                <MobileCardField label={zh ? "类型 / 角色" : "Type / Role"} value={[typeLabel, roleText].filter(Boolean).join(" · ") || "—"} />
+                              )}
+                              {visibleColumns.site_name && (
+                                <MobileCardField label={zh ? "站点" : "Site"} value={asset.site_name || "—"} />
+                              )}
+                              {extraCols.map((column) => (
+                                <MobileCardField key={column.key} label={zh ? column.zh : column.en} value={renderCell(asset, column.key)} />
+                              ))}
+                              {visibleColumns.tags && filterBusinessTags(asset).length > 0 && (
+                                <div className="pt-1">{renderCell(asset, "tags")}</div>
+                              )}
+                            </MobileCard>
+                          );
+                        })}
+                      </MobileCardList>
+                    </>
+                  )}
+                </div>
+              ) : (
               <table ref={assetTableRef} className="nx-data-table w-full min-w-[760px] text-left text-xs">
                 <thead className="sticky top-0 z-10 bg-slate-50 text-[11px] font-semibold uppercase tracking-wide text-slate-400">
                   <tr>
@@ -741,6 +833,11 @@ const CmdbAssetManagementTab: React.FC<Props> = ({ language = "zh", currentUser,
                 <tbody className="divide-y divide-slate-100">
                   {loading ? (
                     <tr><td colSpan={activeColumns.length + 2} className="py-12 text-center text-slate-400"><RefreshCw size={18} className="mx-auto mb-2 animate-spin text-cyan-600" />{zh ? "加载中…" : "Loading…"}</td></tr>
+                  ) : listError ? (
+                    <tr><td role="alert" colSpan={activeColumns.length + 2} className="py-12 text-center text-rose-700">
+                      {listError}
+                      <button type="button" className="ml-3 underline" onClick={() => void loadAssets()}>{zh ? "重试" : "Retry"}</button>
+                    </td></tr>
                   ) : assets.length === 0 ? (
                     <tr><td colSpan={activeColumns.length + 2} className="py-12 text-center text-slate-400">{zh ? "暂无匹配资产" : "No matching assets"}</td></tr>
                   ) : assets.map((asset) => {
@@ -769,6 +866,7 @@ const CmdbAssetManagementTab: React.FC<Props> = ({ language = "zh", currentUser,
                   })}
                 </tbody>
               </table>
+              )}
             </div>
             <Pagination
               currentPage={page}

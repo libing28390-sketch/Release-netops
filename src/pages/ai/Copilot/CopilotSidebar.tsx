@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Archive, ArchiveRestore, Check, MessageSquare, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Search, Sparkles, Trash2, X } from 'lucide-react';
 import { ActionButton } from '../../../components/ui/ActionIconButton';
+import { useIsMobile } from '../../../hooks/useIsMobile';
 import type { AssistantClarification } from '../../../api/ai';
 
 export interface ChatSession {
@@ -19,6 +20,9 @@ interface CopilotSidebarProps {
   activeSessionId: string;
   collapsed: boolean;
   showArchived: boolean;
+  isMobile?: boolean;
+  mobileOpen?: boolean;
+  onCloseMobile?: () => void;
   onToggleCollapsed: () => void;
   onToggleArchived: () => void;
   onSelectSession: (id: string) => void;
@@ -33,6 +37,9 @@ export const CopilotSidebar: React.FC<CopilotSidebarProps> = ({
   activeSessionId,
   collapsed,
   showArchived,
+  isMobile: isMobileProp,
+  mobileOpen,
+  onCloseMobile,
   onToggleCollapsed,
   onToggleArchived,
   onSelectSession,
@@ -41,10 +48,35 @@ export const CopilotSidebar: React.FC<CopilotSidebarProps> = ({
   onArchiveSession,
   onDeleteSession,
 }) => {
+  const detectedMobile = useIsMobile();
+  const isMobile = isMobileProp ?? detectedMobile;
+  const isMobileOpen = isMobile ? (mobileOpen ?? !collapsed) : false;
+  const effectiveCollapsed = isMobile ? false : collapsed;
+  const closeMobile = () => {
+    setMenuSessionId(null);
+    if (onCloseMobile) onCloseMobile();
+    else if (!collapsed) onToggleCollapsed();
+  };
+
   const [searchTerm, setSearchTerm] = useState('');
   const [menuSessionId, setMenuSessionId] = useState<string | null>(null);
   const [renameSessionId, setRenameSessionId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
+
+  useEffect(() => {
+    if (!isMobile || !isMobileOpen) return undefined;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') closeMobile();
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    const prevOverflow = typeof document !== 'undefined' ? document.body.style.overflow : '';
+    if (typeof document !== 'undefined') document.body.style.overflow = 'hidden';
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown);
+      if (typeof document !== 'undefined') document.body.style.overflow = prevOverflow;
+    };
+  }, [isMobile, isMobileOpen, onCloseMobile, collapsed, onToggleCollapsed]);
+
   const filteredSessions = sessions .filter((session) => (showArchived ? session.status === 'archived' : session.status !== 'archived'))
     .filter((session) => session.title.toLowerCase().includes(searchTerm.trim().toLowerCase()));
   const beginRename = (session: ChatSession) => { setMenuSessionId(null); setRenameSessionId(session.id); setRenameValue(session.title || '新对话'); };
@@ -55,38 +87,69 @@ export const CopilotSidebar: React.FC<CopilotSidebarProps> = ({
       await onDeleteSession(session.id);
     }
   };
-  return (
+  const handleSelectSession = (id: string) => {
+    onSelectSession(id);
+    if (isMobile) closeMobile();
+  };
+  const handleNewSession = () => {
+    onNewSession();
+    if (isMobile) closeMobile();
+  };
+
+  if (isMobile && !isMobileOpen) return null;
+
+  const sidebarContent = (
     <aside
-      className={`${collapsed ? 'w-14' : 'w-64'} shrink-0 min-h-0 bg-[#f9f9f8] dark:bg-gray-900 border-r border-gray-200/70 dark:border-gray-800 flex flex-col h-full select-none transition-[width] duration-200`}
+      data-testid={isMobile ? 'copilot-sidebar-drawer' : undefined}
+      role={isMobile ? 'dialog' : undefined}
+      aria-modal={isMobile ? true : undefined}
+      aria-label={isMobile ? '会话历史' : undefined}
+      className={
+        isMobile
+          ? 'fixed inset-y-0 left-0 z-50 flex h-[100dvh] w-[min(85vw,288px)] flex-col border-r border-gray-200/70 bg-[#f9f9f8] pt-safe pb-safe shadow-2xl select-none dark:border-gray-800 dark:bg-gray-900'
+          : `${effectiveCollapsed ? 'w-14' : 'w-64'} shrink-0 min-h-0 bg-[#f9f9f8] dark:bg-gray-900 border-r border-gray-200/70 dark:border-gray-800 flex flex-col h-full select-none transition-[width] duration-200`
+      }
     >
-      <div className={`${collapsed ? 'p-2' : 'p-3.5'} space-y-3`}>
-        <div className={`flex items-center ${collapsed ? 'justify-center' : 'justify-between'} px-1`}>
+      <div className={`${effectiveCollapsed ? 'p-2' : 'p-3.5'} space-y-3`}>
+        <div className={`flex items-center ${effectiveCollapsed ? 'justify-center' : 'justify-between'} px-1`}>
           <div className="flex items-center gap-2 min-w-0">
             <div className="w-7 h-7 rounded-lg bg-indigo-600 flex items-center justify-center text-white shadow-sm shrink-0"> <Sparkles className="w-3.5 h-3.5" /> </div>
-            {!collapsed && <span className="font-bold text-gray-900 dark:text-white text-sm tracking-tight truncate">Nexora Copilot</span>}
+            {!effectiveCollapsed && <span className="font-bold text-gray-900 dark:text-white text-sm tracking-tight truncate">Nexora Copilot</span>}
           </div>
-          {!collapsed && (
-            <button
-              type="button"
-              onClick={onToggleCollapsed}
-              className="p-1.5 rounded-lg text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 hover:bg-gray-200/60 dark:hover:bg-gray-800 transition"
-              title="折叠侧栏"
-              aria-label="折叠侧栏"
-            >
-              <PanelLeftClose className="w-4 h-4" />
-            </button>
+          {!effectiveCollapsed && (
+            isMobile ? (
+              <button
+                type="button"
+                onClick={closeMobile}
+                className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg text-gray-500 transition hover:bg-gray-200/60 hover:text-gray-700 dark:hover:bg-gray-800 dark:hover:text-gray-200"
+                title="关闭会话列表"
+                aria-label="关闭会话列表"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onToggleCollapsed}
+                className="p-1.5 rounded-lg text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 hover:bg-gray-200/60 dark:hover:bg-gray-800 transition"
+                title="折叠侧栏"
+                aria-label="折叠侧栏"
+              >
+                <PanelLeftClose className="w-4 h-4" />
+              </button>
+            )
           )}
         </div>
         <button
           type="button"
-          onClick={onNewSession}
-          className={`${collapsed ? 'w-10 h-10 mx-auto' : 'w-full py-2 px-3'} bg-white dark:bg-gray-800 hover:bg-gray-100 dark:hover:bg-gray-700/80 text-gray-800 dark:text-gray-100 border border-gray-200/80 dark:border-gray-700 rounded-xl font-medium text-xs flex items-center justify-center gap-2 shadow-xs transition`}
+          onClick={handleNewSession}
+          className={`${effectiveCollapsed ? 'w-10 h-10 mx-auto' : isMobile ? 'min-h-[44px] w-full py-2.5 px-3' : 'w-full py-2 px-3'} bg-white dark:bg-gray-800 hover:bg-gray-100 dark:hover:bg-gray-700/80 text-gray-800 dark:text-gray-100 border border-gray-200/80 dark:border-gray-700 rounded-xl font-medium text-xs flex items-center justify-center gap-2 shadow-xs transition`}
           title="新建对话"
         >
           <Plus className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-          {!collapsed && <span>新建对话</span>}
+          {!effectiveCollapsed && <span>新建对话</span>}
         </button>
-        {collapsed && (
+        {effectiveCollapsed && (
           <button
             type="button"
             onClick={onToggleCollapsed}
@@ -97,7 +160,7 @@ export const CopilotSidebar: React.FC<CopilotSidebarProps> = ({
             <PanelLeftOpen className="w-4 h-4" />
           </button>
         )}
-        {!collapsed && (
+        {!effectiveCollapsed && (
           <div className="relative">
             <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-gray-400" />
             <input
@@ -110,7 +173,7 @@ export const CopilotSidebar: React.FC<CopilotSidebarProps> = ({
           </div>
         )}
       </div>
-      {!collapsed && (
+      {!effectiveCollapsed && (
         <div className="px-3 pb-2 flex items-center justify-between text-[11px]">
           <span className="font-semibold text-gray-400">{showArchived ? '已归档' : '最近'}</span>
           <button type="button" onClick={onToggleArchived} className="text-gray-500 hover:text-indigo-600 dark:hover:text-indigo-300 transition" >
@@ -118,14 +181,14 @@ export const CopilotSidebar: React.FC<CopilotSidebarProps> = ({
           </button>
         </div>
       )}
-      <div className="min-h-0 flex-1 overflow-y-auto px-2 space-y-3 text-xs">
-        {collapsed ? (
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 space-y-3 text-xs">
+        {effectiveCollapsed ? (
           <div className="space-y-1 pt-1">
             {filteredSessions.slice(0, 8).map((session) => (
               <button
                 type="button"
                 key={session.id}
-                onClick={() => onSelectSession(session.id)}
+                onClick={() => handleSelectSession(session.id)}
                 className={`w-10 h-10 mx-auto rounded-xl flex items-center justify-center transition ${session.id === activeSessionId ? 'bg-gray-200/80 dark:bg-gray-800 text-indigo-600' : 'text-gray-400 hover:bg-gray-200/50 dark:hover:bg-gray-800/50'}`}
                 title={session.title || '新对话'}
                 aria-label={session.title || '新对话'}
@@ -146,8 +209,8 @@ export const CopilotSidebar: React.FC<CopilotSidebarProps> = ({
                 return (
                   <div key={session.id} className="relative">
                     <div
-                      onClick={() => onSelectSession(session.id)}
-                      className={`group px-3 py-2 rounded-xl cursor-pointer transition flex items-center gap-2 ${isActive ? 'bg-gray-200/70 dark:bg-gray-800 font-semibold text-gray-900 dark:text-white' : 'text-gray-600 dark:text-gray-400 hover:bg-gray-200/40 dark:hover:bg-gray-800/40'}`}
+                      onClick={() => handleSelectSession(session.id)}
+                      className={`group ${isMobile ? 'min-h-[44px]' : ''} px-3 py-2 rounded-xl cursor-pointer transition flex items-center gap-2 ${isActive ? 'bg-gray-200/70 dark:bg-gray-800 font-semibold text-gray-900 dark:text-white' : 'text-gray-600 dark:text-gray-400 hover:bg-gray-200/40 dark:hover:bg-gray-800/40'}`}
                     >
                       <MessageSquare className={`w-3.5 h-3.5 flex-shrink-0 ${isActive ? 'text-indigo-600 dark:text-indigo-400' : 'text-gray-400'}`} />
                       {isRenaming ? (
@@ -173,7 +236,11 @@ export const CopilotSidebar: React.FC<CopilotSidebarProps> = ({
                         <button
                           type="button"
                           onClick={(event) => { event.stopPropagation(); setMenuSessionId(isMenuOpen ? null : session.id); }}
-                          className={`p-1 rounded text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 hover:bg-gray-300/70 dark:hover:bg-gray-700 transition ${isMenuOpen ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'}`}
+                          className={`rounded text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 hover:bg-gray-300/70 dark:hover:bg-gray-700 transition ${
+                            isMobile
+                              ? 'flex min-h-[36px] min-w-[36px] items-center justify-center opacity-100'
+                              : `p-1 ${isMenuOpen ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'}`
+                          }`}
                           title="会话操作"
                           aria-label="会话操作"
                         >
@@ -207,5 +274,21 @@ export const CopilotSidebar: React.FC<CopilotSidebarProps> = ({
       </div>
     </aside>
   );
+
+  if (isMobile) {
+    return (
+      <>
+        <div
+          data-testid="copilot-sidebar-backdrop"
+          aria-hidden="true"
+          className="fixed inset-0 z-[45] bg-black/40"
+          onClick={closeMobile}
+        />
+        {sidebarContent}
+      </>
+    );
+  }
+
+  return sidebarContent;
 };
 

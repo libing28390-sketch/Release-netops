@@ -143,7 +143,7 @@ const UserAssetScopeEditor: React.FC<UserAssetScopeEditorProps> = ({ userId, isZ
     setSaved(false);
   };
   return (
-    <fieldset className="rounded-xl border border-black/10 bg-slate-50/60 p-4">
+    <fieldset className="rounded-xl border border-black/10 bg-slate-50/60 p-3 sm:p-4">
       <legend className="px-1 text-xs font-semibold text-black/60">{isZh ? '资产与 Copilot 设备范围' : 'Asset and Copilot device scope'}</legend>
       <p className="mb-3 text-[11px] text-black/50">
         {isZh ? '此设置限制该账号可查看的资产和 Copilot 可查询的设备；其他资源授权保持不变。' : 'This limits visible assets and devices available to Copilot. Other resource scopes are preserved.'}
@@ -157,28 +157,28 @@ const UserAssetScopeEditor: React.FC<UserAssetScopeEditorProps> = ({ userId, isZ
       ) : (
         <>
           <div className="space-y-2">
-            <label className="flex items-start gap-2 text-xs text-black/75">
+            <label className="flex min-h-[40px] cursor-pointer items-center gap-2.5 text-xs text-black/75 sm:min-h-0 sm:items-start sm:gap-2">
               <input type="radio" name={`asset-scope-${userId}`} checked={mode === 'all'} onChange={() => { setMode('all'); setSaved(false); }} />
               <span>{isZh ? '全部所属租户站点' : 'All sites in the user’s tenant'}</span>
             </label>
-            <label className="flex items-start gap-2 text-xs text-black/75">
+            <label className="flex min-h-[40px] cursor-pointer items-center gap-2.5 text-xs text-black/75 sm:min-h-0 sm:items-start sm:gap-2">
               <input type="radio" name={`asset-scope-${userId}`} checked={mode === 'sites'} onChange={() => { setMode('sites'); setSaved(false); }} />
               <span>{isZh ? '限定到指定站点' : 'Limit to selected sites'}</span>
             </label>
             {mode === 'sites' && (
-              <div className="ml-6 max-h-36 space-y-1 overflow-y-auto rounded-lg border border-black/10 bg-white p-2">
+              <div className="ml-0 max-h-44 space-y-1 overflow-y-auto rounded-lg border border-black/10 bg-white p-2 sm:ml-6 sm:max-h-36">
                 {relevantSites.length === 0 ? (
                   <p className="px-2 py-1 text-xs text-black/40">{isZh ? '没有可授权的站点' : 'No sites available'}</p>
                 ) : relevantSites.map((site) => (
-                  <label key={site.id} className="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-xs hover:bg-black/[0.03]">
+                  <label key={site.id} className="flex min-h-[40px] cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-xs hover:bg-black/[0.03] sm:min-h-0">
                     <input type="checkbox" checked={selectedSiteIds.includes(site.id)} onChange={(event) => toggleSite(site.id, event.target.checked)} />
-                    <span>{site.site_name}</span>
-                    <span className="ml-auto text-[10px] text-black/40">{site.site_code}</span>
+                    <span className="min-w-0 break-words">{site.site_name}</span>
+                    <span className="ml-auto shrink-0 break-all text-[10px] text-black/40">{site.site_code}</span>
                   </label>
                 ))}
               </div>
             )}
-            <label className="flex items-start gap-2 text-xs text-black/75">
+            <label className="flex min-h-[40px] cursor-pointer items-center gap-2.5 text-xs text-black/75 sm:min-h-0 sm:items-start sm:gap-2">
               <input type="radio" name={`asset-scope-${userId}`} checked={mode === 'none'} onChange={() => { setMode('none'); setSaved(false); }} />
               <span>{isZh ? '不开放资产查看' : 'No asset access'}</span>
             </label>
@@ -190,7 +190,7 @@ const UserAssetScopeEditor: React.FC<UserAssetScopeEditorProps> = ({ userId, isZ
               type="button"
               onClick={() => void save()}
               disabled={saving || loading || unsupported}
-              className="rounded-lg bg-slate-900 px-3 py-2 text-xs font-medium text-white transition hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-45"
+              className="min-h-[40px] w-full rounded-lg bg-slate-900 px-3 py-2 text-xs font-medium text-white transition hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-45 sm:min-h-0 sm:w-auto"
             >
               {saving ? (isZh ? '保存中…' : 'Saving…') : (isZh ? '保存资产范围' : 'Save asset scope')}
             </button>

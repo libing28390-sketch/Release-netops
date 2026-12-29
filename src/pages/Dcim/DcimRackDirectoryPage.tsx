@@ -15,6 +15,8 @@ import type { RackImportPreviewRow } from '../RackManagement/components/RackImpo
 import { QuickRoomCreateModal } from '../RackManagement/components/QuickRoomCreateModal';
 import { RackFormModal } from './RackFormModal';
 import { CrudModal } from '../../components/ui/CrudModal';
+import { MobileCard, MobileCardField, MobileCardList } from '../../components/ui/MobileCardList';
+import { useIsMobile } from '../../hooks/useIsMobile';
 import { lazyWithRetry } from '../../utils/lazyWithRetry';
 
 const FruPreview = lazyWithRetry(() => import('./FruPreview'));
@@ -97,6 +99,7 @@ export const DcimRackDirectoryPage: React.FC<DcimRackDirectoryPageProps> = ({
   onNavigateDcim,
 }) => {
   const zh = language === 'zh';
+  const isMobile = useIsMobile();
   // If a specific rackId route is active (/dcim/racks/:rackId, /elevation, /scene),
   // delegate to existing RackManagementTab in single-rack DCIM mode.
   const isSingleRackRoute = Boolean(initialRackId && initialSubView !== 'directory');
@@ -522,6 +525,79 @@ export const DcimRackDirectoryPage: React.FC<DcimRackDirectoryPageProps> = ({
           <div className="py-16 text-center text-xs" style={{ color: 'var(--muted-text)' }}> {zh ? '正在加载机柜目录...' : 'Loading racks...'} </div>
         ) : displayedRacks.length === 0 ? (
           <div className="py-16 text-center text-xs" style={{ color: 'var(--muted-text)' }}> {zh ? '当前筛选条件下没有匹配的机柜' : 'No racks match the current filters'} </div>
+        ) : viewMode === 'table' && isMobile ? (
+          <div className="p-3" data-testid="dcim-racks-mobile-list">
+            <MobileCardList>
+              {displayedRacks.map((rack) => {
+                const isLocated = Boolean(rack.location_id);
+                const locObj = rack.location_id ? locationById.get(rack.location_id) : undefined;
+                const siteText = (rack.site_id && siteNameById.get(rack.site_id)) || rack.site_name || rack.site_label || '—';
+                const roomText = locObj?.name || rack.room_name || rack.room || (zh ? '未分配机房' : 'Unassigned');
+                const power = getPowerSummary(rack, zh);
+                return (
+                  <MobileCard
+                    key={rack.id}
+                    title={rack.name}
+                    subtitle={`${siteText} · ${roomText}${rack.row ? ` · ${rack.row}` : ''}`}
+                    badge={
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                          isLocated
+                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                        }`}
+                      >
+                        {isLocated ? (zh ? '已定位' : 'Located') : zh ? '待定位' : 'Unlocated'}
+                      </span>
+                    }
+                    actions={
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => openRackElevation(rack)}
+                          className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1 rounded-lg bg-cyan-600 px-2.5 text-xs font-semibold text-white hover:bg-cyan-700"
+                        >
+                          <Columns3 size={13} />
+                          {zh ? '2D 面板' : '2D Panel'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openRackScene(rack)}
+                          className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1 rounded-lg border px-2.5 text-xs font-semibold"
+                          style={{ borderColor: 'var(--card-border)', color: 'var(--body-text)' }}
+                        >
+                          <Box size={13} />
+                          {zh ? '3D' : '3D'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openEditRackModal(rack)}
+                          aria-label={zh ? `编辑机柜 ${rack.name}` : `Edit rack ${rack.name}`}
+                          className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg border"
+                          style={{ borderColor: 'var(--card-border)', color: 'var(--muted-text)' }}
+                        >
+                          <Pencil size={14} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openDeleteRackModal(rack)}
+                          aria-label={zh ? `删除机柜 ${rack.name}` : `Delete rack ${rack.name}`}
+                          className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg border"
+                          style={{ borderColor: 'var(--card-border)', color: 'var(--muted-text)' }}
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </>
+                    }
+                  >
+                    <MobileCardField label={zh ? '设备数' : 'Devices'} value={rack.device_count ?? 0} />
+                    <MobileCardField label={zh ? 'U位 (总/已用/剩)' : 'U (Total/Used/Free)'} value={`${rack.total_u} / ${rack.used_u} / ${rack.available_u} (${formatUtilPct(rack.u_utilization_pct, rack.total_u)})`} />
+                    <MobileCardField label={zh ? '额定功耗 / 规格' : 'Power / Spec'} value={`${power.primary} · ${rack.width_mm || 600}×${rack.depth_mm || 1000}mm`} />
+                  </MobileCard>
+                );
+              })}
+            </MobileCardList>
+          </div>
         ) : viewMode === 'table' ? (
           <div className="overflow-x-auto">
             <table className="w-full min-w-[920px] border-collapse text-left text-xs">
@@ -833,7 +909,7 @@ export const DcimRackDirectoryPage: React.FC<DcimRackDirectoryPageProps> = ({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md space-y-3 rounded-2xl border p-5 shadow-2xl"
+            className="max-h-[92dvh] w-full max-w-md space-y-3 overflow-y-auto rounded-2xl border p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] shadow-2xl"
             style={{ background: 'var(--card-bg)', borderColor: 'var(--card-border)' }}
           >
             <h3 className="text-base font-bold" style={{ color: 'var(--heading-text)' }}>

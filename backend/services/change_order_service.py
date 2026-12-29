@@ -6,9 +6,15 @@ Example: BG202603280001
 import json
 import hashlib
 import os
+import re
 import uuid
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 from database import PROJECT_ROOT
+
+_CHANGE_WINDOW_TIMEZONE = ZoneInfo('Asia/Shanghai')
+_DATE_ONLY_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
+_MINUTE_PRECISION_RE = re.compile(r'^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?:[zZ]|[+-]\d{2}:?\d{2})?$')
 
 def normalize_control_sheet_identity(value: dict | None) -> dict:
     """Return the control sheet with canonical, ID-based person references.
@@ -121,23 +127,88 @@ def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace('+00:00', 'Z')
 # Alias used by bookmark / template helpers
 _now = _utc_now_iso
-_CONTROL_SHEET_IMPLEMENTER_ID_SQL = ( "COALESCE(NULLIF(control_sheet_json::jsonb #>> '{implementer,id}', ''), "  "NULLIF(control_sheet_json::jsonb ->> 'implementer_id', ''), '')")
+_SAFE_CONTROL_SHEET_JSONB_SQL = (
+    "(CASE WHEN NULLIF(btrim(control_sheet_json), '') IS NOT NULL "
+    "AND left(btrim(control_sheet_json), 1) = '{' "
+    "THEN control_sheet_json::jsonb ELSE '{}'::jsonb END)"
+)
+_CONTROL_SHEET_IMPLEMENTER_ID_SQL = (
+    f"COALESCE(NULLIF({_SAFE_CONTROL_SHEET_JSONB_SQL} #>> '{{implementer,id}}', ''), "
+    f"NULLIF({_SAFE_CONTROL_SHEET_JSONB_SQL} ->> 'implementer_id', ''), '')"
+)
 _CONTROL_SHEET_IMPLEMENTER_USERNAME_SQL = (
-    "COALESCE(NULLIF(control_sheet_json::jsonb #>> '{implementer,username}', ''), "
-    "NULLIF(control_sheet_json::jsonb ->> 'implementer_username', ''), '')"
+    f"COALESCE(NULLIF({_SAFE_CONTROL_SHEET_JSONB_SQL} #>> '{{implementer,username}}', ''), "
+    f"NULLIF({_SAFE_CONTROL_SHEET_JSONB_SQL} ->> 'implementer_username', ''), '')"
 )
 _CONTROL_SHEET_BUSINESS_CONFIRMER_ID_SQL = (
-    "COALESCE(NULLIF(control_sheet_json::jsonb #>> '{business_confirmer,id}', ''), "
-    "NULLIF(control_sheet_json::jsonb #>> '{business_verifier,id}', ''), "
-    "NULLIF(control_sheet_json::jsonb ->> 'business_confirmer_id', ''), "
-    "NULLIF(control_sheet_json::jsonb ->> 'business_verifier_id', ''), '')"
+    f"COALESCE(NULLIF({_SAFE_CONTROL_SHEET_JSONB_SQL} #>> '{{business_confirmer,id}}', ''), "
+    f"NULLIF({_SAFE_CONTROL_SHEET_JSONB_SQL} #>> '{{business_verifier,id}}', ''), "
+    f"NULLIF({_SAFE_CONTROL_SHEET_JSONB_SQL} ->> 'business_confirmer_id', ''), "
+    f"NULLIF({_SAFE_CONTROL_SHEET_JSONB_SQL} ->> 'business_verifier_id', ''), '')"
 )
 _CONTROL_SHEET_BUSINESS_CONFIRMER_USERNAME_SQL = (
-    "COALESCE(NULLIF(control_sheet_json::jsonb #>> '{business_confirmer,username}', ''), "
-    "NULLIF(control_sheet_json::jsonb #>> '{business_verifier,username}', ''), "
-    "NULLIF(control_sheet_json::jsonb ->> 'business_confirmer_username', ''), "
-    "NULLIF(control_sheet_json::jsonb ->> 'business_verifier_username', ''), '')"
+    f"COALESCE(NULLIF({_SAFE_CONTROL_SHEET_JSONB_SQL} #>> '{{business_confirmer,username}}', ''), "
+    f"NULLIF({_SAFE_CONTROL_SHEET_JSONB_SQL} #>> '{{business_verifier,username}}', ''), "
+    f"NULLIF({_SAFE_CONTROL_SHEET_JSONB_SQL} ->> 'business_confirmer_username', ''), "
+    f"NULLIF({_SAFE_CONTROL_SHEET_JSONB_SQL} ->> 'business_verifier_username', ''), '')"
 )
+_CONTROL_SHEET_CO_REVIEWER_USERNAME_SQL = (
+    f"COALESCE(NULLIF({_SAFE_CONTROL_SHEET_JSONB_SQL} #>> '{{co_reviewer,username}}', ''), "
+    f"{_SAFE_CONTROL_SHEET_JSONB_SQL} ->> 'co_reviewer_username', '')"
+)
+
+
+_SUMMARY_LIST_COLUMNS = (
+    "id, order_number, title, order_type, priority, status, "
+    "requester_id, requester_username, approver_id, approver_username, "
+    "initial_reviewer_id, initial_reviewer_username, "
+    "final_approver_id, final_approver_username, "
+    "assigned_initial_reviewer_id, assigned_initial_reviewer_username, "
+    "assigned_final_approver_id, assigned_final_approver_username, "
+    "risk_level, scheduled_start, scheduled_end, actual_start, actual_end, "
+    "created_at, updated_at, tenant_id, incident_id, authorization_exempt, control_sheet_json"
+)
+
+
+def _normalize_filter_bound_to_utc(value: str, *, is_upper: bool, naive_tz=timezone.utc) -> str:
+    """Normalize a date/datetime filter bound into canonical UTC ISO ``...Z`` text."""
+    raw = str(value or '').strip()
+    if not raw:
+        return ''
+    if _DATE_ONLY_RE.fullmatch(raw):
+        try:
+            parsed = datetime.fromisoformat(raw)
+        except ValueError as exc:
+            raise ValueError(f'Invalid datetime filter: {raw}') from exc
+        if is_upper:
+            parsed = parsed.replace(hour=23, minute=59, second=59, microsecond=0)
+        else:
+            parsed = parsed.replace(hour=0, minute=0, second=0, microsecond=0)
+        return parsed.replace(tzinfo=naive_tz).astimezone(timezone.utc).isoformat().replace('+00:00', 'Z')
+    is_minute_precision = bool(_MINUTE_PRECISION_RE.fullmatch(raw))
+    try:
+        parsed = datetime.fromisoformat(raw.replace('Z', '+00:00').replace('z', '+00:00'))
+    except ValueError as exc:
+        raise ValueError(f'Invalid datetime filter: {raw}') from exc
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=naive_tz)
+    if is_minute_precision and is_upper:
+        parsed = parsed.replace(second=59, microsecond=0)
+    else:
+        parsed = parsed.replace(microsecond=0)
+    return parsed.astimezone(timezone.utc).isoformat().replace('+00:00', 'Z')
+
+
+def _scheduled_col_as_timestamptz_sql(column: str) -> str:
+    # Avoid '?' inside SQL regexes because _PgCursor._adapt rewrites '?' to '%s'.
+    return (
+        "(CASE "
+        f"WHEN btrim({column}) ~ '^[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}[T ][0-9]{{2}}:[0-9]{{2}}(:[0-9]{{2}}([.][0-9]+){{0,1}}){{0,1}}([zZ]|[+-][0-9]{{2}}:{{0,1}}[0-9]{{2}})$' "
+        f"THEN btrim({column})::timestamptz "
+        f"WHEN btrim({column}) ~ '^[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}[T ][0-9]{{2}}:[0-9]{{2}}(:[0-9]{{2}}([.][0-9]+){{0,1}}){{0,1}}$' "
+        f"THEN (replace(btrim({column}), ' ', 'T')::timestamp AT TIME ZONE 'Asia/Shanghai') "
+        "ELSE NULL END)"
+    )
 
 def _today_str() -> str:
     return datetime.now(timezone.utc).strftime('%Y%m%d')
@@ -275,7 +346,7 @@ def update_change_order(conn, order_id: str, updates: dict, *, commit: bool = Tr
         conn.commit()
     return get_change_order(conn, order_id)
 
-def get_change_order(conn, order_id: str) -> dict | None:
+def get_change_order(conn, order_id: str, *, include_attachment_hashes: bool = True) -> dict | None:
     row = conn.execute("SELECT * FROM change_orders WHERE id = ?", (order_id,)).fetchone()
     if not row:
         return None
@@ -288,7 +359,9 @@ def get_change_order(conn, order_id: str) -> dict | None:
     order['control_sheet_attachments'] = []
     for attachment_row in attachments_rows:
         attachment = dict(attachment_row)
-        attachment['sha256'] = _control_sheet_attachment_sha256(attachment.pop('file_path', ''))
+        file_path = attachment.pop('file_path', '')
+        if include_attachment_hashes:
+            attachment['sha256'] = _control_sheet_attachment_sha256(file_path)
         order['control_sheet_attachments'].append(attachment)
     # Add control_sheet_missing banner for historical/completed orders that
     # have no control_sheet data (e.g. rows created before the feature was
@@ -304,8 +377,8 @@ def get_change_order(conn, order_id: str) -> dict | None:
     return order
 
 def _result_review_todo_sql(user_id: str, username: str) -> tuple[str, list[str]]:
-    reviewer_id = "COALESCE(NULLIF(control_sheet_json::jsonb #>> '{co_reviewer,id}', ''), control_sheet_json::jsonb ->> 'co_reviewer_id', '')"
-    reviewer_name = "COALESCE(NULLIF(control_sheet_json::jsonb #>> '{co_reviewer,username}', ''), control_sheet_json::jsonb ->> 'co_reviewer_username', '')"
+    reviewer_id = f"COALESCE(NULLIF({_SAFE_CONTROL_SHEET_JSONB_SQL} #>> '{{co_reviewer,id}}', ''), {_SAFE_CONTROL_SHEET_JSONB_SQL} ->> 'co_reviewer_id', '')"
+    reviewer_name = _CONTROL_SHEET_CO_REVIEWER_USERNAME_SQL
     initial_id = "COALESCE(NULLIF(initial_reviewer_id, ''), assigned_initial_reviewer_id, '')"
     initial_name = "COALESCE(NULLIF(initial_reviewer_username, ''), assigned_initial_reviewer_username, '')"
     return (
@@ -337,70 +410,32 @@ def _build_group_todo_conditions(groups: set[str], exclude_requester: str = '') 
         conditions.append("1=0")
     return conditions, params
 
-def list_change_orders(conn, *, page: int = 1, page_size: int = 20,
-                       status: str = '', priority: str = '',
-                       search: str = '', requester: str = '',
-                       assignee: str = '',
-                       bookmarked_by: str = '',
-                       my_todo: str = '',
-                       group_todo: str = '',
-                       my_participated: str = '',
-                       my_drafts: str = '',
-                       order_type: str = '',
-                       created_from: str = '',
-                       created_to: str = '',
-                       completed_from: str = '',
-                       completed_to: str = '',
-                       scheduled_from: str = '',
-                       scheduled_to: str = '',
-                       exclude_requester: str = '',
-                       my_todo_kind: str = '',
-                       my_todo_user_id: str = '',
-                       tenant_id: str = '',
-                       requester_id: str = '') -> tuple[list[dict], int]:
-    """List change orders with optional filters.
-
-    View Filter Semantics (Property 6 contract — design.md §View Filter Semantics):
-
-    ``my_drafts=U``
-        Returns only rows where ``requester_username == U AND status == 'draft'``.
-        This is a **strict** filter: no other statuses are included.
-
-        **Rejected rows (status == 'rejected') do NOT appear here.**
-        They belong in ``my_todo`` under the ``follow_up`` bucket
-        (``requester_username == U AND status == 'rejected'``).
-        Callers that want to show a user their rejected orders must use
-        ``my_todo`` (optionally filtered by ``my_todo_kind='modify'``).
-
-    ``my_todo=U``
-        Returns rows partitioned into three buckets, each annotated with a
-        ``todo_kind`` label:
-
-        * ``review``   — ``assigned_initial_reviewer_username == U AND status == 'initial_review' AND requester_username != U``
-                         OR ``assigned_final_approver_username == U AND status == 'final_review' AND requester_username != U``
-        * ``implement`` — explicit control-sheet implementer (or requester for legacy orders
-                          with no implementer) in an implementation status
-        * ``business_verification`` — explicit business confirmer (or requester when no
-                                      confirmer is configured) during implementation/rollback
-        * ``modify``   — ``requester_username == U AND status IN ('draft', 'rejected')``
-
-        The ``review`` bucket excludes rows where the requester is the same as
-        the reviewer (dual-role orders are rejected at creation time by
-        ``_validate_assignment_rules``; this exclusion is a belt-and-suspenders
-        guard for any historical data).
-
-    ``group_todo=G``
-        Returns unassigned work items for permission group(s) ``G``:
-
-        * ``initial_reviewer ∈ G`` → ``status == 'initial_review' AND (assigned_initial_reviewer_id IS NULL OR == '')``
-        * ``final_approver ∈ G``   → ``status == 'final_review'   AND (assigned_final_approver_id   IS NULL OR == '')``
-
-        Rows where ``requester_username == exclude_requester`` are excluded so
-        that a user does not see their own orders in the group queue.
-
-        The SQL fragment is produced by ``_build_group_todo_conditions`` and is
-        shared with ``get_summary`` to keep both in lock-step.
-    """
+def _build_list_where(
+    *,
+    status: str = '',
+    priority: str = '',
+    search: str = '',
+    requester: str = '',
+    assignee: str = '',
+    bookmarked_by: str = '',
+    my_todo: str = '',
+    group_todo: str = '',
+    my_participated: str = '',
+    my_drafts: str = '',
+    order_type: str = '',
+    created_from: str = '',
+    created_to: str = '',
+    completed_from: str = '',
+    completed_to: str = '',
+    scheduled_from: str = '',
+    scheduled_to: str = '',
+    exclude_requester: str = '',
+    my_todo_kind: str = '',
+    my_todo_user_id: str = '',
+    tenant_id: str = '',
+    requester_id: str = '',
+) -> tuple[str, list]:
+    """Build the WHERE clause and bound params shared by list and summary queries."""
     conditions = []
     params = []
     if tenant_id:
@@ -435,7 +470,7 @@ def list_change_orders(conn, *, page: int = 1, page_size: int = 20,
             " OR initial_reviewer_username = ?"
             " OR final_approver_username = ?"
             " OR approver_username = ?"
-            " OR COALESCE(NULLIF(control_sheet_json::jsonb #>> '{co_reviewer,username}', ''), control_sheet_json::jsonb ->> 'co_reviewer_username', '') = ?"
+            f" OR {_CONTROL_SHEET_CO_REVIEWER_USERNAME_SQL} = ?"
             ")"
         )
         params.extend([my_participated] * 7)
@@ -451,7 +486,7 @@ def list_change_orders(conn, *, page: int = 1, page_size: int = 20,
         elif my_todo_kind == 'implement':
             # Explicit implementers own the operational queue. Historical
             # orders without an implementer retain the requester fallback.
-            conditions.append( "(status IN ('approved', 'implementing', 'executing', 'failed', 'rollback_in_progress') AND "  + implementer_todo_sql  + ")")
+            conditions.append("(status IN ('approved', 'implementing', 'executing', 'failed', 'rollback_in_progress') AND " + implementer_todo_sql + ")")
             params.extend(implementer_todo_params)
         elif my_todo_kind == 'personal':
             conditions.append(
@@ -511,52 +546,158 @@ def list_change_orders(conn, *, page: int = 1, page_size: int = 20,
     if bookmarked_by:
         conditions.append("id IN (SELECT order_id FROM change_order_bookmarks WHERE user_id = ?)")
         params.append(bookmarked_by)
-    if search:
-        conditions.append("(order_number LIKE ? OR title LIKE ? OR description LIKE ?)")
-        like = f"%{search}%"
+    norm_search = search.strip() if search else ''
+    if norm_search:
+        escaped = norm_search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        conditions.append(
+            "(order_number ILIKE ? ESCAPE '\\' OR title ILIKE ? ESCAPE '\\' OR description ILIKE ? ESCAPE '\\')"
+        )
+        like = f"%{escaped}%"
         params.extend([like, like, like])
     if order_type:
         conditions.append("order_type = ?")
         params.append(order_type)
     if created_from:
         conditions.append("created_at >= ?")
-        params.append(created_from)
+        params.append(_normalize_filter_bound_to_utc(created_from, is_upper=False))
     if created_to:
         conditions.append("created_at <= ?")
-        params.append(created_to)
+        params.append(_normalize_filter_bound_to_utc(created_to, is_upper=True))
     if completed_from:
         conditions.append("actual_end >= ?")
-        params.append(completed_from)
+        params.append(_normalize_filter_bound_to_utc(completed_from, is_upper=False))
     if completed_to:
         conditions.append("actual_end <= ?")
-        params.append(completed_to)
+        params.append(_normalize_filter_bound_to_utc(completed_to, is_upper=True))
     if scheduled_from:
-        conditions.append("scheduled_start >= ?")
-        params.append(scheduled_from)
+        bound = _normalize_filter_bound_to_utc(scheduled_from, is_upper=False, naive_tz=_CHANGE_WINDOW_TIMEZONE)
+        conditions.append(f"{_scheduled_col_as_timestamptz_sql('scheduled_start')} >= ?::timestamptz")
+        params.append(bound)
     if scheduled_to:
-        conditions.append("scheduled_end <= ?")
-        params.append(scheduled_to)
+        bound = _normalize_filter_bound_to_utc(scheduled_to, is_upper=True, naive_tz=_CHANGE_WINDOW_TIMEZONE)
+        conditions.append(f"{_scheduled_col_as_timestamptz_sql('scheduled_end')} <= ?::timestamptz")
+        params.append(bound)
     where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+    return where, params
+
+
+def list_change_orders(conn, *, page: int = 1, page_size: int = 20,
+                       status: str = '', priority: str = '',
+                       search: str = '', requester: str = '',
+                       assignee: str = '',
+                       bookmarked_by: str = '',
+                       my_todo: str = '',
+                       group_todo: str = '',
+                       my_participated: str = '',
+                       my_drafts: str = '',
+                       order_type: str = '',
+                       created_from: str = '',
+                       created_to: str = '',
+                       completed_from: str = '',
+                       completed_to: str = '',
+                       scheduled_from: str = '',
+                       scheduled_to: str = '',
+                       exclude_requester: str = '',
+                       my_todo_kind: str = '',
+                       my_todo_user_id: str = '',
+                       tenant_id: str = '',
+                       requester_id: str = '',
+                       summary_only: bool = False) -> tuple[list[dict], int]:
+    """List change orders with optional filters.
+
+    View Filter Semantics (Property 6 contract — design.md §View Filter Semantics):
+
+    ``my_drafts=U``
+        Returns only rows where ``requester_username == U AND status == 'draft'``.
+        This is a **strict** filter: no other statuses are included.
+
+        **Rejected rows (status == 'rejected') do NOT appear here.**
+        They belong in ``my_todo`` under the ``follow_up`` bucket
+        (``requester_username == U AND status == 'rejected'``).
+        Callers that want to show a user their rejected orders must use
+        ``my_todo`` (optionally filtered by ``my_todo_kind='modify'``).
+
+    ``my_todo=U``
+        Returns rows partitioned into three buckets, each annotated with a
+        ``todo_kind`` label:
+
+        * ``review``   — ``assigned_initial_reviewer_username == U AND status == 'initial_review' AND requester_username != U``
+                         OR ``assigned_final_approver_username == U AND status == 'final_review' AND requester_username != U``
+        * ``implement`` — explicit control-sheet implementer (or requester for legacy orders
+                          with no implementer) in an implementation status
+        * ``business_verification`` — explicit business confirmer (or requester when no
+                                      confirmer is configured) during implementation/rollback
+        * ``modify``   — ``requester_username == U AND status IN ('draft', 'rejected')``
+
+        The ``review`` bucket excludes rows where the requester is the same as
+        the reviewer (dual-role orders are rejected at creation time by
+        ``_validate_assignment_rules``; this exclusion is a belt-and-suspenders
+        guard for any historical data).
+
+    ``group_todo=G``
+        Returns unassigned work items for permission group(s) ``G``:
+
+        * ``initial_reviewer ∈ G`` → ``status == 'initial_review' AND (assigned_initial_reviewer_id IS NULL OR == '')``
+        * ``final_approver ∈ G``   → ``status == 'final_review'   AND (assigned_final_approver_id   IS NULL OR == '')``
+
+        Rows where ``requester_username == exclude_requester`` are excluded so
+        that a user does not see their own orders in the group queue.
+
+        The SQL fragment is produced by ``_build_group_todo_conditions`` and is
+        shared with ``get_summary`` to keep both in lock-step.
+    """
+    where, params = _build_list_where(
+        status=status,
+        priority=priority,
+        search=search,
+        requester=requester,
+        assignee=assignee,
+        bookmarked_by=bookmarked_by,
+        my_todo=my_todo,
+        group_todo=group_todo,
+        my_participated=my_participated,
+        my_drafts=my_drafts,
+        order_type=order_type,
+        created_from=created_from,
+        created_to=created_to,
+        completed_from=completed_from,
+        completed_to=completed_to,
+        scheduled_from=scheduled_from,
+        scheduled_to=scheduled_to,
+        exclude_requester=exclude_requester,
+        my_todo_kind=my_todo_kind,
+        my_todo_user_id=my_todo_user_id,
+        tenant_id=tenant_id,
+        requester_id=requester_id,
+    )
     total = conn.execute(f"SELECT COUNT(*) FROM change_orders {where}", params).fetchone()[0]
     offset = (page - 1) * page_size
-    rows = conn.execute( f"SELECT * FROM change_orders {where} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",  params + [page_size, offset],).fetchall()
+    select_cols = _SUMMARY_LIST_COLUMNS if summary_only else "*"
+    rows = conn.execute(
+        f"SELECT {select_cols} FROM change_orders {where} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+        params + [page_size, offset],
+    ).fetchall()
     results = []
-    ids = [r['id'] for r in rows]
     attachments_map = {}
-    if ids:
-        placeholders = ','.join(['?'] * len(ids))
-        att_rows = conn.execute(
-            f"SELECT id, order_id, file_name, file_size FROM change_order_control_sheet_attachments WHERE order_id IN ({placeholders})",
-            tuple(ids)
-        ).fetchall()
-        for ar in att_rows:
-            oid = ar['order_id']
-            if oid not in attachments_map:
-                attachments_map[oid] = []
-            attachments_map[oid].append(dict(ar))
+    if not summary_only:
+        ids = [r['id'] for r in rows]
+        if ids:
+            placeholders = ','.join(['?'] * len(ids))
+            att_rows = conn.execute(
+                f"SELECT id, order_id, file_name, file_size FROM change_order_control_sheet_attachments WHERE order_id IN ({placeholders})",
+                tuple(ids)
+            ).fetchall()
+            for ar in att_rows:
+                oid = ar['order_id']
+                if oid not in attachments_map:
+                    attachments_map[oid] = []
+                attachments_map[oid].append(dict(ar))
     for r in rows:
-        d = _row_to_dict(r)
-        d['control_sheet_attachments'] = attachments_map.get(d['id'], [])
+        if summary_only:
+            d = _summary_row_to_dict(r)
+        else:
+            d = _row_to_dict(r)
+            d['control_sheet_attachments'] = attachments_map.get(d['id'], [])
         # Add todo_kind label (Task 16.2 — Property 6 bucket labels)
         # Mapping per design.md §Fix Implementation 1.5 → 2 (extended in Step 9.7):
         #   review    — assigned initial/final reviewer + matching status + requester != U
@@ -617,28 +758,56 @@ def get_summary(conn, user_id: str = '', username: str = '', *, tenant_id: str =
     if requester_id:
         summary_where += (" AND " if summary_where else " WHERE ") + "requester_id = ?"
         summary_params = (*summary_params, requester_id)
-    total = conn.execute(f"SELECT COUNT(*) FROM change_orders{summary_where}", summary_params).fetchone()[0]
-    by_status = {}
-    for row in conn.execute(f"SELECT status, COUNT(*) as cnt FROM change_orders{summary_where} GROUP BY status", summary_params):
-        by_status[row['status']] = row['cnt']
-    by_priority = {}
-    for row in conn.execute(f"SELECT priority, COUNT(*) as cnt FROM change_orders{summary_where} GROUP BY priority", summary_params):
-        by_priority[row['priority']] = row['cnt']
-    by_type = {}
-    for row in conn.execute(f"SELECT order_type, COUNT(*) as cnt FROM change_orders{summary_where} GROUP BY order_type", summary_params):
-        by_type[row['order_type']] = row['cnt']
+    total = 0
+    by_status: dict[str, int] = {}
+    by_priority: dict[str, int] = {}
+    by_type: dict[str, int] = {}
+    for row in conn.execute(
+        f"SELECT status, priority, order_type, COUNT(*) AS cnt FROM change_orders{summary_where} GROUP BY status, priority, order_type",
+        summary_params,
+    ):
+        cnt = int(row['cnt'] or 0)
+        total += cnt
+        st = row['status']
+        pr = row['priority']
+        ot = row['order_type']
+        by_status[st] = by_status.get(st, 0) + cnt
+        by_priority[pr] = by_priority.get(pr, 0) + cnt
+        by_type[ot] = by_type.get(ot, 0) + cnt
     my_todo_count = 0
     group_todo_count = 0
+    bookmarked_count = 0
+    if user_id:
+        bm_conditions = ["b.user_id = ?"]
+        bm_params: list[str] = [user_id]
+        if tenant_id:
+            bm_conditions.append("o.tenant_id = ?")
+            bm_params.append(tenant_id)
+        if requester_id:
+            bm_conditions.append("o.requester_id = ?")
+            bm_params.append(requester_id)
+        bookmarked_count = conn.execute(
+            f"SELECT COUNT(*) FROM change_order_bookmarks b "
+            f"JOIN change_orders o ON o.id = b.order_id "
+            f"WHERE {' AND '.join(bm_conditions)}",
+            tuple(bm_params),
+        ).fetchone()[0]
     if user_id and username:
-        # Use the same exact assigned-person predicates as the queue.
-        _, my_todo_count = list_change_orders(conn, page=1, page_size=1, my_todo=username,  my_todo_user_id=user_id, tenant_id=tenant_id)
-        # Group Todo - Already using shared helper if it was extracted, otherwise inline
+        # Pure COUNT(*) using the exact same predicates as list_change_orders.
+        todo_where, todo_params = _build_list_where(
+            my_todo=username,
+            my_todo_user_id=user_id,
+            tenant_id=tenant_id,
+        )
+        my_todo_count = conn.execute(
+            f"SELECT COUNT(*) FROM change_orders {todo_where}",
+            todo_params,
+        ).fetchone()[0]
         row = conn.execute('SELECT change_groups_json FROM users WHERE id = ?', (user_id,)).fetchone()
         groups = set()
         if row:
             raw_groups = row[0]
             if isinstance(raw_groups, str):
-                import json
                 try:
                     raw_groups = json.loads(raw_groups or '[]')
                 except Exception:
@@ -651,13 +820,22 @@ def get_summary(conn, user_id: str = '', username: str = '', *, tenant_id: str =
             if tenant_id:
                 where += " AND tenant_id = ?"
                 g_params.append(tenant_id)
-            group_todo_count = conn.execute( f"SELECT COUNT(*) FROM change_orders {where}",  tuple(g_params)).fetchone()[0]
-    return { 'total': total,  'by_status': by_status,  'by_priority': by_priority,  'by_type': by_type,  'my_todo_count': my_todo_count,  'group_todo_count': group_todo_count,}
+            group_todo_count = conn.execute(f"SELECT COUNT(*) FROM change_orders {where}", tuple(g_params)).fetchone()[0]
+    return {
+        'total': total,
+        'by_status': by_status,
+        'by_priority': by_priority,
+        'by_type': by_type,
+        'my_todo_count': my_todo_count,
+        'group_todo_count': group_todo_count,
+        'bookmarked_count': bookmarked_count,
+    }
 
 def delete_change_order(conn, order_id: str, *, commit: bool = True) -> bool:
     row = conn.execute("SELECT id FROM change_orders WHERE id = ?", (order_id,)).fetchone()
     if not row:
         return False
+    conn.execute("DELETE FROM change_order_bookmarks WHERE order_id = ?", (order_id,))
     conn.execute("DELETE FROM change_orders WHERE id = ?", (order_id,))
     if commit:
         conn.commit()
@@ -676,7 +854,12 @@ def toggle_bookmark(conn, user_id: str, order_id: str) -> bool:
     return True
 
 def get_user_bookmarks(conn, user_id: str) -> list[str]:
-    rows = conn.execute( "SELECT order_id FROM change_order_bookmarks WHERE user_id = ?", (user_id,)).fetchall()
+    rows = conn.execute(
+        "SELECT b.order_id FROM change_order_bookmarks b "
+        "JOIN change_orders o ON o.id = b.order_id "
+        "WHERE b.user_id = ?",
+        (user_id,),
+    ).fetchall()
     return [r['order_id'] for r in rows]
 # ── Templates ────────────────────────────────────────────────────────
 
@@ -737,6 +920,28 @@ def get_template(conn, template_id: str) -> dict | None:
         except (json.JSONDecodeError, TypeError):
             d[jf.replace('_json', '')] = []
     return d
+
+def _summary_row_to_dict(row) -> dict:
+    d = dict(row)
+    raw = d.pop('control_sheet_json', '') or ''
+    try:
+        parsed = json.loads(raw)
+        if not isinstance(parsed, dict):
+            parsed = {}
+        d['control_sheet'] = normalize_control_sheet_identity(parsed)
+    except (json.JSONDecodeError, TypeError):
+        d['control_sheet'] = {}
+    d['description'] = ''
+    d['rollback_plan'] = ''
+    d['target_devices'] = []
+    d['commands'] = []
+    d['command_template'] = {}
+    d['result_detail'] = {}
+    d['control_sheet_attachments'] = []
+    if 'authorization_exempt' in d:
+        d['authorization_exempt'] = bool(d.get('authorization_exempt'))
+    return d
+
 
 def _row_to_dict(row) -> dict:
     d = dict(row)

@@ -234,7 +234,7 @@ const ServerMonitoringRouteView: React.FC = React.memo(() => {
 });
 
 const AccessRouteView: React.FC = React.memo(() => {
-  const { activeTab, devices, language, showToast, navigate, isAuthenticated, currentUser } = useCoreApp();
+  const { activeTab, devices, devicesError, fetchDevicesData, language, showToast, navigate, isAuthenticated, currentUser } = useCoreApp();
   const { favoriteDeviceIds, toggleFavorite } = useAccessFavorites(currentUser?.username);
   const assetsTotal = useInventoryStore((s) => s.assetsTotal);
   const assetsTotalError = useInventoryStore((s) => s.assetsTotalError);
@@ -247,6 +247,10 @@ const AccessRouteView: React.FC = React.memo(() => {
   if (activeTab === 'access') {
     return (
       <AccessCenterTab
+        key={currentUser?.id || currentUser?.username}
+        username={currentUser?.username}
+        devicesError={devicesError}
+        onRetryDevices={() => void fetchDevicesData('all', { force: true })}
         devices={devices}
         assetsTotal={assetsTotal}
         assetsTotalError={assetsTotalError}
@@ -284,6 +288,7 @@ const AlertsRouteView: React.FC = React.memo(() => {
   if (activeTab === 'alerts') {
     return (
       <AlertDeskTab
+        currentRole={currentUser?.role}
         language={language}
         currentUsername={currentUser?.username}
         showToast={showToast}
@@ -322,6 +327,7 @@ const AlertsRouteView: React.FC = React.memo(() => {
   }
   return (
     <AlertMaintenanceTab
+      currentRole={currentUser?.role}
       language={language}
       currentUsername={currentUser?.username}
       showToast={showToast}
@@ -489,18 +495,50 @@ const DcimRouteView: React.FC = React.memo(() => {
 });
 
 const TopologyRouteView: React.FC = React.memo(() => {
-  const { language, showToast, navTo } = useCoreApp();
+  const { language, showToast, navTo, navigate, currentUser } = useCoreApp();
+  const { hasModule, systemInfo } = useSystem();
   const topo = useTopologyContext();
   const { handleShowDetails } = useInventory();
   const setMonitorSelectedDevice = useMonitoringStore((s) => s.setMonitorSelectedDevice);
+  const userIdentity = currentUser?.id || currentUser?.username || '';
+  const authRevisionKey = `${userIdentity}:${currentUser?.role || ''}:${systemInfo?.license?.policy_revision ?? 0}:${(systemInfo?.license?.modules || []).join(',')}`;
   return (
     <TopologyPage
       language={language}
+      userRole={currentUser?.role}
+      userIdentity={userIdentity}
+      authRevisionKey={authRevisionKey}
+      hasModule={hasModule}
+      onShowToast={showToast}
+      onNavigateQuickOp={(path, options) => {
+        if (options?.openInNewTab) {
+          const popup = window.open(path, '_blank', 'noopener,noreferrer');
+          if (popup) {
+            popup.focus();
+          } else {
+            showToast(
+              language === 'zh'
+                ? '浏览器阻止了新窗口，请允许本站弹出窗口后重试'
+                : 'The browser blocked the new window. Allow pop-ups for this site and retry.',
+              'info',
+            );
+          }
+          return;
+        }
+        navigate(path, options?.state ? { state: options.state } : undefined);
+      }}
       topologyDiscoveryRunning={topo.topologyDiscoveryRunning}
       topologyDiscoveryProgress={topo.topologyDiscoveryProgress}
       topologyDiscoveryDevices={topo.topologyDiscoveryDevices}
+      topologyDiscoveryDevicePagination={topo.topologyDiscoveryDevicePagination}
+      topologyDiscoveryHasMoreDevices={topo.topologyDiscoveryHasMoreDevices}
+      topologyDiscoveryLoadingMore={topo.topologyDiscoveryLoadingMore}
+      topologyDiscoveryLoadMoreError={topo.topologyDiscoveryLoadMoreError}
+      loadMoreTopologyDiscoveryDevices={topo.loadMoreTopologyDiscoveryDevices}
       topologySites={topo.topologySites}
       topologyDataError={topo.topologyDataError}
+      topologyDataTruncated={topo.topologyDataTruncated}
+      topologyTruncationInfo={topo.topologyTruncationInfo}
       topologyStats={topo.topologyStats}
       topologyLinkStats={topo.topologyLinkStats}
       topologySearch={topo.topologySearch}

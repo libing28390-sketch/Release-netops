@@ -12,7 +12,10 @@ import type { DiffLine } from '../types';
 import Pagination from '../components/Pagination';
 import { apiRequest, authHeaders, buildQueryString } from '../api/http';
 import { useApiQuery } from '../hooks/useApiQuery';
+import { useIsMobile } from '../hooks/useIsMobile';
 import { useSystem } from '../hooks/useSystem';
+import { MobileBottomSheet } from '../components/ui/MobileBottomSheet';
+import { MobileCard, MobileCardField, MobileCardList } from '../components/ui/MobileCardList';
 import { fetchAllPaginatedItems } from '../utils/pagination';
 
 interface DiffSnapshot {
@@ -73,6 +76,7 @@ const ConfigDiffViewTab: React.FC<ConfigDiffViewTabProps> = ({
 }) => {
   const zh = language === 'zh';
   const L = <T,>(a: T, b: T): T => (zh ? a : b);
+  const isMobile = useIsMobile();
   const navigate = useNavigate();
   const { hasModule } = useSystem();
   const automationAllowed = hasModule('automation');
@@ -85,6 +89,8 @@ const ConfigDiffViewTab: React.FC<ConfigDiffViewTabProps> = ({
   const [selectedDevice, setSelectedDevice] = useState<BackupDevice | null>(null);
   const [expandedDeviceTree, setExpandedDeviceTree] = useState<Set<string>>(() => new Set(['root']));
   const [deviceTreeCollapsed, setDeviceTreeCollapsed] = useState(false);
+  const [mobileAssetSheetOpen, setMobileAssetSheetOpen] = useState(false);
+  const [mobileDiffLayout, setMobileDiffLayout] = useState<'unified' | 'split'>('unified');
   const [deviceBranch, setDeviceBranch] = useState<DeviceScopeTreeNode['branch']>({});
   const [snapshots, setSnapshots] = useState<DiffSnapshot[]>([]);
   const [snapshotsLoading, setSnapshotsLoading] = useState(false);
@@ -256,16 +262,29 @@ const ConfigDiffViewTab: React.FC<ConfigDiffViewTabProps> = ({
     };
   }, [deviceSearch, deviceBranch, zh]);
   // ── 100x Virtualized Diff Viewport (@tanstack/react-virtual) ──
+  const effectiveShowSplit = isMobile ? mobileDiffLayout === 'split' : diffShowFullBoth;
+  const unifiedDiffEntries = useMemo<DiffRenderEntry[]>(() => {
+    if (renderedDiffLines.length > 0) return renderedDiffLines;
+    return fullSideBySideRows.map((row) => ({
+      originalIndex: row.originalIndex,
+      line: {
+        type: row.rowType,
+        content: row.rowType === 'remove' ? row.leftContent : row.rightContent,
+        lineA: row.leftLine ?? undefined,
+        lineB: row.rightLine ?? undefined,
+      },
+    }));
+  }, [renderedDiffLines, fullSideBySideRows]);
   const diffScrollRef = useRef<HTMLDivElement | null>(null);
-  const diffRowCount = diffShowFullBoth ? fullSideBySideRows.length : renderedDiffLines.length;
+  const diffRowCount = effectiveShowSplit ? fullSideBySideRows.length : unifiedDiffEntries.length;
   const diffVirtualizer = useVirtualizer({ count: diffRowCount, getScrollElement: () => diffScrollRef.current, estimateSize: () => FONT_CONFIG[fontSize].h, overscan: 20, });
   useEffect(() => {
     if (analysisView !== 'text' || focusedLineIndex === undefined) return;
-    const targetIdx = diffShowFullBoth
+    const targetIdx = effectiveShowSplit
       ? fullSideBySideRows.findIndex((r) => r.originalIndex === focusedLineIndex)
-      : renderedDiffLines.findIndex((r) => r.originalIndex === focusedLineIndex);
+      : unifiedDiffEntries.findIndex((r) => r.originalIndex === focusedLineIndex);
     if (targetIdx >= 0) diffVirtualizer.scrollToIndex(targetIdx, { align: 'center' });
-  }, [analysisView, focusedLineIndex, diffShowFullBoth, fullSideBySideRows, renderedDiffLines, diffVirtualizer]);
+  }, [analysisView, focusedLineIndex, effectiveShowSplit, fullSideBySideRows, unifiedDiffEntries, diffVirtualizer]);
   const showDiffViewer = Boolean(configDiffLeft && configDiffRight);
   const scopeLabels: Record<string, string> = {
     network_device: L('网络设备', 'Network devices'), server: L('服务器', 'Servers'), other: L('其他资产', 'Other assets'),
@@ -284,7 +303,7 @@ const ConfigDiffViewTab: React.FC<ConfigDiffViewTabProps> = ({
               <ChevronRight size={14} className={expanded ? 'rotate-90 transition-transform' : 'transition-transform'} />
             </button>
           ) : <span className="w-[14px]" />}
-          <button type="button" onClick={() => { setDeviceBranch(node.branch || {}); setDevPage(1); }} className="flex min-w-0 flex-1 items-center gap-2 text-left">
+          <button type="button" onClick={() => { setDeviceBranch(node.branch || {}); setDevPage(1); if (isMobile) setMobileAssetSheetOpen(false); }} className="flex min-w-0 flex-1 items-center gap-2 text-left">
             <Icon size={14} className={node.kind === 'site' ? 'text-cyan-600' : node.kind === 'type' ? 'text-indigo-500' : 'text-slate-400'} />
             <span className="truncate">{node.kind === 'root' ? L('全部资产', 'All assets') : (scopeLabels[node.label] || node.label)}</span>
             <span className="ml-auto rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] tabular-nums text-slate-500">{node.count}</span>
@@ -302,55 +321,86 @@ const ConfigDiffViewTab: React.FC<ConfigDiffViewTabProps> = ({
             <div className="flex-1 overflow-auto">
               {!selectedDevice ? (
                 <div className="flex flex-col h-full bg-[#f7fbfc]">
-                  <div className="flex h-11 items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 text-xs shrink-0">
-                    <div className="flex items-center gap-2">
-                      <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-cyan-50 text-cyan-700"><Server size={14} /></div>
-                      <span className="font-sans text-xs font-black text-[#123b50]">{L('选择审计设备', 'Select Device')}</span>
-                      <span className="rounded-full bg-cyan-50 px-2 py-0.5 font-sans text-[10px] font-bold text-cyan-700 tabular-nums">{devicesTotal} {L('台设备', 'devices')}</span>
+                  <div className="flex min-h-11 flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-2 text-xs shrink-0 md:h-11 md:flex-nowrap md:gap-3 md:px-4 md:py-0">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-cyan-50 text-cyan-700"><Server size={14} /></div>
+                      <span className="truncate font-sans text-xs font-black text-[#123b50]">{L('选择审计设备', 'Select Device')}</span>
+                      <span className="shrink-0 rounded-full bg-cyan-50 px-2 py-0.5 font-sans text-[10px] font-bold text-cyan-700 tabular-nums">{devicesTotal} {L('台设备', 'devices')}</span>
                     </div>
-                    <div className="flex items-center gap-2">
-                      <div className="relative w-48 sm:w-72">
+                    <div className="flex w-full items-center gap-2 md:w-auto">
+                      {isMobile && (
+                        <button
+                          type="button"
+                          onClick={() => setMobileAssetSheetOpen(true)}
+                          className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-[11px] font-bold text-slate-700 hover:bg-cyan-50 hover:text-cyan-700"
+                          aria-label={L('打开资产分类', 'Open asset tree')}
+                        >
+                          <FolderTree size={13} className="text-cyan-600" />
+                          <span>{L('分类', 'Tree')}</span>
+                        </button>
+                      )}
+                      <div className="relative min-w-0 flex-1 md:w-72 md:flex-none">
                         <Search size={13} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
                         <input type="text" value={deviceSearchDraft} onChange={(e) => setDeviceSearchDraft(e.target.value)}
                           onKeyDown={(e) => { if (e.key === 'Enter') { setDevPage(1); setDeviceSearch(deviceSearchDraft.trim()); } }}
                           placeholder={L('搜索主机名或 IP (回车)', 'Search hostname / IP (Enter)')}
-                          className="w-full rounded-lg border border-slate-200 bg-slate-50 py-1 pl-8 pr-7 text-xs text-[#123b50] outline-none placeholder:text-slate-400 focus:border-cyan-300 focus:bg-white" />
+                          className="min-h-[36px] w-full rounded-lg border border-slate-200 bg-slate-50 py-1 pl-8 pr-7 text-xs text-[#123b50] outline-none placeholder:text-slate-400 focus:border-cyan-300 focus:bg-white md:min-h-0" />
                         {deviceSearchDraft && (
                           <button onClick={() => { setDeviceSearchDraft(''); setDeviceSearch(''); setDevPage(1); }} aria-label={L('清空搜索', 'Clear search')} className="search-clear-button absolute right-2 top-1/2 -translate-y-1/2"><X size={12} /></button>
                         )}
                       </div>
-                      <div className="h-4 w-px bg-slate-200" />
-                      <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[9px]">
+                      <div className="hidden h-4 w-px bg-slate-200 md:block" />
+                      <div className="inline-flex shrink-0 rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[9px]">
                         {(['normalized', 'raw'] as const).map((mode) => (
-                          <button key={mode} type="button" onClick={() => onDiffModeChange(mode)} className={`rounded px-1.5 py-0.5 font-bold transition-colors ${diffMode === mode ? 'bg-[#123b50] text-white shadow-xs' : 'text-slate-500 hover:text-[#123b50]'}`}>
+                          <button key={mode} type="button" onClick={() => onDiffModeChange(mode)} className={`rounded px-1.5 py-1 font-bold transition-colors md:py-0.5 ${diffMode === mode ? 'bg-[#123b50] text-white shadow-xs' : 'text-slate-500 hover:text-[#123b50]'}`}>
                             {mode === 'normalized' ? L('标准化', 'Norm') : L('原始', 'Raw')}
                           </button>
                         ))}
                       </div>
                     </div>
                   </div>
-                  <div className="flex-1 min-h-0 overflow-hidden p-2.5 flex gap-3">
-                    <aside className={`rounded-xl border border-slate-200 bg-white shadow-xs flex flex-col shrink-0 overflow-hidden transition-all ${deviceTreeCollapsed ? 'w-12' : 'w-64'}`}>
-                      <div className="flex h-9 items-center justify-between border-b border-slate-100 px-3 shrink-0">
-                        {!deviceTreeCollapsed && <span className="font-sans text-[11px] font-bold text-slate-700">{L('资产分类', 'Asset Tree')}</span>}
-                        <button type="button" onClick={() => setDeviceTreeCollapsed((c) => !c)} className="rounded p-1 text-slate-400 hover:bg-cyan-50 hover:text-cyan-700 ml-auto" title={deviceTreeCollapsed ? L('展开资产树', 'Expand') : L('折叠资产树', 'Collapse')}>
-                          {deviceTreeCollapsed ? <FolderTree size={14} /> : <ChevronRight size={14} className="rotate-180" />}
-                        </button>
-                      </div>
-                      {!deviceTreeCollapsed && (
-                        <div className="flex-1 overflow-y-auto p-1.5">
-                          {deviceScopeTree.length ? deviceScopeTree.map((n) => renderDeviceScopeNode(n)) : <p className="py-8 text-center text-[10px] text-slate-400">{L('暂无分类', 'No categories')}</p>}
+                  <div className="flex-1 min-h-0 overflow-hidden p-2 sm:p-2.5 flex gap-3">
+                    {!isMobile && (
+                      <aside className={`rounded-xl border border-slate-200 bg-white shadow-xs flex flex-col shrink-0 overflow-hidden transition-all ${deviceTreeCollapsed ? 'w-12' : 'w-64'}`}>
+                        <div className="flex h-9 items-center justify-between border-b border-slate-100 px-3 shrink-0">
+                          {!deviceTreeCollapsed && <span className="font-sans text-[11px] font-bold text-slate-700">{L('资产分类', 'Asset Tree')}</span>}
+                          <button type="button" onClick={() => setDeviceTreeCollapsed((c) => !c)} className="rounded p-1 text-slate-400 hover:bg-cyan-50 hover:text-cyan-700 ml-auto" title={deviceTreeCollapsed ? L('展开资产树', 'Expand') : L('折叠资产树', 'Collapse')}>
+                            {deviceTreeCollapsed ? <FolderTree size={14} /> : <ChevronRight size={14} className="rotate-180" />}
+                          </button>
+                        </div>
+                        {!deviceTreeCollapsed && (
+                          <div className="flex-1 overflow-y-auto p-1.5">
+                            {deviceScopeTree.length ? deviceScopeTree.map((n) => renderDeviceScopeNode(n)) : <p className="py-8 text-center text-[10px] text-slate-400">{L('暂无分类', 'No categories')}</p>}
+                          </div>
+                        )}
+                      </aside>
+                    )}
+                    {isMobile && (
+                      <MobileBottomSheet
+                        open={mobileAssetSheetOpen}
+                        onClose={() => setMobileAssetSheetOpen(false)}
+                        title={L('资产分类', 'Asset Tree')}
+                        closeLabel={L('关闭', 'Close')}
+                      >
+                        {deviceScopeTree.length ? deviceScopeTree.map((n) => renderDeviceScopeNode(n)) : <p className="py-8 text-center text-xs text-slate-400">{L('暂无分类', 'No categories')}</p>}
+                      </MobileBottomSheet>
+                    )}
+                    <div className="flex-1 min-h-0 flex flex-col rounded-xl border border-slate-200 bg-white shadow-xs overflow-hidden">
+                      {!isMobile && (
+                        <div className="grid grid-cols-[minmax(150px,1.4fr)_minmax(100px,.8fr)_minmax(120px,1fr)_80px_70px_120px_110px] items-center gap-x-3 px-4 py-2 bg-slate-50/90 text-[10px] font-bold uppercase tracking-wider text-slate-400 border-b border-slate-100 shrink-0">
+                          <span>{L('设备名称', 'Device Name')}</span><span>IP</span><span>{L('平台', 'Platform')}</span><span>{L('状态', 'Status')}</span><span>{L('快照数', 'Snapshots')}</span><span>{L('最近备份', 'Last backup')}</span>
+                          <span className="flex items-center justify-end gap-2">
+                            <TableExportMenu filename="config-diff-device-backups" language={zh ? 'zh' : 'en'} disabled={devicesLoading || devices.length === 0} exportData={exportBackupDevices} />
+                            <span>{L('操作', 'Actions')}</span>
+                          </span>
                         </div>
                       )}
-                    </aside>
-                    <div className="flex-1 min-h-0 flex flex-col rounded-xl border border-slate-200 bg-white shadow-xs overflow-hidden">
-                      <div className="grid grid-cols-[minmax(150px,1.4fr)_minmax(100px,.8fr)_minmax(120px,1fr)_80px_70px_120px_110px] items-center gap-x-3 px-4 py-2 bg-slate-50/90 text-[10px] font-bold uppercase tracking-wider text-slate-400 border-b border-slate-100 shrink-0">
-                        <span>{L('设备名称', 'Device Name')}</span><span>IP</span><span>{L('平台', 'Platform')}</span><span>{L('状态', 'Status')}</span><span>{L('快照数', 'Snapshots')}</span><span>{L('最近备份', 'Last backup')}</span>
-                        <span className="flex items-center justify-end gap-2">
+                      {isMobile && (
+                        <div className="flex items-center justify-between border-b border-slate-100 bg-slate-50/90 px-3 py-2 text-[10px] font-bold uppercase tracking-wider text-slate-400 shrink-0">
+                          <span>{L('设备列表', 'Devices')}</span>
                           <TableExportMenu filename="config-diff-device-backups" language={zh ? 'zh' : 'en'} disabled={devicesLoading || devices.length === 0} exportData={exportBackupDevices} />
-                          <span>{L('操作', 'Actions')}</span>
-                        </span>
-                      </div>
+                        </div>
+                      )}
                       <div className="flex-1 overflow-y-auto">
                         {devicesQuery.error && (
                           <div role="alert" className="m-3 flex items-center gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
@@ -362,6 +412,52 @@ const ConfigDiffViewTab: React.FC<ConfigDiffViewTabProps> = ({
                           <div className="py-20 text-center text-xs text-slate-400 flex items-center justify-center gap-2"><RotateCcw size={14} className="animate-spin text-cyan-500" />{L('正在加载设备资产...', 'Loading devices...')}</div>
                         ) : devices.length === 0 ? (
                           <div className="py-20 text-center text-slate-400"><Database size={24} className="mx-auto mb-2 text-slate-300" /><p className="text-xs font-bold text-slate-600">{deviceSearch ? L('没有匹配的设备', 'No matching devices') : L('暂无配置备份', 'No config backups')}</p></div>
+                        ) : isMobile ? (
+                          <div className="p-2.5">
+                            <MobileCardList>
+                              {devices.map((dev) => {
+                                const online = dev.status === 'online';
+                                return (
+                                  <MobileCard
+                                    key={dev.id}
+                                    onClick={() => handleSelectDevice(dev, false)}
+                                    title={dev.hostname}
+                                    subtitle={<span className="font-mono">{dev.ip_address || '--'}</span>}
+                                    badge={
+                                      <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${online ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'}`}>
+                                        <span className={`h-1.5 w-1.5 rounded-full ${online ? 'bg-emerald-500' : 'bg-amber-400'}`} />
+                                        {online ? L('在线', 'Online') : L('离线', 'Offline')}
+                                      </span>
+                                    }
+                                    actions={
+                                      <>
+                                        {dev.backup_count >= 2 && (
+                                          <button
+                                            type="button"
+                                            onClick={() => handleSelectDevice(dev, true)}
+                                            className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-cyan-200 bg-cyan-50 px-3 text-xs font-bold text-cyan-700"
+                                          >
+                                            <Zap size={12} />{L('对比最新', 'Compare')}
+                                          </button>
+                                        )}
+                                        <button
+                                          type="button"
+                                          onClick={() => handleSelectDevice(dev, false)}
+                                          className="inline-flex min-h-[36px] items-center gap-1 rounded-lg bg-[#123b50] px-3 text-xs font-bold text-white"
+                                        >
+                                          {L('选择快照', 'Snapshots')}<ChevronRight size={13} />
+                                        </button>
+                                      </>
+                                    }
+                                  >
+                                    <MobileCardField label={L('平台', 'Platform')} value={dev.platform || '--'} />
+                                    <MobileCardField label={L('快照数', 'Snapshots')} value={dev.backup_count} />
+                                    <MobileCardField label={L('最近备份', 'Last backup')} value={timeSince(dev.latest_backup) || '--'} />
+                                  </MobileCard>
+                                );
+                              })}
+                            </MobileCardList>
+                          </div>
                         ) : devices.map((dev) => {
                           const online = dev.status === 'online';
                           return (
@@ -397,16 +493,16 @@ const ConfigDiffViewTab: React.FC<ConfigDiffViewTabProps> = ({
                 </div>
               ) : (
                 <div className="flex flex-col h-full bg-[#f7fbfc]">
-                  <div className="flex h-10 items-center justify-between gap-2 border-b border-slate-200 bg-white px-4 text-xs shrink-0">
+                  <div className="flex min-h-10 flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-2 text-xs shrink-0 md:h-10 md:flex-nowrap md:px-4 md:py-0">
                     <div className="flex items-center gap-2 min-w-0">
-                      <button onClick={handleBackToDevices} className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-100 shrink-0"><ChevronLeft size={13} /> {L('返回设备', 'Devices')}</button>
+                      <button onClick={handleBackToDevices} className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-100 shrink-0 md:min-h-0"><ChevronLeft size={13} /> {L('返回设备', 'Devices')}</button>
                       <div className="h-3.5 w-px bg-slate-200 shrink-0" />
                       <span className="text-xs font-bold text-[#123b50] truncate">{selectedDevice.hostname}</span>
                       <span className="text-[10px] font-mono text-slate-400 hidden sm:inline">{selectedDevice.ip_address}</span>
                       <span className="text-[9px] font-semibold text-slate-500 rounded bg-slate-100 px-1.5 py-0.5 hidden md:inline">{selectedDevice.platform || ''}</span>
-                      <span className="rounded-full bg-cyan-50 px-2 py-0.2 text-[9px] font-bold text-cyan-700">{snapshots.length} {L('份快照', 'snapshots')}</span>
+                      <span className="shrink-0 rounded-full bg-cyan-50 px-2 py-0.2 text-[9px] font-bold text-cyan-700">{snapshots.length} {L('份快照', 'snapshots')}</span>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0 md:gap-2">
                       <button type="button" onClick={async () => {
                         const r = snapshots.find((s) => (s.config_type || 'running') === 'running');
                         const st = snapshots.find((s) => s.config_type === 'startup');
@@ -435,8 +531,8 @@ const ConfigDiffViewTab: React.FC<ConfigDiffViewTabProps> = ({
                         const snapA = pickLeft ? snapshots.find((s) => s.id === pickLeft) : null;
                         const snapB = pickRight ? snapshots.find((s) => s.id === pickRight) : null;
                         return (
-                          <div className="flex items-center justify-between gap-3 border-b border-slate-200 bg-gradient-to-r from-cyan-50/50 via-white to-sky-50/50 px-4 py-2 text-xs shrink-0">
-                            <div className="flex items-center gap-2 flex-1 min-w-0">
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-gradient-to-r from-cyan-50/50 via-white to-sky-50/50 px-3 py-2 text-xs shrink-0 md:flex-nowrap md:gap-3 md:px-4">
+                            <div className="flex flex-wrap items-center gap-2 flex-1 min-w-0">
                               {([['A', snapA, 'bg-cyan-600', 'border-cyan-300 bg-cyan-50/80', () => setPickLeft(null), L('选择基准快照 A', 'Select Baseline A')],
                                 ['B', snapB, 'bg-[#123b50]', 'border-sky-300 bg-sky-50/80', () => setPickRight(null), L('选择对比快照 B', 'Select Compare B')]] as const).map(([label, snap, badge, activeCls, clear, empty], i) => (
                                 <React.Fragment key={label}>
@@ -456,11 +552,11 @@ const ConfigDiffViewTab: React.FC<ConfigDiffViewTabProps> = ({
                         {snapshots.map((snap, idx) => {
                           const isLeft = pickLeft === snap.id; const isRight = pickRight === snap.id; const isPicked = isLeft || isRight;
                           return (
-                            <div key={snap.id} onClick={() => handleSmartPick(snap.id)} className={`group relative flex items-center gap-2.5 pl-8 pr-3 py-2 rounded-lg cursor-pointer transition-all ${isPicked ? (isLeft ? 'bg-[#ecfeff] ring-1 ring-[#06b6d4]/20' : 'bg-[#f0f9ff] ring-1 ring-[#164e63]/15') : 'hover:bg-black/[0.02]'}`}>
+                            <div key={snap.id} onClick={() => handleSmartPick(snap.id)} className={`group relative flex flex-wrap items-center gap-2 pl-7 pr-3 py-2 rounded-lg cursor-pointer transition-all md:flex-nowrap md:gap-2.5 md:pl-8 ${isPicked ? (isLeft ? 'bg-[#ecfeff] ring-1 ring-[#06b6d4]/20' : 'bg-[#f0f9ff] ring-1 ring-[#164e63]/15') : 'hover:bg-black/[0.02]'}`}>
                               <div className={`absolute left-2.5 top-1/2 -translate-y-1/2 h-2 w-2 rounded-full ring-2 ring-white ${isPicked ? (isLeft ? 'bg-[#06b6d4]' : 'bg-[#164e63]') : idx === 0 ? 'bg-emerald-400' : 'bg-black/12'}`} />
-                              <div className="flex items-center gap-0.5 shrink-0">
-                                <button onClick={(e) => { e.stopPropagation(); handlePickSnapshot('left', snap.id); }} className={`h-6 w-6 rounded text-[9px] font-bold border ${isLeft ? 'bg-[#06b6d4] border-[#06b6d4] text-white' : 'border-black/8 text-black/20 hover:border-[#06b6d4]/40 hover:text-[#06b6d4]'}`}>A</button>
-                                <button onClick={(e) => { e.stopPropagation(); handlePickSnapshot('right', snap.id); }} className={`h-6 w-6 rounded text-[9px] font-bold border ${isRight ? 'bg-[#164e63] border-[#164e63] text-white' : 'border-black/8 text-black/20 hover:border-[#164e63]/40 hover:text-[#164e63]'}`}>B</button>
+                              <div className="flex items-center gap-1 shrink-0 md:gap-0.5">
+                                <button onClick={(e) => { e.stopPropagation(); handlePickSnapshot('left', snap.id); }} className={`h-8 w-8 rounded text-[10px] font-bold border md:h-6 md:w-6 md:text-[9px] ${isLeft ? 'bg-[#06b6d4] border-[#06b6d4] text-white' : 'border-black/8 text-black/20 hover:border-[#06b6d4]/40 hover:text-[#06b6d4]'}`}>A</button>
+                                <button onClick={(e) => { e.stopPropagation(); handlePickSnapshot('right', snap.id); }} className={`h-8 w-8 rounded text-[10px] font-bold border md:h-6 md:w-6 md:text-[9px] ${isRight ? 'bg-[#164e63] border-[#164e63] text-white' : 'border-black/8 text-black/20 hover:border-[#164e63]/40 hover:text-[#164e63]'}`}>B</button>
                               </div>
                               <span className="text-[12px] font-semibold text-[#164e63] tabular-nums">{formatTime(snap.timestamp)}</span>
                               <span className="text-[10px] text-black/20">{timeSince(snap.timestamp)}</span>
@@ -485,7 +581,7 @@ const ConfigDiffViewTab: React.FC<ConfigDiffViewTabProps> = ({
           )}
           {showDiffViewer && configDiffLeft && configDiffRight && (
             <div className={`flex-1 min-h-0 flex flex-col font-mono bg-[#f7fbfc] ${isFullscreen ? 'fixed inset-0 z-50 bg-white' : ''}`}>
-              <div className="flex h-10 items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 text-xs shrink-0">
+              <div className="flex min-h-10 flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-1.5 text-xs shrink-0 md:h-10 md:flex-nowrap md:py-0">
                 <div className="flex min-w-0 items-center gap-2">
                   <button type="button" onClick={onReset} className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-bold text-slate-600 hover:bg-slate-100 shrink-0"><ChevronLeft size={13} />{L('重选', 'Re-select')}</button>
                   <div className="h-3.5 w-px bg-slate-200 shrink-0" />
@@ -516,7 +612,7 @@ const ConfigDiffViewTab: React.FC<ConfigDiffViewTabProps> = ({
                   <button type="button" onClick={() => setIsFullscreen((p) => !p)} className={`rounded-lg border p-1 ${isFullscreen ? 'bg-[#123b50] border-[#123b50] text-white' : 'border-slate-200 text-slate-600 hover:border-cyan-400 hover:text-cyan-700'}`} title={isFullscreen ? L('退出全屏 (Esc)', 'Exit Fullscreen (Esc)') : L('全屏沉浸对比', 'Fullscreen')}>{isFullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}</button>
                 </div>
               </div>
-              <div className="flex h-9 items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/90 px-3 text-xs shrink-0">
+              <div className="flex min-h-9 flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/90 px-3 py-1 text-xs shrink-0 md:h-9 md:flex-nowrap md:py-0">
                 <div className="flex items-center gap-2 overflow-x-auto py-0.5">
                   <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 shrink-0">
                     {([['text', L('统一 Diff', 'Unified diff'), GitBranch], ['objects', L('对象视图', 'Object view'), Boxes], ['risks', L('风险与合规', 'Risk & compliance'), ShieldAlert]] as const).map(([v, label, Icon]) => (
@@ -533,7 +629,19 @@ const ConfigDiffViewTab: React.FC<ConfigDiffViewTabProps> = ({
                       <button onClick={() => onJumpToDiff('prev')} disabled={activeChangeLineIndexes.length === 0} className="rounded border border-slate-200 bg-white p-1 text-slate-500 hover:border-cyan-300 disabled:opacity-30"><ChevronLeft size={10} /></button>
                       <button onClick={() => onJumpToDiff('next')} disabled={activeChangeLineIndexes.length === 0} className="rounded border border-slate-200 bg-white p-1 text-slate-500 hover:border-cyan-300 disabled:opacity-30"><ChevronRight size={10} /></button>
                       <button onClick={onToggleOnlyChanges} className={`rounded border px-1.5 py-0.5 text-[9px] font-bold ${diffOnlyChanges ? 'border-cyan-300 bg-cyan-50 text-cyan-700' : 'border-slate-200 bg-white text-slate-500'}`}>{L('仅变更', 'Only diff')}</button>
-                      <button onClick={onToggleFullBoth} className={`rounded border px-1.5 py-0.5 text-[9px] font-bold ${diffShowFullBoth ? 'border-cyan-300 bg-cyan-50 text-cyan-700' : 'border-slate-200 bg-white text-slate-500'}`}>{L('左右并排', 'Side-by-side')}</button>
+                      {isMobile ? (
+                        <button
+                          type="button"
+                          data-testid="diff-layout-toggle"
+                          aria-pressed={mobileDiffLayout === 'split'}
+                          onClick={() => setMobileDiffLayout((prev) => (prev === 'unified' ? 'split' : 'unified'))}
+                          className={`rounded border px-2 py-1 text-[10px] font-bold ${mobileDiffLayout === 'split' ? 'border-cyan-300 bg-cyan-50 text-cyan-700' : 'border-slate-200 bg-white text-slate-600'}`}
+                        >
+                          {mobileDiffLayout === 'unified' ? L('切换左右并排', 'Split view') : L('切换统一单栏', 'Unified view')}
+                        </button>
+                      ) : (
+                        <button onClick={onToggleFullBoth} className={`rounded border px-1.5 py-0.5 text-[9px] font-bold ${diffShowFullBoth ? 'border-cyan-300 bg-cyan-50 text-cyan-700' : 'border-slate-200 bg-white text-slate-500'}`}>{L('左右并排', 'Side-by-side')}</button>
+                      )}
                       <button onClick={() => setWrapLines((w) => !w)} className={`rounded border px-1.5 py-0.5 text-[9px] font-bold ${wrapLines ? 'border-cyan-300 bg-cyan-50 text-cyan-700' : 'border-slate-200 bg-white text-slate-500'}`}>{L('换行', 'Wrap')}</button>
                       <div className="inline-flex rounded border border-slate-200 bg-white p-0.5 text-[9px]">
                         {([['xs', 'A-'], ['sm', 'A'], ['base', 'A+']] as const).map(([sz, lbl]) => (
@@ -597,9 +705,9 @@ const ConfigDiffViewTab: React.FC<ConfigDiffViewTabProps> = ({
                               {item.field_changes.length > 0 && (
                                 <div className="overflow-hidden rounded-lg border border-slate-100">
                                   {item.field_changes.map((f, i) => (
-                                    <div key={`${f.field}-${i}`} className="grid grid-cols-[100px_1fr_18px_1fr] items-start gap-2 border-b border-slate-100 px-3 py-1.5 font-sans text-[9px] last:border-b-0">
+                                    <div key={`${f.field}-${i}`} className="grid grid-cols-1 items-start gap-1 border-b border-slate-100 px-3 py-1.5 font-sans text-[9px] last:border-b-0 sm:grid-cols-[100px_1fr_18px_1fr] sm:gap-2">
                                       <span className="font-bold text-slate-500">{f.field}</span><code className="break-all text-rose-600">{String(f.before ?? '--')}</code>
-                                      <ArrowLeftRight size={10} className="mt-0.5 text-slate-300" /><code className="break-all text-emerald-600">{String(f.after ?? '--')}</code>
+                                      <ArrowLeftRight size={10} className="hidden text-slate-300 sm:mt-0.5 sm:block" /><code className="break-all text-emerald-600">{String(f.after ?? '--')}</code>
                                     </div>
                                   ))}
                                 </div>
@@ -663,16 +771,16 @@ const ConfigDiffViewTab: React.FC<ConfigDiffViewTabProps> = ({
                   </div>
                 ) : (
                   <div className={`flex h-full min-h-0 gap-3 overflow-hidden ${FONT_CONFIG[fontSize].cls}`}>
-                    <div ref={diffScrollRef} className="flex-1 overflow-auto rounded-xl border border-slate-200 bg-white shadow-xs">
-                      {diffShowFullBoth && (
-                        <div className="sticky top-0 z-10 min-w-[960px] grid grid-cols-2 border-b border-slate-200 bg-slate-50 text-[10px] uppercase tracking-wider text-slate-500 font-bold">
+                    <div ref={diffScrollRef} data-testid={effectiveShowSplit ? 'diff-split-viewport' : 'diff-unified-viewport'} className="flex-1 overflow-auto rounded-xl border border-slate-200 bg-white shadow-xs">
+                      {effectiveShowSplit && (
+                        <div data-testid="diff-split-header" className="sticky top-0 z-10 min-w-[960px] grid grid-cols-2 border-b border-slate-200 bg-slate-50 text-[10px] uppercase tracking-wider text-slate-500 font-bold">
                           <div className="px-4 py-1.5 border-r border-slate-200 bg-rose-50/40 text-rose-700">{L('左侧基准配置 (A)', 'Left Baseline Config (A)')}</div>
                           <div className="px-4 py-1.5 bg-emerald-50/40 text-emerald-700">{L('右侧目标配置 (B)', 'Right Target Config (B)')}</div>
                         </div>
                       )}
-                      <div style={{ height: diffVirtualizer.getTotalSize(), position: 'relative', minWidth: diffShowFullBoth ? 960 : undefined }}>
+                      <div style={{ height: diffVirtualizer.getTotalSize(), position: 'relative', minWidth: effectiveShowSplit ? 960 : undefined }}>
                         {diffVirtualizer.getVirtualItems().map((vRow) => {
-                          if (diffShowFullBoth) {
+                          if (effectiveShowSplit) {
                             const row = fullSideBySideRows[vRow.index];
                             if (!row) return null;
                             const isFocused = focusedLineIndex !== undefined && row.originalIndex === focusedLineIndex;
@@ -694,19 +802,19 @@ const ConfigDiffViewTab: React.FC<ConfigDiffViewTabProps> = ({
                               </div>
                             );
                           }
-                          const entry = renderedDiffLines[vRow.index];
+                          const entry = unifiedDiffEntries[vRow.index];
                           if (!entry) return null;
                           const { line, originalIndex } = entry;
                           const isFocused = focusedLineIndex !== undefined && originalIndex === focusedLineIndex;
                           return (
-                            <div key={originalIndex} data-index={vRow.index}
+                            <div key={originalIndex} data-index={vRow.index} data-testid="diff-unified-line"
                               ref={(el) => { diffLineRefs.current[originalIndex] = el; if (el && wrapLines) diffVirtualizer.measureElement(el); }}
                               style={{ position: 'absolute', top: 0, left: 0, width: '100%', transform: `translateY(${vRow.start}px)` }}
-                              className={`flex items-start px-3 py-[2px] ${line.type === 'add' ? 'bg-emerald-50/90' : line.type === 'remove' ? 'bg-red-50/90' : ''} ${isFocused ? 'ring-2 ring-cyan-400 bg-cyan-50/80' : ''}`}>
-                              <span className="w-9 text-right text-slate-300 pr-2 select-none shrink-0 font-mono">{line.lineA || ''}</span>
-                              <span className="w-9 text-right text-slate-300 pr-2 select-none shrink-0 font-mono">{line.lineB || ''}</span>
+                              className={`flex items-start px-2 py-[2px] md:px-3 ${line.type === 'add' ? 'bg-emerald-50/90' : line.type === 'remove' ? 'bg-red-50/90' : ''} ${isFocused ? 'ring-2 ring-cyan-400 bg-cyan-50/80' : ''}`}>
+                              <span className="w-7 text-right text-slate-300 pr-1.5 select-none shrink-0 font-mono md:w-9 md:pr-2">{line.lineA || ''}</span>
+                              <span className="w-7 text-right text-slate-300 pr-1.5 select-none shrink-0 font-mono md:w-9 md:pr-2">{line.lineB || ''}</span>
                               <span className={`w-3.5 select-none shrink-0 font-bold ${line.type === 'add' ? 'text-emerald-600' : line.type === 'remove' ? 'text-red-600' : 'text-slate-300'}`}>{line.type === 'add' ? '+' : line.type === 'remove' ? '−' : ' '}</span>
-                              <span className={`${line.type === 'add' ? 'text-emerald-800 font-semibold' : line.type === 'remove' ? 'text-red-800 font-semibold' : 'text-slate-700'} ${wrapLines ? 'whitespace-pre-wrap break-all' : 'whitespace-pre'}`}>{line.content}</span>
+                              <span className={`min-w-0 flex-1 ${line.type === 'add' ? 'text-emerald-800 font-semibold' : line.type === 'remove' ? 'text-red-800 font-semibold' : 'text-slate-700'} ${wrapLines ? 'whitespace-pre-wrap break-all' : 'whitespace-pre'}`}>{line.content}</span>
                             </div>
                           );
                         })}
@@ -740,7 +848,7 @@ const ConfigDiffViewTab: React.FC<ConfigDiffViewTabProps> = ({
                   </div>
                 )}
               </div>
-              <div className="flex h-10 shrink-0 flex-wrap items-center gap-2 border-t border-slate-200 bg-white px-3 text-xs">
+              <div className="flex min-h-10 shrink-0 flex-wrap items-center gap-2 border-t border-slate-200 bg-white px-3 pt-2 pb-[calc(0.5rem+var(--safe-bottom))] text-xs md:h-10 md:py-0">
                 <div className="mr-auto font-sans text-[9px] text-slate-400 truncate">{L('任何回滚都只生成受控恢复方案，不会从差异页直接下发设备。', 'Rollback actions only create a governed recovery plan.')}</div>
                 <button type="button" onClick={() => void handleSetBaseline(configDiffRight.id)} disabled={!automationAllowed || baselineSaving === configDiffRight.id} title={!automationAllowed ? L('需要自动化模块授权', 'Requires Automation module') : undefined} className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-sans text-[9px] font-bold text-slate-600 hover:border-cyan-200 hover:text-cyan-700 disabled:opacity-50">{baselineSaving === configDiffRight.id ? <Loader2 size={10} className="animate-spin" /> : <Database size={10} />}{L('设 B 为基准', 'Set B as baseline')}</button>
                 <button type="button" onClick={() => void prepareRollback()} disabled={!automationAllowed || rollbackLoading} title={!automationAllowed ? L('回滚预案/恢复需要自动化模块授权，当前仅支持查看差异', 'Rollback planning requires Automation module; diff view only') : undefined} className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 font-sans text-[9px] font-bold text-amber-700 disabled:opacity-50">{rollbackLoading ? <Loader2 size={10} className="animate-spin" /> : <RotateCcw size={10} />}{L('生成回滚预案', 'Prepare rollback')}</button>

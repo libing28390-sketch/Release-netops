@@ -70,11 +70,11 @@ const AutomationScenariosTab: React.FC<AutomationScenariosTabProps> = ({
   return (
     <div className="h-full flex flex-col overflow-hidden">
       <PageHero icon={FolderOpen} title={t('scenarioLibrary')} subtitle={t('scenarioLibraryDesc')} />
-      <div className="flex-1 overflow-auto px-6 py-5 scenario-library-scroll">
+      <div className="flex-1 overflow-auto px-3 sm:px-6 pt-4 pb-[calc(1.25rem+var(--safe-bottom))] sm:py-5 scenario-library-scroll">
         <ListToolbar className="mb-4" leadingAction={<button type="button" onClick={onOpenManualScenarioDraft} className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-blue-700"><Plus size={13} />{L('新建', 'New')}</button>}>
-          <div className="relative">
+          <div className="relative w-full sm:w-auto">
             <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 text-black/30 dark:text-white/30 pointer-events-none" size={13} />
-            <input type="search" value={scenarioSearch} onChange={(e) => onScenarioSearchChange(e.target.value)} placeholder={L('搜索场景关键词…', 'Search scenarios…')} className="pl-8 pr-3 py-1.5 text-xs border border-black/10 dark:border-white/10 rounded-lg bg-transparent outline-none focus:border-[#2563eb]/40 text-black/80 dark:text-white/80 placeholder:text-black/30 w-56" />
+            <input type="search" value={scenarioSearch} onChange={(e) => onScenarioSearchChange(e.target.value)} placeholder={L('搜索场景关键词…', 'Search scenarios…')} className="pl-8 pr-3 py-1.5 text-xs border border-black/10 dark:border-white/10 rounded-lg bg-transparent outline-none focus:border-[#2563eb]/40 text-black/80 dark:text-white/80 placeholder:text-black/30 w-full sm:w-56" />
           </div>
           <button type="button" onClick={() => setShowFilters((v) => !v)} className={`p-1.5 rounded-lg border transition-all ${showFilters || hasActiveFilter ? 'border-[#2563eb]/30 text-[#2563eb] bg-[#2563eb]/5' : 'border-black/10 dark:border-white/10 text-black/40 hover:text-black/60'}`} title={L('筛选', 'Filters')}><SlidersHorizontal size={14} /></button>
         </ListToolbar>

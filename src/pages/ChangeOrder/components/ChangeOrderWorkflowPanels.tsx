@@ -192,8 +192,8 @@ export const ChangeOrderWorkflowPanels: React.FC<Props> = ({language, order, cur
               <span className="font-medium text-[var(--ui-fg)]">{latest.verifier_username || latest.actor_username || (zh ? '未知验证人' : 'Unknown verifier')}</span>
               {latest.created_at && <time className="tabular-nums">{fmtDate(latest.created_at)}</time>}
             </div>
-            <p className="mt-1.5 whitespace-pre-wrap text-[13px] leading-5 text-[var(--ui-fg)]">{latest.summary}</p>
-            {latest.evidence && <p className="mt-1.5 whitespace-pre-wrap text-[11px] leading-4 text-[var(--ui-fg-muted)]">{zh ? '证据：' : 'Evidence: '}{latest.evidence}</p>}
+            <p className="mt-1.5 break-words whitespace-pre-wrap text-[13px] leading-5 text-[var(--ui-fg)]">{latest.summary}</p>
+            {latest.evidence && <p className="mt-1.5 break-words whitespace-pre-wrap text-[11px] leading-4 text-[var(--ui-fg-muted)]">{zh ? '证据：' : 'Evidence: '}{latest.evidence}</p>}
           </div>
         )}
         {previousRecords.length > 0 && (
@@ -227,7 +227,7 @@ export const ChangeOrderWorkflowPanels: React.FC<Props> = ({language, order, cur
             <div className="mt-3 grid gap-3">
               <fieldset className="flex flex-wrap gap-3" aria-label={`${label} result`}>
                 {(['passed', 'failed'] as const).map(result => (
-                  <label key={result} className="inline-flex min-h-8 items-center gap-2 text-[13px] text-[var(--ui-fg)]">
+                  <label key={result} className="inline-flex min-h-10 items-center gap-2 text-[13px] text-[var(--ui-fg)] sm:min-h-8">
                     <input type="radio" name={`verification-${order.id}-${kind}`} value={result} checked={form.result === result} onChange={() => updateForm(kind, 'result', result)} />
                     {result === 'passed' ? (zh ? '通过' : 'Passed') : (zh ? '未通过' : 'Failed')}
                   </label>
@@ -262,7 +262,7 @@ export const ChangeOrderWorkflowPanels: React.FC<Props> = ({language, order, cur
                   type="button"
                   onClick={() => void submitVerification(kind)}
                   disabled={!form.summary.trim() || verificationBusy !== null}
-                  className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-[var(--ui-accent)] px-3.5 text-[13px] font-semibold text-white hover:bg-[var(--ui-accent-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+                  className="inline-flex min-h-10 items-center gap-1.5 rounded-lg bg-[var(--ui-accent)] px-3.5 text-[13px] font-semibold text-white hover:bg-[var(--ui-accent-hover)] disabled:cursor-not-allowed disabled:opacity-45 sm:min-h-9"
                 >
                   <CheckCircle2 size={14} />
                   {verificationBusy === kind ? (zh ? '提交中…' : 'Saving…') : (zh ? '提交验证结果' : 'Submit result')}
@@ -285,7 +285,7 @@ export const ChangeOrderWorkflowPanels: React.FC<Props> = ({language, order, cur
     ? `${lastHandoff.from_username || lastHandoff.actor_username || '—'} → ${lastHandoff.to_username || lastHandoff.implementer_username || '—'}`
     : lastHandoff?.actor_username || '';
   return (
-    <section className={`${ticketSurfaceClass} p-4 sm:p-5`} aria-label={zh ? '责任分工和验证' : 'Assignment and verification'}>
+    <section className={`${ticketSurfaceClass} min-w-0 p-3.5 sm:p-5`} aria-label={zh ? '责任分工和验证' : 'Assignment and verification'}>
       <header className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--ui-border)] pb-3">
         <div className="flex min-w-0 items-start gap-2.5">
           <span className="mt-0.5 rounded-lg bg-[var(--ui-surface-muted)] p-2 text-[var(--ui-fg-muted)]"><ClipboardCheck size={15} aria-hidden="true" /></span>
@@ -297,7 +297,7 @@ export const ChangeOrderWorkflowPanels: React.FC<Props> = ({language, order, cur
           </div>
         </div>
         {canClaim && (
-          <button type="button" onClick={() => void submitAssignment('claim')} disabled={assignmentBusy} className="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-3 text-[13px] font-semibold text-[var(--ui-fg)] hover:bg-[var(--ui-surface-muted)] disabled:cursor-not-allowed disabled:opacity-50">
+          <button type="button" onClick={() => void submitAssignment('claim')} disabled={assignmentBusy} className="inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-3 text-[13px] font-semibold text-[var(--ui-fg)] hover:bg-[var(--ui-surface-muted)] disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-9">
             {assignmentBusy ? (zh ? '接手中…' : 'Claiming…') : (zh ? '接手工单' : 'Claim order')}
           </button>
         )}
@@ -330,17 +330,17 @@ export const ChangeOrderWorkflowPanels: React.FC<Props> = ({language, order, cur
               <summary className="cursor-pointer text-[12px] font-semibold text-[var(--ui-accent)] hover:text-[var(--ui-accent-hover)]">
                 {hasImplementer ? (zh ? '调整实施人' : 'Change implementer') : (zh ? '指定实施人' : 'Assign implementer')}
               </summary>
-              <div className="mt-3 grid gap-3 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface-muted)] p-3 sm:grid-cols-2 sm:items-end">
-                <label htmlFor={`change-order-implementer-${order.id}`} className="block text-[12px] font-medium text-[var(--ui-fg-muted)]">
+              <div className="mt-3 grid grid-cols-1 gap-3 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface-muted)] p-3 sm:grid-cols-2 sm:items-end">
+                <label htmlFor={`change-order-implementer-${order.id}`} className="block min-w-0 text-[12px] font-medium text-[var(--ui-fg-muted)]">
                   {zh ? '实施人' : 'Implementer'}
-                  <select id={`change-order-implementer-${order.id}`} value={targetId} onChange={event => setTargetId(event.target.value)} className={`${ticketInputClass} mt-1.5`}>
+                  <select id={`change-order-implementer-${order.id}`} value={targetId} onChange={event => setTargetId(event.target.value)} className={`${ticketInputClass} mt-1.5 w-full min-w-0`}>
                     <option value="">{zh ? '选择实施人' : 'Select implementer'}</option>
                     {eligibleCandidates.map(user => <option key={user.id} value={String(user.id)}>{user.display_name ? `${user.display_name} (${user.username})` : user.username}</option>)}
                   </select>
                 </label>
-                <label htmlFor={`change-order-assignment-reason-${order.id}`} className="block text-[12px] font-medium text-[var(--ui-fg-muted)]">
+                <label htmlFor={`change-order-assignment-reason-${order.id}`} className="block min-w-0 text-[12px] font-medium text-[var(--ui-fg-muted)]">
                   {zh ? '交接原因' : 'Handoff reason'}{hasImplementer && <span className="text-[var(--ui-danger)]"> *</span>}
-                  <input id={`change-order-assignment-reason-${order.id}`} aria-label={zh ? '交接原因' : 'Handoff reason'} value={assignmentReason} onChange={event => setAssignmentReason(event.target.value)} placeholder={zh ? '转派时必填' : 'Required for transfer'} className={`${ticketInputClass} mt-1.5`} />
+                  <input id={`change-order-assignment-reason-${order.id}`} aria-label={zh ? '交接原因' : 'Handoff reason'} value={assignmentReason} onChange={event => setAssignmentReason(event.target.value)} placeholder={zh ? '转派时必填' : 'Required for transfer'} className={`${ticketInputClass} mt-1.5 w-full min-w-0`} />
                 </label>
                 <div className="flex flex-wrap items-center gap-2 sm:col-span-2 sm:justify-between">
                   {eligibleCandidates.length === 0 && <p className="text-[11px] text-[var(--ui-warning)]">{zh ? '当前没有可选实施人。' : 'No eligible implementer is available.'}</p>}
@@ -364,12 +364,13 @@ export const ChangeOrderWorkflowPanels: React.FC<Props> = ({language, order, cur
       {assignmentError && <p role="alert" className="mt-3 rounded-lg border border-[var(--ui-danger)]/30 bg-[var(--ui-danger-subtle)] px-3 py-2 text-[13px] text-[var(--ui-danger)]">{assignmentError}</p>}
       {assignmentMessage && <p role="status" className="mt-3 rounded-lg border border-[var(--ui-success)]/30 bg-[var(--ui-success-subtle)] px-3 py-2 text-[13px] text-[var(--ui-success)]">{assignmentMessage}</p>}
       <div className="mt-4 border-t border-[var(--ui-border)] pt-3">
-        <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
-          <div>
-            <h4 className="text-[13px] font-semibold text-[var(--ui-fg)]">{zh ? '技术与业务验证' : 'Technical and business verification'}</h4>
-            <p className="mt-1 text-[11px] leading-4 text-[var(--ui-fg-muted)]">{zh ? '完成前需技术验证通过；已配置业务验证时也需业务确认通过。' : 'Technical verification must pass before completion; configured business verification must also pass.'}</p>
-          </div>
-          {!readiness.canComplete && (
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h4 className="text-[13px] font-semibold text-[var(--ui-fg)]">{zh ? '技术与业务验证' : 'Technical and business verification'}</h4>
+          {readiness.canComplete ? (
+            <span className="text-[11px] font-medium text-[var(--ui-success)]">
+              {zh ? '必需验证已全部通过。' : 'Required verification has passed.'}
+            </span>
+          ) : (
             <span className="text-[11px] font-medium text-[var(--ui-warning)]">
               {zh ? `完成前还需${readiness.missingKinds.map(kind => kind === 'technical' ? '技术验证' : '业务验证').join('、')}通过。` : `Completion is waiting for ${readiness.missingKinds.join(' and ')} verification.`}
             </span>

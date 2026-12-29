@@ -549,12 +549,12 @@ const LicenseManagementPage: React.FC<LicenseManagementPageProps> = ({ language,
   ];
 
   return (
-    <div className="h-full overflow-y-auto bg-[var(--app-bg)] px-4 py-4 sm:px-5">
+    <div className="h-full overflow-y-auto bg-[var(--app-bg)] px-3 pt-4 pb-[calc(1rem+var(--safe-bottom))] sm:px-5 sm:pb-4">
       <div className="w-full space-y-4">
         {/* Compact Header */}
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-600/10 text-blue-600 dark:bg-blue-500/20 dark:text-blue-300">
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-blue-600/10 text-blue-600 dark:bg-blue-500/20 dark:text-blue-300">
               <ShieldCheck size={17} />
             </span>
             <h1 className="text-base font-bold tracking-tight text-[var(--text-primary)]">
@@ -565,7 +565,7 @@ const LicenseManagementPage: React.FC<LicenseManagementPageProps> = ({ language,
             type="button"
             onClick={() => void loadLiveLicense()}
             disabled={refreshing}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--header-border)] bg-[var(--card-bg)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--app-hover-bg)] disabled:opacity-50"
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[var(--header-border)] bg-[var(--card-bg)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--app-hover-bg)] disabled:opacity-50 sm:min-h-0"
           >
             <RefreshCw size={13} className={refreshing ? 'animate-spin' : ''} />
             {isZh ? '刷新状态' : 'Refresh'}
@@ -608,7 +608,7 @@ const LicenseManagementPage: React.FC<LicenseManagementPageProps> = ({ language,
                         : isZh ? '基础免费版 · 高级已锁定' : 'Basic (Free) · Paid Locked'}
                   </span>
                   {lic?.license_id && (
-                    <span className="font-mono text-[11px] text-[var(--muted-text)]">{lic.license_id}</span>
+                    <span className="break-all font-mono text-[11px] text-[var(--muted-text)]">{lic.license_id}</span>
                   )}
                 </div>
                 <div className="truncate text-lg font-bold tracking-tight text-[var(--text-primary)]">
@@ -710,7 +710,7 @@ const LicenseManagementPage: React.FC<LicenseManagementPageProps> = ({ language,
               <button
                 type="button"
                 onClick={handleCopyMachineId}
-                className={`inline-flex w-full items-center justify-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold transition-colors ${
+                className={`inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold transition-colors sm:min-h-0 ${
                   copiedMid
                     ? 'border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-300'
                     : 'border-[var(--header-border)] bg-[var(--card-bg)] text-[var(--text-primary)] hover:border-blue-400 hover:text-blue-600'
@@ -725,7 +725,7 @@ const LicenseManagementPage: React.FC<LicenseManagementPageProps> = ({ language,
 
             {isAdmin && (lic?.deployment_id || (lic?.issue_seq != null && lic.issue_seq > 0)) && (
               <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--header-border)] pt-2.5 font-mono text-[10px] text-[var(--muted-text)]">
-                <span>{isZh ? '部署标识: ' : 'Deployment: '}<strong className="select-all text-[var(--text-primary)]">{lic?.deployment_id || '-'}</strong></span>
+                <span className="break-all">{isZh ? '部署标识: ' : 'Deployment: '}<strong className="select-all text-[var(--text-primary)]">{lic?.deployment_id || '-'}</strong></span>
                 <span>{isZh ? '序号: ' : 'seq: '}<strong className="text-[var(--text-primary)]">#{lic?.issue_seq ?? 0}</strong></span>
               </div>
             )}
@@ -891,7 +891,7 @@ const LicenseManagementPage: React.FC<LicenseManagementPageProps> = ({ language,
 
             <div className="divide-y divide-[var(--header-border)]">
               {/* Core required module row */}
-              <div className="flex items-center justify-between gap-4 bg-emerald-50/25 px-5 py-3 dark:bg-emerald-500/[0.04]">
+              <div className="flex flex-col items-start gap-2 bg-emerald-50/25 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-5 dark:bg-emerald-500/[0.04]">
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-xs font-bold text-[var(--text-primary)]">{isZh ? coreModule.zh : coreModule.en}</span>
@@ -899,9 +899,9 @@ const LicenseManagementPage: React.FC<LicenseManagementPageProps> = ({ language,
                       {isZh ? '核心必开' : 'Required'}
                     </span>
                   </div>
-                  <p className="mt-0.5 truncate text-[11px] text-[var(--muted-text)]">{isZh ? coreModule.descZh : coreModule.descEn}</p>
+                  <p className="mt-0.5 break-words text-[11px] text-[var(--muted-text)] sm:truncate">{isZh ? coreModule.descZh : coreModule.descEn}</p>
                 </div>
-                <div className="flex shrink-0 items-center gap-3">
+                <div className="flex shrink-0 items-center gap-3 self-end sm:self-auto">
                   <span data-testid="module-badge-cmdb" className="inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-bold text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
                     <CheckCircle2 size={11} />
                     {isZh ? '已启用' : 'Active'}
@@ -921,7 +921,7 @@ const LicenseManagementPage: React.FC<LicenseManagementPageProps> = ({ language,
                 return (
                   <div
                     key={mod.key}
-                    className={`flex items-center justify-between gap-4 px-5 py-3 transition-colors ${
+                    className={`flex flex-col items-start gap-2 px-4 py-3 transition-colors sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-5 ${
                       changed
                         ? (enabledDraft
                           ? 'bg-emerald-50/60 dark:bg-emerald-500/10'
@@ -938,11 +938,11 @@ const LicenseManagementPage: React.FC<LicenseManagementPageProps> = ({ language,
                           </span>
                         )}
                       </div>
-                      <p className="mt-0.5 truncate text-[11px] text-[var(--muted-text)]" title={isZh ? mod.descZh : mod.descEn}>
+                      <p className="mt-0.5 break-words text-[11px] text-[var(--muted-text)] sm:truncate" title={isZh ? mod.descZh : mod.descEn}>
                         {isZh ? mod.descZh : mod.descEn}
                       </p>
                     </div>
-                    <div className="flex shrink-0 items-center gap-3">
+                    <div className="flex shrink-0 items-center gap-3 self-end sm:self-auto">
                       <span
                         data-testid={`module-badge-${mod.key}`}
                         className={`inline-flex whitespace-nowrap rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
@@ -1112,10 +1112,10 @@ const LicenseManagementPage: React.FC<LicenseManagementPageProps> = ({ language,
                         </span>
                       )}
                     </div>
-                    <div className="grid grid-cols-2 gap-2 text-[11px] text-[var(--muted-text)]">
-                      <div>{isZh ? '客户：' : 'Customer: '}<span className="font-semibold text-[var(--text-primary)]">{previewData.customer || '-'}</span></div>
+                    <div className="grid grid-cols-1 gap-2 text-[11px] text-[var(--muted-text)] sm:grid-cols-2">
+                      <div>{isZh ? '客户：' : 'Customer: '}<span className="break-words font-semibold text-[var(--text-primary)]">{previewData.customer || '-'}</span></div>
                       <div>{isZh ? '版本：' : 'Edition: '}<span className="font-semibold text-[var(--text-primary)]">{previewData.edition || '-'}</span></div>
-                      <div className="col-span-2">{isZh ? '到期：' : 'Expires: '}<span className="font-mono font-semibold text-[var(--text-primary)]">{formatIsoDate(previewData.expire_at)}</span></div>
+                      <div className="sm:col-span-2">{isZh ? '到期：' : 'Expires: '}<span className="font-mono font-semibold text-[var(--text-primary)]">{formatIsoDate(previewData.expire_at)}</span></div>
                     </div>
 
                     {Array.isArray(previewData.purchased_modules) && previewData.purchased_modules.length > 0 && (
@@ -1189,7 +1189,7 @@ const LicenseManagementPage: React.FC<LicenseManagementPageProps> = ({ language,
                     {previewData.quotas && (
                       <div className="space-y-1 border-t border-indigo-200/70 pt-2 text-[11px] dark:border-indigo-500/20">
                         <div className="font-semibold text-[var(--text-primary)]">{isZh ? '配额变更' : 'Quota Changes'}</div>
-                        <div className="grid grid-cols-2 gap-1.5">
+                        <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
                           {quotaKeys.map(({ key, zh: lblZh, en: lblEn }) => {
                             const nextVal = previewData.quotas?.[key];
                             const curVal = previewData.current_quotas?.[key];
@@ -1260,9 +1260,9 @@ const LicenseManagementPage: React.FC<LicenseManagementPageProps> = ({ language,
           role="dialog"
           aria-modal="true"
           aria-label={isZh ? '管理员密码确认' : 'Administrator Password Confirmation'}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-[1px]"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/50 p-0 backdrop-blur-[1px] sm:items-center sm:p-4"
         >
-          <div className="w-full max-w-md space-y-4 rounded-2xl border border-[var(--header-border)] bg-[var(--card-bg)] p-5 shadow-xl">
+          <div className="max-h-[92dvh] w-full max-w-full overflow-y-auto space-y-4 rounded-t-2xl border border-[var(--header-border)] bg-[var(--card-bg)] px-5 pt-5 pb-[calc(1.25rem+var(--safe-bottom))] shadow-xl sm:max-w-md sm:rounded-2xl sm:pb-5">
             <div className="space-y-2">
               <h3 className="text-sm font-bold text-[var(--text-primary)]">
                 {authModalMode === 'activate'
@@ -1349,19 +1349,19 @@ const LicenseManagementPage: React.FC<LicenseManagementPageProps> = ({ language,
                 </div>
               )}
 
-              <div className="flex items-center justify-end gap-2 pt-1">
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
                 <button
                   type="button"
                   disabled={activating || applyingModules}
                   onClick={closePasswordModal}
-                  className="rounded-lg border border-[var(--header-border)] px-3.5 py-2 text-xs font-semibold text-[var(--muted-text)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                  className="min-h-[40px] rounded-lg border border-[var(--header-border)] px-3.5 py-2 text-xs font-semibold text-[var(--muted-text)] hover:text-[var(--text-primary)] disabled:opacity-50 sm:min-h-0"
                 >
                   {isZh ? '返回修改' : 'Back'}
                 </button>
                 <button
                   type="submit"
                   disabled={activating || applyingModules || !currentPassword.trim()}
-                  className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-bold text-white hover:bg-blue-700 disabled:opacity-50"
+                  className="min-h-[40px] rounded-lg bg-blue-600 px-4 py-2 text-xs font-bold text-white hover:bg-blue-700 disabled:opacity-50 sm:min-h-0"
                 >
                   {activating || applyingModules
                     ? (isZh ? '正在提交…' : 'Applying…')

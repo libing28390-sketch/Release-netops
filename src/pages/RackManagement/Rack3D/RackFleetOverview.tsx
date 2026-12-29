@@ -5,7 +5,7 @@ import { OrbitControls } from '@react-three/drei';
 import * as THREE from 'three';
 import {
   Activity, AlertTriangle, Box, Boxes, Building2, Cable, CheckCircle2, ChevronDown, ChevronRight,
-  Compass, Cpu, Crosshair, Download, ExternalLink, FileJson, Flame, Gauge, Hand, Info, Layers,
+  Compass, Cpu, Crosshair, Download, ExternalLink, FileJson, Flame, Gauge, Hand, Info, Layers, List,
   MapPin, Maximize2, Minimize2, Moon, Network, PanelRightClose, PanelRightOpen, Rotate3d,
   RotateCcw, RotateCw, ShieldAlert, Snowflake, Sparkles, Sun, Trash2, Upload, Wind, Wrench, X, Zap,
 } from 'lucide-react';
@@ -14,6 +14,9 @@ import { API } from '../constants';
 import { authHeaders } from '../helpers';
 import { buildDcimOdfRoute } from '../../../domain/dcimRoutes';
 import { useSystem } from '../../../hooks/useSystem';
+import { useIsMobile } from '../../../hooks/useIsMobile';
+import { MobileBottomSheet } from '../../../components/ui/MobileBottomSheet';
+import { MobileCard, MobileCardField, MobileCardList } from '../../../components/ui/MobileCardList';
 import {
   AutoRowFacingMode, buildDataCenterRoomModel, buildRackFleetLayout, DataCenterEquipmentPlacement,
   extractRoomSpatialCheckItems, OdfFrameRoomInput, SceneEntitySource, validateRoomSpatialIntegrity,
@@ -156,6 +159,8 @@ export const RackFleetOverview: React.FC<RackFleetOverviewProps> = ({
   layers: controlledLayers, onLayersChange, zh,
 }) => {
   const { hasModule } = useSystem();
+  const isMobile = useIsMobile();
+  const [mobileView, setMobileView] = useState<'list' | 'canvas'>('canvas');
   const topologyAllowed = hasModule('topology');
   const workspaceRootRef = useRef<HTMLDivElement | null>(null);
   const canvasHostRef = useRef<HTMLDivElement | null>(null);
@@ -167,7 +172,13 @@ export const RackFleetOverview: React.FC<RackFleetOverviewProps> = ({
   const [themeMode, setThemeMode] = useControlledState<RoomThemeMode>(controlledThemeMode, 'light', onThemeModeChange);
   const [businessView, setBusinessView] = useControlledState<RoomBusinessView>(controlledBusinessView, 'standard', onBusinessViewChange);
   const [cameraPreset, setCameraPreset] = useControlledState<RoomCameraPreset>(controlledCameraPreset, 'cutaway', onCameraPresetChange);
-  const [inspectorOpen, setInspectorOpen] = useControlledState<boolean>(controlledInspectorOpen, true, onInspectorOpenChange);
+  const [inspectorOpen, setInspectorOpen] = useControlledState<boolean>(
+    controlledInspectorOpen,
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? !window.matchMedia('(max-width: 767px)').matches
+      : true,
+    onInspectorOpenChange,
+  );
   const isDark = themeMode === 'dark';
 
   const [internalLayers, setInternalLayers] = useState<RoomLayerVisibility>(() => {
@@ -638,7 +649,7 @@ export const RackFleetOverview: React.FC<RackFleetOverviewProps> = ({
             {unit.isPlaceholder ? (zh ? '未建档' : 'Placeholder') : (zh ? 'CMDB 实态' : 'CMDB Live')}
           </span>
         </div>
-        <div className="grid grid-cols-3 gap-1.5 text-center text-[10px]">
+        <div className="grid grid-cols-1 gap-1.5 text-center text-[10px] sm:grid-cols-3">
           {odfKpis.map(k => (<div key={k.label} className={`rounded-lg border p-1.5 ${cardCls}`}><strong className={`block font-mono ${k.cls}`}>{k.value}</strong><span className={mutedTextCls}>{k.label}</span></div>))}
         </div>
         {frame?.trays && frame.trays.length > 0 && (
@@ -799,9 +810,15 @@ export const RackFleetOverview: React.FC<RackFleetOverviewProps> = ({
           <button type="button" data-testid="room-fullscreen-toggle" onClick={handleToggleFullscreen} className={headerBtnCls} title={isFullscreen ? (zh ? '退出全屏' : 'Exit Fullscreen') : (zh ? '全屏查看' : 'Fullscreen')}>
             {isFullscreen ? <Minimize2 size={11} /> : <Maximize2 size={11} />}<span className="hidden sm:inline">{isFullscreen ? (zh ? '退出' : 'Exit') : (zh ? '全屏' : 'Full')}</span>
           </button>
-          <button type="button" data-testid="room-inspector-toggle" onClick={() => setInspectorOpen(!inspectorOpen)} className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-medium transition-colors ${inspectorOpen ? t('border-cyan-500/45 bg-cyan-500/15 text-cyan-300', 'border-cyan-300 bg-cyan-50 text-cyan-700') : btnOutlineCls}`} title={inspectorOpen ? (zh ? '收起右侧属性与工具栏' : 'Collapse Inspector') : (zh ? '展开右侧属性与工具栏' : 'Expand Inspector')}>
+          <button type="button" data-testid="room-inspector-toggle" onClick={() => setInspectorOpen(!inspectorOpen)} className={`inline-flex min-h-[44px] items-center gap-1 rounded-lg border px-2.5 py-1 text-[10px] font-medium transition-colors md:min-h-0 md:px-2 ${inspectorOpen ? t('border-cyan-500/45 bg-cyan-500/15 text-cyan-300', 'border-cyan-300 bg-cyan-50 text-cyan-700') : btnOutlineCls}`} title={inspectorOpen ? (zh ? '收起右侧属性与工具栏' : 'Collapse Inspector') : (zh ? '展开右侧属性与工具栏' : 'Expand Inspector')}>
             {inspectorOpen ? <PanelRightClose size={11} /> : <PanelRightOpen size={11} />}<span>{inspectorOpen ? (zh ? '收起侧栏' : 'Hide Panel') : (zh ? '展开侧栏' : 'Inspector')}</span>
           </button>
+          {isMobile && (
+            <div className={`flex items-center rounded-lg border p-0.5 ${segWrapCls}`} role="group" aria-label={zh ? '3D 机房视图切换' : '3D room view toggle'}>
+              <button type="button" data-testid="room-mobile-list-btn" onClick={() => setMobileView('list')} className={`inline-flex min-h-[44px] items-center gap-1 rounded-md px-2.5 text-xs font-semibold ${mobileView === 'list' ? 'bg-cyan-600 text-white shadow-sm' : segInactiveCls}`}><List size={13} />{zh ? '列表' : 'List'}</button>
+              <button type="button" data-testid="room-mobile-canvas-btn" onClick={() => setMobileView('canvas')} className={`inline-flex min-h-[44px] items-center gap-1 rounded-md px-2.5 text-xs font-semibold ${mobileView === 'canvas' ? 'bg-cyan-600 text-white shadow-sm' : segInactiveCls}`}><Box size={13} />{zh ? '画布' : 'Canvas'}</button>
+            </div>
+          )}
         </div>
       </div>
 
@@ -840,7 +857,36 @@ export const RackFleetOverview: React.FC<RackFleetOverviewProps> = ({
 
       {/* MAIN BODY */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        <div ref={canvasHostRef} className={`relative min-h-0 min-w-0 flex-1 overflow-hidden ${isPanActive ? 'cursor-grab active:cursor-grabbing' : ''}`} style={{ backgroundColor: canvasBgHex }}>
+        {isMobile && mobileView === 'list' ? (
+          <div className="min-h-0 flex-1 overflow-y-auto p-3" data-testid="room-mobile-rack-list">
+            {visibleRacks.length === 0 ? (
+              <div className={`py-12 text-center text-xs ${mutedTextCls}`}>{zh ? '当前机房暂无可见机柜' : 'No visible racks'}</div>
+            ) : (
+              <MobileCardList>
+                {visibleRacks.map((rack) => {
+                  const snap = rackMetricsById[rack.id];
+                  return (
+                    <MobileCard
+                      key={rack.id}
+                      title={rack.name}
+                      subtitle={[rack.site_label, rack.floor, rack.room, rack.row].filter(Boolean).join(' / ') || '—'}
+                      onClick={() => handleSelectRackFromScene(rack.id)}
+                      actions={
+                        <button type="button" onClick={() => handleOpenRackSafe(rack.id)} className="inline-flex min-h-[44px] w-full items-center justify-center gap-1 rounded-lg bg-cyan-600 px-3 text-xs font-semibold text-white hover:bg-cyan-700">
+                          <ExternalLink size={13} />{zh ? '进入单机柜 3D' : 'Open Single-Rack 3D'}
+                        </button>
+                      }
+                    >
+                      <MobileCardField label={zh ? 'U位占用' : 'U-Slots'} value={`${snap?.usedU.value ?? rack.used_u ?? 0} / ${snap?.totalU ?? rack.total_u ?? 42}U`} />
+                      <MobileCardField label={zh ? '设备数' : 'Devices'} value={rack.device_count ?? 0} />
+                    </MobileCard>
+                  );
+                })}
+              </MobileCardList>
+            )}
+          </div>
+        ) : (
+        <div ref={canvasHostRef} className={`relative min-h-[340px] min-w-0 flex-1 overflow-hidden touch-none ${isPanActive ? 'cursor-grab active:cursor-grabbing' : ''}`} style={{ backgroundColor: canvasBgHex }}>
           {webglSupported ? (
             <Canvas
               frameloop={resolvedLayers.airflow ? 'always' : 'demand'} shadows={renderBudget.shadows}
@@ -884,8 +930,9 @@ export const RackFleetOverview: React.FC<RackFleetOverviewProps> = ({
             </div>
           )}
         </div>
+        )}
 
-        {inspectorOpen && (
+        {inspectorOpen && !isMobile && (
           <aside data-testid="room-right-inspector" className={`flex w-72 shrink-0 flex-col overflow-y-auto border-l text-xs xl:w-80 ${panelCls}`}>
             <div className={`border-b p-3 ${subtleDividerCls}`}>
               {selectedOdfUnit ? renderOdfInspector(selectedOdfUnit) : selectedFacility ? renderFacilityCard(selectedFacility) : selected && selectedMetrics ? renderSelectedRackCard(selected, selectedMetrics) : (
@@ -1061,6 +1108,26 @@ export const RackFleetOverview: React.FC<RackFleetOverviewProps> = ({
               )}
             </div>
           </aside>
+        )}
+        {inspectorOpen && isMobile && (
+          <MobileBottomSheet
+            open
+            onClose={() => setInspectorOpen(false)}
+            title={selectedOdfUnit?.label || selectedFacility?.label || selected?.name || (zh ? '机房资产概览' : 'Room Asset Summary')}
+            closeLabel={zh ? '收起侧栏' : 'Close inspector'}
+          >
+            <div className="space-y-3 text-xs" data-testid="room-inspector-mobile-sheet">
+              {selectedOdfUnit ? renderOdfInspector(selectedOdfUnit) : selectedFacility ? renderFacilityCard(selectedFacility) : selected && selectedMetrics ? renderSelectedRackCard(selected, selectedMetrics) : (
+                <div className="space-y-2">
+                  <div className="grid grid-cols-2 gap-1.5 text-[10px]">
+                    <div className="rounded-lg border border-slate-200 p-2 dark:border-slate-800"><span className="text-slate-500">{zh ? '可见机柜' : 'Visible Racks'}</span><strong className="mt-0.5 block font-mono text-sm">{effectiveRacks.length}</strong></div>
+                    <div className="rounded-lg border border-slate-200 p-2 dark:border-slate-800"><span className="text-slate-500">{zh ? 'U位总占用' : 'Total U Used'}</span><strong className="mt-0.5 block font-mono text-sm">{roomAggregateMetrics.usedU.value ?? 0}/{roomAggregateMetrics.totalU}U</strong></div>
+                  </div>
+                  <p className="text-[11px] text-slate-500">{zh ? '切换到「列表」或点击 3D 场景中的机柜、ODF、设施即可查看真实台账与遥测口径。' : 'Switch to List or tap any rack, ODF, or facility in 3D to inspect.'}</p>
+                </div>
+              )}
+            </div>
+          </MobileBottomSheet>
         )}
       </div>
     </div>

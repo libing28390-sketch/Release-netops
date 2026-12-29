@@ -26,7 +26,7 @@ const CandidateModal: React.FC<CandidateModalProps> = ({zh, open, candidates, on
             initial={{ opacity: 0, scale: 0.95, y: 15 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.95, y: 15 }}
-            className="relative w-full max-w-xl bg-white rounded-2xl shadow-2xl overflow-hidden border border-slate-100 flex flex-col z-10 max-h-[80vh]"
+            className="relative w-full max-w-xl bg-white rounded-2xl shadow-2xl overflow-hidden border border-slate-100 flex flex-col z-10 max-h-[92dvh]"
             onClick={e => e.stopPropagation()}
           >
             <div className="px-6 py-4 bg-gradient-to-r from-slate-900 to-[#0f172a] text-white flex items-center justify-between border-b border-white/10">
@@ -53,12 +53,12 @@ const CandidateModal: React.FC<CandidateModalProps> = ({zh, open, candidates, on
                 {zh ? `已勾选 ${candidates.filter(c => c.selected).length} / ${candidates.length} 台` : `${candidates.filter(c => c.selected).length} / ${candidates.length} selected`}
               </span>
             </div>
-            <div className="flex-1 overflow-y-auto p-6 space-y-2 custom-scrollbar max-h-[50vh]">
+            <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-2 custom-scrollbar min-h-0">
               {candidates.map((cand, idx) => (
                 <div
                   key={cand.ip}
                   onClick={() => onToggle(idx)}
-                  className={`flex items-center gap-3 px-4 py-3 rounded-xl border transition-all cursor-pointer ${
+                  className={`flex flex-wrap sm:flex-nowrap items-center gap-2 sm:gap-3 px-3 sm:px-4 py-3 rounded-xl border transition-all cursor-pointer ${
                     cand.selected
                       ? 'border-cyan-400 bg-cyan-50/60 shadow-2xs text-slate-900 font-bold'
                       : 'border-slate-200/80 bg-white text-slate-500 hover:border-slate-300 opacity-70'
@@ -90,11 +90,11 @@ const CandidateModal: React.FC<CandidateModalProps> = ({zh, open, candidates, on
                 </div>
               ))}
             </div>
-            <div className="px-6 py-4 bg-slate-50/80 border-t border-slate-100 flex items-center justify-end gap-2.5">
+            <div className="shrink-0 px-4 sm:px-6 pt-3 pb-[calc(0.75rem+var(--safe-bottom))] sm:py-4 bg-slate-50/80 border-t border-slate-100 flex items-center justify-end gap-2.5">
               <button
                 type="button"
                 onClick={onClose}
-                className="px-4 py-2 rounded-xl border border-slate-200 font-semibold text-xs text-slate-600 hover:bg-slate-100 transition-all"
+                className="min-h-9 px-4 py-2 rounded-xl border border-slate-200 font-semibold text-xs text-slate-600 hover:bg-slate-100 transition-all"
               >
                 {zh ? '取消' : 'Cancel'}
               </button>
@@ -102,7 +102,7 @@ const CandidateModal: React.FC<CandidateModalProps> = ({zh, open, candidates, on
                 type="button"
                 onClick={onConfirm}
                 disabled={candidates.filter(c => c.selected).length === 0}
-                className="px-5 py-2 rounded-xl bg-blue-600 text-white font-bold text-xs hover:bg-blue-700 transition-all disabled:opacity-40 disabled:cursor-not-allowed shadow-md shadow-blue-950/10"
+                className="min-h-9 px-5 py-2 rounded-xl bg-blue-600 text-white font-bold text-xs hover:bg-blue-700 transition-all disabled:opacity-40 disabled:cursor-not-allowed shadow-md shadow-blue-950/10"
               >
                 {zh ? `确认添加 (${candidates.filter(c => c.selected).length}台)` : `Add Selected (${candidates.filter(c => c.selected).length})`}
               </button>

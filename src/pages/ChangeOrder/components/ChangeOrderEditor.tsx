@@ -102,6 +102,7 @@ export const ChangeOrderEditor: React.FC<Props> = ({
   const [precheckSuccess, setPrecheckSuccess] = useState(false);
   const [precheckLoading, setPrecheckLoading] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const previewAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     const onOutside = (e: MouseEvent) => { if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) setIsDropdownOpen(false); };
@@ -179,9 +180,9 @@ export const ChangeOrderEditor: React.FC<Props> = ({
     return buildLocalTemplatePreview(selectedScenario, selectedScenarioPlatform || selectedScenarioPlatforms[0] || '', templateVariables);
   }, [templatePreview, templatePreviewError, selectedScenarioPlatform, selectedScenarioPlatforms, selectedScenario, templateVariables]);
 
-  const postValidate = async (scenarioId: string, platform: string) => {
+  const postValidate = async (scenarioId: string, platform: string, signal?: AbortSignal) => {
     const resp = await fetch('/api/change-orders/validate', {
-      method: 'POST', headers: authHeaders(true),
+      method: 'POST', headers: authHeaders(true), signal,
       body: JSON.stringify({ scenario_id: scenarioId, source_kind: selectedScenario?.source_kind || 'scenario', platform, variables: templateVariables, target_devices: form.target_devices }),
     });
     const data = await resp.json().catch(() => ({}));
@@ -190,8 +191,11 @@ export const ChangeOrderEditor: React.FC<Props> = ({
   };
 
   const fetchTemplatePreview = async () => {
+    previewAbortRef.current?.abort();
     const effPlatform = selectedScenarioPlatform || selectedScenarioPlatforms[0] || '';
     if (commandMode !== 'template' || !selectedScenarioId || !effPlatform) { setTemplatePreview(null); return; }
+    const controller = new AbortController();
+    previewAbortRef.current = controller;
     setTemplatePreviewLoading(true); setTemplatePreviewError('');
     try {
       const targetVendor = platforms[effPlatform]?.vendor;
@@ -203,7 +207,8 @@ export const ChangeOrderEditor: React.FC<Props> = ({
           || selectedScenario?.templates?.[0];
         resolvedId = tpl ? tpl.id : baseId;
       }
-      const data = await postValidate(resolvedId, effPlatform);
+      const data = await postValidate(resolvedId, effPlatform, controller.signal);
+      if (controller.signal.aborted) return;
       if (!data.success) throw new Error(data.detail || data.message || 'Preview failed');
       if (data.valid) {
         setTemplatePreview({
@@ -218,15 +223,28 @@ export const ChangeOrderEditor: React.FC<Props> = ({
         setTemplatePreviewError(data.errors?.join(' \n ') || (zh ? '模板参数校验未通过' : 'Template validation failed'));
       }
     } catch (error) {
+      if (controller.signal.aborted) return;
       setTemplatePreview(null);
       setTemplatePreviewError(error instanceof Error ? error.message : (zh ? '模板预览失败' : 'Template preview failed'));
-    } finally { setTemplatePreviewLoading(false); }
+    } finally {
+      if (previewAbortRef.current === controller) {
+        previewAbortRef.current = null;
+        setTemplatePreviewLoading(false);
+      }
+    }
   };
 
   useEffect(() => {
-    if (commandMode !== 'template' || !selectedScenarioId) { setTemplatePreview(null); setTemplatePreviewError(''); return; }
+    if (commandMode !== 'template' || !selectedScenarioId) {
+      previewAbortRef.current?.abort();
+      setTemplatePreview(null); setTemplatePreviewError('');
+      return;
+    }
     const timer = setTimeout(() => { void fetchTemplatePreview(); }, 300);
-    return () => clearTimeout(timer);
+    return () => {
+      clearTimeout(timer);
+      previewAbortRef.current?.abort();
+    };
   }, [commandMode, selectedScenarioId, selectedScenarioPlatform, templateVariables]);
   useEffect(() => { setPrecheckErrors([]); setPrecheckSuccess(false); }, [selectedScenarioId, selectedScenarioPlatform, templateVariables]);
 
@@ -256,20 +274,38 @@ export const ChangeOrderEditor: React.FC<Props> = ({
 
   useEffect(() => {
     if (!showDevicePicker) return;
+    const controller = new AbortController();
     const timer = setTimeout(async () => {
       setDeviceLoading(true);
       try {
-        const params = new URLSearchParams({ mode: 'light' });
+        const params = new URLSearchParams({
+          mode: 'light',
+          page: '1',
+          page_size: '12',
+          include_counts: 'false',
+        });
         if (deviceKeyword.trim()) params.set('search', deviceKeyword.trim());
-        const data = await (await fetch(`/api/devices?${params}`, { headers: authHeaders() })).json();
-        const rows = Array.isArray(data) ? data : (data?.data || []);
+        const res = await fetch(`/api/devices?${params}`, { headers: authHeaders(), signal: controller.signal });
+        if (!res.ok) throw new Error('Failed to load devices');
+        const data = await res.json();
+        if (controller.signal.aborted) return;
+        const rows = Array.isArray(data)
+          ? data
+          : (Array.isArray(data?.items) ? data.items : (Array.isArray(data?.data) ? data.data : []));
         setDeviceOptions(rows.map((d: any) => ({
           id: String(d.id || ''), hostname: String(d.hostname || ''), ip_address: String(d.ip_address || ''),
           platform: String(d.platform || ''), asset_tag: String(d.asset_tag || ''),
         })).filter((d: any) => d.hostname || d.ip_address).slice(0, 12));
-      } catch { setDeviceOptions([]); } finally { setDeviceLoading(false); }
+      } catch {
+        if (!controller.signal.aborted) setDeviceOptions([]);
+      } finally {
+        if (!controller.signal.aborted) setDeviceLoading(false);
+      }
     }, 250);
-    return () => clearTimeout(timer);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
   }, [deviceKeyword, showDevicePicker]);
 
   const confirmSelectedDevice = () => {
@@ -329,8 +365,8 @@ export const ChangeOrderEditor: React.FC<Props> = ({
       <div className="flex gap-2">
         <input id={opts.id} value={opts.value} onChange={(e) => opts.setValue(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); opts.onAdd(); } }} placeholder={opts.placeholder}
-          className="flex-1 px-3 py-2 text-sm font-mono border border-black/10 rounded-xl outline-none focus:border-[#00bceb]/40 bg-white text-black" />
-        <button type="button" aria-label={opts.addLabel} title={opts.addLabel} onClick={opts.onAdd} className="px-3 py-2 rounded-xl bg-[#00bceb]/10 text-[#00bceb] text-sm font-medium hover:bg-[#00bceb]/18 transition-all"><Plus size={15} /></button>
+          className="min-w-0 flex-1 px-3 py-2 text-sm font-mono border border-black/10 rounded-xl outline-none focus:border-[#00bceb]/40 bg-white text-black" />
+        <button type="button" aria-label={opts.addLabel} title={opts.addLabel} onClick={opts.onAdd} className="inline-flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center rounded-xl bg-[#00bceb]/10 px-3 py-2 text-sm font-medium text-[#00bceb] transition-all hover:bg-[#00bceb]/18 sm:min-h-0 sm:min-w-0"><Plus size={15} /></button>
       </div>
       {opts.items.length > 0 ? (
         <div className={`mt-2 bg-slate-900 rounded-xl p-3 font-mono text-xs leading-relaxed max-h-28 overflow-y-auto ${opts.itemCls}`}>
@@ -451,8 +487,8 @@ export const ChangeOrderEditor: React.FC<Props> = ({
               )}
             </div>
             {showDevicePicker && (
-              <div className="mt-4 rounded-3xl border border-black/10 bg-white p-5 shadow-sm">
-                <div className="flex flex-wrap items-center justify-between gap-4 mb-4">
+              <div className="mt-4 rounded-2xl border border-black/10 bg-white p-3.5 shadow-sm sm:rounded-3xl sm:p-5">
+                <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
                   <div>
                     <p className="text-sm font-semibold text-black/75">{zh ? '选择目标设备' : 'Select target devices'}</p>
                     <p className="text-[11px] text-black/40 mt-1">{zh ? '搜索设备库（支持主机名/IP/管理IP/资产标签），选择设备后点击确认添加。' : 'Search inventory by hostname, IP, management IP or asset tag. Select a device and confirm to add.'}</p>
@@ -480,22 +516,22 @@ export const ChangeOrderEditor: React.FC<Props> = ({
                           return (
                             <button key={`${dev.id}-${dev.ip_address}`} type="button" onClick={() => setSelectedInventoryDevices(isChecked ? selectedInventoryDevices.filter((d) => d.id !== dev.id) : [...selectedInventoryDevices, dev])}
                               className={`w-full px-4 py-3 text-left text-sm text-black/80 hover:bg-[#00bceb]/8 border-b last:border-b-0 border-black/10 transition-all ${isChecked ? 'bg-[#00bceb]/15' : ''}`}>
-                              <div className="flex items-center gap-3">
+                              <div className="flex items-center gap-3 min-w-0">
                                 <input type="checkbox" checked={isChecked} readOnly className="w-4 h-4 rounded text-[#06b6d4] focus:ring-[#06b6d4] border-black/20 shrink-0" />
-                                <div><div className="font-semibold text-sm text-black/85">{dev.hostname || (zh ? '未命名设备' : 'Unnamed')}</div><div className="text-[11px] text-black/45 mt-0.5">{dev.asset_tag ? `${dev.asset_tag} · ` : ''}{dev.ip_address || '—'}</div></div>
+                                <div className="min-w-0"><div className="truncate font-semibold text-sm text-black/85">{dev.hostname || (zh ? '未命名设备' : 'Unnamed')}</div><div className="truncate text-[11px] text-black/45 mt-0.5">{dev.asset_tag ? `${dev.asset_tag} · ` : ''}{dev.ip_address || '—'}</div></div>
                               </div>
                             </button>
                           );
                         })}
                   </div>
-                  <div className="rounded-3xl border border-black/10 bg-slate-50 p-4 flex flex-col justify-between">
+                  <div className="rounded-2xl border border-black/10 bg-slate-50 p-3 flex flex-col justify-between sm:rounded-3xl sm:p-4">
                     <div>
                       <p className="text-xs font-semibold text-black/50 mb-2">{zh ? '已勾选设备' : 'Selected devices'}</p>
                       {selectedInventoryDevices.length > 0 ? (
                         <div className="space-y-2 max-h-52 overflow-y-auto pr-1">
                           {selectedInventoryDevices.map((dev) => (
-                            <div key={dev.id} className="flex justify-between items-center rounded-xl border border-black/5 bg-white p-2.5">
-                              <div><div className="font-medium text-xs text-black/80">{dev.hostname || (zh ? '未命名' : 'Unnamed')}</div><div className="text-[10px] text-black/40 mt-0.5">{dev.ip_address || '—'}</div></div>
+                            <div key={dev.id} className="flex justify-between items-center gap-2 rounded-xl border border-black/5 bg-white p-2.5">
+                              <div className="min-w-0"><div className="truncate font-medium text-xs text-black/80">{dev.hostname || (zh ? '未命名' : 'Unnamed')}</div><div className="truncate text-[10px] text-black/40 mt-0.5">{dev.ip_address || '—'}</div></div>
                               <button type="button" onClick={(e) => { e.stopPropagation(); setSelectedInventoryDevices(selectedInventoryDevices.filter((d) => d.id !== dev.id)); }} className="p-1 hover:bg-black/5 rounded-lg transition-colors text-black/30 hover:text-rose-500"><X size={14} /></button>
                             </div>
                           ))}
@@ -514,8 +550,8 @@ export const ChangeOrderEditor: React.FC<Props> = ({
           </FormSection>
 
           <FormSection title={zh ? '机器命令与回退' : 'Machine commands and rollback'} description={zh ? '选择手工命令或模板生成命令；同时准备可执行的回退命令。' : 'Enter commands manually or generate them from a template, and prepare rollback commands.'} className="rounded-xl" contentClassName="space-y-4">
-            <div className="rounded-2xl border border-black/8 bg-black/[0.015] p-4">
-              <div className="flex items-center justify-between gap-3 mb-3">
+            <div className="rounded-2xl border border-black/8 bg-black/[0.015] p-3 sm:p-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
                 <div><p className="text-xs font-semibold text-black/65">{zh ? '机器命令' : 'Machine Commands'}</p><p className="mt-1 text-[11px] text-black/40">{zh ? '填写需要在目标设备执行的命令。' : 'Commands to run on the target devices.'}</p></div>
                 <div className="inline-flex rounded-xl bg-white p-1 ring-1 ring-black/8">
                   {([['manual', zh ? '手工命令' : 'Manual'], ['template', zh ? '模板场景' : 'Template']] as const).map(([mode, label]) => (
@@ -583,7 +619,7 @@ export const ChangeOrderEditor: React.FC<Props> = ({
                             const helpText = getVariableHelpText(v.key, selectedScenarioPlatform, zh);
                             const vLabel = variableLabel(v, language);
                             return (
-                              <div key={v.key} className={v.type === 'textarea' ? 'col-span-2' : ''}>
+                              <div key={v.key} className={v.type === 'textarea' ? 'sm:col-span-2' : ''}>
                                 <label className="block text-xs font-semibold text-black/50 mb-1.5">{vLabel}{v.required && <span className="text-rose-500 ml-1">*</span>}</label>
                                 {v.type === 'textarea'
                                   ? <textarea title={vLabel} value={templateVariables[v.key] || ''} onChange={(e) => assignTemplateVariable(v.key, e.target.value)} placeholder={hint} rows={3} className={`${SELECT_CLS} resize-none font-mono text-xs`} />
@@ -677,7 +713,7 @@ export const ChangeOrderEditor: React.FC<Props> = ({
           {FEATURE_CONTROL_SHEET && (
             <FormSection title={zh ? '变更控制表' : 'Change control sheet'} description={zh ? '正式提交前请补全这些必填项；草稿可先保存。' : 'Complete these required fields before submission; you can save a draft first.'} className="rounded-xl" contentClassName="space-y-3">
               <button type="button" aria-expanded={showControlSheet} onClick={() => setShowControlSheet((v) => !v)}
-                className="flex min-h-9 w-full items-center justify-between gap-3 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface-muted)] px-3 text-left text-[12px] font-medium text-[var(--ui-fg)] hover:bg-[var(--ui-surface-emphasis)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-accent)]">
+                className="flex min-h-10 w-full flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface-muted)] px-3 py-2 text-left text-[12px] font-medium text-[var(--ui-fg)] hover:bg-[var(--ui-surface-emphasis)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-accent)] sm:min-h-9 sm:flex-nowrap sm:gap-3 sm:py-0">
                 <div className="flex min-w-0 items-center gap-2"><ClipboardCheck size={15} className="shrink-0 text-[var(--ui-fg-muted)]" /><span>{showControlSheet ? (zh ? '收起控制表字段' : 'Hide control sheet fields') : (zh ? '填写控制表字段' : 'Edit control sheet fields')}</span></div>
                 <span className="flex shrink-0 items-center gap-2 text-[11px] text-[var(--ui-fg-muted)]">
                   <span className={`rounded-full border px-2 py-0.5 ${missingControlSheetFields.length ? 'border-[var(--ui-warning)]/35 bg-[var(--ui-warning-subtle)] text-[var(--ui-warning)]' : 'border-[var(--ui-success)]/35 bg-[var(--ui-success-subtle)] text-[var(--ui-success)]'}`}>
@@ -752,9 +788,9 @@ export const ChangeOrderEditor: React.FC<Props> = ({
             </FormSection>
           )}
         </div>
-        <FormActionBar sticky className="!justify-between !px-3 sm:!px-5">
+        <FormActionBar sticky className="!justify-between gap-2 !px-3 !pb-[calc(0.75rem+var(--safe-bottom))] sm:!px-5">
           <p className="text-[11px] leading-4 text-[var(--ui-fg-muted)]">{zh ? '草稿不进入审核；正式提交按现有审核流程处理。' : 'Drafts do not start review; submission follows the existing approval flow.'}</p>
-          <div className="flex flex-wrap justify-end gap-2">
+          <div className="flex w-full flex-wrap justify-end gap-2 sm:w-auto">
             <ActionButton size="sm" onClick={() => closeEditor()}>{zh ? '取消' : 'Cancel'}</ActionButton>
             <ActionButton size="sm" icon={Save} onClick={handleSaveDraft} disabled={saving || !form.title.trim() || hasUnconfirmedMirrorConflicts} title={hasUnconfirmedMirrorConflicts ? (zh ? '请先确认将以工单正文为准' : 'Confirm the order as the source of truth before saving') : undefined}>{zh ? '保存草稿' : 'Save draft'}</ActionButton>
             <ActionButton size="sm" variant="primary" icon={saving ? RefreshCw : CheckCircle2} iconClassName={saving ? 'animate-spin' : undefined}

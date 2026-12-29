@@ -2,6 +2,8 @@ import React from 'react';
 import { Building2, ChevronDown, ChevronRight, FolderOpen, PanelLeftClose, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
 import { evaluateTreeDropTarget, getDescendantIds, locationTypeLabel, type TreeDragSource, type TreeDropEvaluation, type TreeDropTarget } from '../spatialTree';
 import type { Rack, RackSummary } from '../types';
+import { MobileBottomSheet } from '../../../components/ui/MobileBottomSheet';
+import { useIsMobile } from '../../../hooks/useIsMobile';
 
 export interface SpatialLocationItem {
   id: string;
@@ -74,13 +76,11 @@ export const RackInfraTreePanel: React.FC<RackInfraTreePanelProps> = React.memo(
   onOpenNewRoomModal, onOpenNewRackFor, onOpenEditLocation, onRequestDeleteLocation,
   onOpenEditRack, onDeleteRack, formatLocationPath,
 }) => {
+  const isMobile = useIsMobile();
   const isRackScope = viewMode === '2d' || viewMode === '3d';
   const allSelected = !selectedSiteId && !selectedLocationId && !unassignedOnlySiteId && !isRackScope;
-  return (
-    <div
-      className={`${viewMode === '3d' ? 'hidden md:flex' : 'flex'} w-64 flex-shrink-0 rounded-xl overflow-hidden flex-col`}
-      style={{ background: 'var(--card-bg)', border: '1px solid var(--card-border)' }}
-    >
+  const treeContent = (
+    <>
       <div className="p-2.5 space-y-2 border-b" style={{ borderColor: 'var(--card-border)' }}>
         <div className="flex items-center justify-between gap-1">
           <span className="text-xs font-bold" style={{ color: 'var(--heading-text)' }}> {zh ? '物理资源树' : 'Infrastructure Tree'} </span>
@@ -89,13 +89,15 @@ export const RackInfraTreePanel: React.FC<RackInfraTreePanelProps> = React.memo(
               type="button"
               onClick={() => onOpenNewRoomModal()}
               title={zh ? '按当前选中层级新增楼栋 / 楼层 / 机房' : 'Add building, floor, or room'}
-              className="inline-flex items-center gap-0.5 rounded-md bg-blue-600/15 px-1.5 py-0.5 text-[11px] font-semibold text-blue-600 hover:bg-blue-600/25 dark:text-blue-400"
+              className="inline-flex min-h-[36px] items-center gap-0.5 rounded-md bg-blue-600/15 px-2 py-0.5 text-[11px] font-semibold text-blue-600 hover:bg-blue-600/25 dark:text-blue-400 md:min-h-0 md:px-1.5"
             >
               <Plus size={11} /> {zh ? '空间' : 'Space'}
             </button>
+            {!isMobile && (
             <button type="button" onClick={onCollapse} title={zh ? '收起资源树' : 'Collapse tree'} className="rounded p-1 hover:bg-slate-500/15" style={{ color: 'var(--muted-text)' }}>
               <PanelLeftClose size={13} />
             </button>
+            )}
           </div>
         </div>
         <div className="flex items-center gap-1.5 rounded-lg border px-2 py-1" style={{ background: 'var(--app-hover-bg)', borderColor: 'var(--card-border)' }}>
@@ -315,6 +317,29 @@ export const RackInfraTreePanel: React.FC<RackInfraTreePanelProps> = React.memo(
       <div className="flex items-center justify-between border-t px-2.5 py-1.5 text-[10px]" style={{ borderColor: 'var(--card-border)', color: 'var(--muted-text)' }}>
         <span>{zh ? `${locations.length} 空间 · ${totalRacksCount} 机柜` : `${locations.length} spaces · ${totalRacksCount} racks`}</span>
       </div>
+    </>
+  );
+  if (isMobile) {
+    return (
+      <MobileBottomSheet
+        open
+        onClose={onCollapse}
+        title={zh ? '物理资源树' : 'Infrastructure Tree'}
+        subtitle={zh ? `${locations.length} 空间 · ${totalRacksCount} 机柜` : `${locations.length} spaces · ${totalRacksCount} racks`}
+        closeLabel={zh ? '收起资源树' : 'Collapse tree'}
+      >
+        <div className="-mx-4 -my-3 flex flex-col" data-testid="rack-infra-tree-mobile-sheet">
+          {treeContent}
+        </div>
+      </MobileBottomSheet>
+    );
+  }
+  return (
+    <div
+      className={`${viewMode === '3d' ? 'hidden md:flex' : 'flex'} w-64 flex-shrink-0 rounded-xl overflow-hidden flex-col`}
+      style={{ background: 'var(--card-bg)', border: '1px solid var(--card-border)' }}
+    >
+      {treeContent}
     </div>
   );
 });

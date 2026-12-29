@@ -183,12 +183,12 @@ const DeviceFormModal: React.FC<DeviceFormModalProps> = ({
   const title = language === 'zh' ? '编辑设备' : 'Edit Device';
   const submitLabel = language === 'zh' ? '保存修改' : 'Save Changes';
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/35 p-3">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/35 p-2 sm:p-3">
       <motion.div
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
         transition={{ duration: 0.12 }}
-        className="nx-form-dialog-surface flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border"
+        className="nx-form-dialog-surface flex max-h-[92dvh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border"
       >
         <div className="nx-dialog-header flex items-center justify-between border-b p-4 sm:p-6">
           <div className="flex items-center gap-3">
@@ -695,7 +695,7 @@ const DeviceFormModal: React.FC<DeviceFormModalProps> = ({
           )}
           </FormSection>
         </div>
-        <FormActionBar className="nx-dialog-footer shrink-0 !p-4 sm:!p-6">
+        <FormActionBar className="nx-dialog-footer shrink-0 !px-4 !pt-4 !pb-[calc(1rem+var(--safe-bottom))] sm:!p-6">
           <button onClick={onClose} className="nx-dialog-action-secondary rounded-lg border px-4 py-2 text-sm font-medium" > {language === 'zh' ? '取消' : 'Cancel'} </button>
           <button
             onClick={onSubmit}

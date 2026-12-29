@@ -53,22 +53,22 @@ const AddScenarioModal: React.FC<AddScenarioModalProps> = ({
   if (!open) return null;
   const isDark = resolvedTheme === 'dark';
   return (
-    <div className="fixed inset-0 bg-black/35 backdrop-blur-sm flex items-center justify-center z-[70] p-4">
+    <div className="fixed inset-0 bg-black/35 backdrop-blur-sm flex items-center justify-center z-[70] p-2 sm:p-4">
       <motion.div
         initial={{ opacity: 0, y: 12, scale: 0.98 }}
         animate={{ opacity: 1, y: 0, scale: 1 }}
-        className={`w-full max-w-3xl rounded-2xl border shadow-2xl overflow-hidden ${isDark ? 'bg-[#121c2d] border-white/10' : 'bg-white border-black/10'}`}
+        className={`w-full max-w-3xl max-h-[92dvh] flex flex-col rounded-2xl border shadow-2xl overflow-hidden ${isDark ? 'bg-[#121c2d] border-white/10' : 'bg-white border-black/10'}`}
       >
-        <div className={`px-6 py-4 border-b flex items-center justify-between ${isDark ? 'border-white/10' : 'border-black/10'}`}>
-          <div>
+        <div className={`px-4 sm:px-6 py-4 border-b flex items-center justify-between shrink-0 ${isDark ? 'border-white/10' : 'border-black/10'}`}>
+          <div className="min-w-0 pr-2">
             <h3 className={`text-lg font-bold ${isDark ? 'text-white/90' : 'text-[#0b2a3c]'}`}>Create Custom Scenario</h3>
             <p className={`text-xs mt-1 ${isDark ? 'text-white/45' : 'text-black/45'}`}>Define a reusable playbook scenario (single platform).</p>
           </div>
-          <button onClick={onClose} className={isDark ? 'text-white/50 hover:text-white' : 'text-black/40 hover:text-black'} title="Close"> <X size={18} /> </button>
+          <button onClick={onClose} className={`shrink-0 ${isDark ? 'text-white/50 hover:text-white' : 'text-black/40 hover:text-black'}`} title="Close"> <X size={18} /> </button>
         </div>
-        <div className="p-6 grid grid-cols-2 gap-4 max-h-[70vh] overflow-auto">
+        <div className="p-4 sm:p-6 grid grid-cols-1 sm:grid-cols-2 gap-4 flex-1 min-h-0 overflow-y-auto">
           {draftOrigin.kind === 'template' && (
-            <div className="col-span-2 rounded-2xl border border-[#00bceb]/20 bg-[#00bceb]/6 px-4 py-4">
+            <div className="sm:col-span-2 rounded-2xl border border-[#00bceb]/20 bg-[#00bceb]/6 px-4 py-4">
               <div className="flex items-start justify-between gap-4">
                 <div>
                   <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-[#007d9d]"> {language === 'zh' ? 'Template Imported Draft' : 'Template Imported Draft'} </p>
@@ -109,7 +109,7 @@ const AddScenarioModal: React.FC<AddScenarioModalProps> = ({
             <label className="text-[10px] font-bold uppercase tracking-widest text-black/45">Category</label>
             <input value={form.category} onChange={(e) => onFormChange((prev) => ({ ...prev, category: e.target.value }))} title="Scenario category" placeholder="routing / access / security" className="mt-1 w-full px-3 py-2 border border-black/10 rounded-xl text-sm outline-none" />
           </div>
-          <div className="grid grid-cols-3 gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
             <div>
               <label className="text-[10px] font-bold uppercase tracking-widest text-black/45">Icon</label>
               <input value={form.icon} onChange={(e) => onFormChange((prev) => ({ ...prev, icon: e.target.value }))} title="Scenario icon" placeholder="Zap" className="mt-1 w-full px-3 py-2 border border-black/10 rounded-xl text-sm outline-none" />
@@ -129,16 +129,16 @@ const AddScenarioModal: React.FC<AddScenarioModalProps> = ({
               </select>
             </div>
           </div>
-          <div className="col-span-2">
+          <div className="sm:col-span-2">
             <label className="text-[10px] font-bold uppercase tracking-widest text-black/45">Pre-Check Commands (one per line)</label>
             <textarea value={form.pre_check} onChange={(e) => onFormChange((prev) => ({ ...prev, pre_check: e.target.value }))} title="Pre-check commands" placeholder="show interface status" className="mt-1 w-full h-20 px-3 py-2 border border-black/10 rounded-xl text-xs font-mono outline-none" />
           </div>
-          <div className="col-span-2">
+          <div className="sm:col-span-2">
             <label className="text-[10px] font-bold uppercase tracking-widest text-black/45">Execute Commands (one per line)</label>
             <textarea value={form.execute} onChange={(e) => onFormChange((prev) => ({ ...prev, execute: e.target.value }))} title="Execute commands" placeholder="configure terminal" className="mt-1 w-full h-24 px-3 py-2 border border-black/10 rounded-xl text-xs font-mono outline-none" />
           </div>
           {variables.length > 0 && (
-            <div className="col-span-2 rounded-2xl border border-black/10 bg-black/[0.02] p-4">
+            <div className="sm:col-span-2 rounded-2xl border border-black/10 bg-black/[0.02] p-4">
               <div className="flex items-center justify-between gap-3 mb-3">
                 <div>
                   <label className="text-[10px] font-bold uppercase tracking-widest text-black/45">Variables</label>
@@ -167,7 +167,7 @@ const AddScenarioModal: React.FC<AddScenarioModalProps> = ({
               </div>
             </div>
           )}
-          <div className="col-span-2 grid grid-cols-2 gap-3">
+          <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="text-[10px] font-bold uppercase tracking-widest text-black/45">Post-Check Commands</label>
               <textarea value={form.post_check} onChange={(e) => onFormChange((prev) => ({ ...prev, post_check: e.target.value }))} title="Post-check commands" placeholder="show logging | last 20" className="mt-1 w-full h-20 px-3 py-2 border border-black/10 rounded-xl text-xs font-mono outline-none" />
@@ -178,7 +178,7 @@ const AddScenarioModal: React.FC<AddScenarioModalProps> = ({
             </div>
           </div>
         </div>
-        <div className={`px-6 py-4 border-t flex gap-3 ${isDark ? 'border-white/10' : 'border-black/10'}`}>
+        <div className={`px-4 sm:px-6 py-4 border-t flex gap-3 shrink-0 ${isDark ? 'border-white/10' : 'border-black/10'}`}>
           <button onClick={onClose} className={`flex-1 px-4 py-2.5 rounded-xl text-sm font-medium transition-all ${isDark ? 'bg-white/10 text-white/80 hover:bg-white/15' : 'bg-black/[0.04] text-black/70 hover:bg-black/[0.08]'}`}>
             Cancel
           </button>

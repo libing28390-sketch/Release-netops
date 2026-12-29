@@ -108,7 +108,10 @@ class ReportMetricResolver:
         if len(unique_specs) != len(specs):
             raise ValueError("Metric keys must be unique")
         counts = Counter(identities)
-        results = { identity: {  spec.key: self._result(MetricQuality.NO_DATA, "STABLE_ID_NOT_FOUND")  for spec in specs }  for identity in counts}
+        # MetricResult is frozen. Share only this request's missing value, never the row maps.
+        missing = self._result(MetricQuality.NO_DATA, "STABLE_ID_NOT_FOUND")
+        defaults = dict.fromkeys(unique_specs, missing)
+        results = {identity: defaults.copy() for identity in counts}
         duplicate_identities = {identity for identity, count in counts.items() if count > 1}
         for identity in duplicate_identities:
             results[identity] = { spec.key: self._result(MetricQuality.AMBIGUOUS, "DUPLICATE_STABLE_ID")  for spec in specs}
@@ -135,7 +138,7 @@ class ReportMetricResolver:
             for identity in tenant_identities:
                 identities_by_asset[identity.asset_id].add(identity)
             for asset_batch in _chunks(asset_ids, REPORT_ASSET_BATCH_SIZE):
-                batch_identities = { identity for identity in tenant_identities if identity.asset_id in asset_batch}
+                batch_identities = {item for asset in asset_batch for item in identities_by_asset[asset]}
                 for spec_batch in _chunks(specs, REPORT_SPEC_BATCH_SIZE):
                     for asset_label in ("asset_id", "nexora_asset_id"):
                         if time.monotonic() >= query_deadline:
@@ -174,18 +177,18 @@ class ReportMetricResolver:
                     break
             if query_budget_exhausted:
                 break
-        for identity in eligible:
-            if identity in incomplete_identities:
-                continue
-            for spec in specs:
-                key = (identity, spec.key)
-                if key in query_errors:
-                    results[identity][spec.key] = self._result(MetricQuality.ERROR, query_errors[key])
-                    continue
-                if key in identity_failures:
-                    results[identity][spec.key] = self._result( MetricQuality.AMBIGUOUS,  identity_failures[key],)
-                    continue
-                results[identity][spec.key] = self._resolve_candidates( spec,  candidates.get(key, {}),)
+        # Collectors only record authorized identities. Unknown metric labels must
+        # never add fields to the requested schema. Errors outrank ambiguous samples.
+        for (identity, key), series in candidates.items():
+            spec = unique_specs.get(key)
+            if spec is not None and (identity, key) not in query_errors and (identity, key) not in identity_failures:
+                results[identity][key] = self._resolve_candidates(spec, series)
+        for (identity, key), reason in identity_failures.items():
+            if key in unique_specs:
+                results[identity][key] = self._result(MetricQuality.AMBIGUOUS, reason)
+        for (identity, key), reason in query_errors.items():
+            if identity not in incomplete_identities:
+                results[identity][key] = self._result(MetricQuality.ERROR, reason)
         return results
     def _build_query( self,  *,  tenant_id: str,  asset_ids: Sequence[str],  asset_label: str,  specs: Sequence[MetricQuerySpec],) -> str:
         branches: list[str] = []
@@ -261,31 +264,24 @@ class ReportMetricResolver:
                         if identity in authorized and identity.tenant_id == tenant_id == queried_tenant:
                             identity_failures.setdefault((identity, metric_key), "ASSET_LABEL_MISSING")
                 continue
-            if_index_values = { str(labels[key]).strip()  for key in ("ifIndex", "ifindex")  if str(labels.get(key) or "").strip()}
-            if len(if_index_values) > 1:
-                for identity in identities_by_asset.get(scoped_asset_id, set()):
+            primary = str(labels.get("ifIndex") or "").strip()
+            alternate = str(labels.get("ifindex") or "").strip()
+            if primary and alternate and primary != alternate:
+                for identity in identities_by_asset.get(scoped_asset_id, ()):
                     if identity in authorized and identity.tenant_id == tenant_id:
                         identity_failures.setdefault((identity, metric_key), "IFINDEX_LABEL_CONFLICT")
                 continue
-            if_index = next(iter(if_index_values), None)
-            if if_index is None:
-                matches = {
-                    identity for identity in identities_by_asset.get(scoped_asset_id, set())
-                    if identity in authorized and identity.tenant_id == tenant_id and identity.if_index is None
-                }
-                if not matches:
-                    for identity in identities_by_asset.get(scoped_asset_id, set()):
-                        if ( identity in authorized  and identity.tenant_id == tenant_id  and identity.if_index is not None):
-                            identity_failures.setdefault((identity, metric_key), "IFINDEX_MISSING")
-                    continue
-            else:
-                identity = MetricIdentity(tenant_id, scoped_asset_id, if_index)
-                matches = {identity} if identity in authorized else set()
-            if not matches:
+            if_index = primary or alternate or None
+            identity = MetricIdentity(tenant_id, scoped_asset_id, if_index)
+            if identity not in authorized:
+                if if_index is None:
+                    for sibling in identities_by_asset.get(scoped_asset_id, ()):
+                        if sibling in authorized and sibling.tenant_id == tenant_id and sibling.if_index is not None:
+                            identity_failures.setdefault((sibling, metric_key), "IFINDEX_MISSING")
                 continue
             signature = _series_signature(labels)
-            for identity in matches:
-                candidates[(identity, metric_key)][signature][field].append(sample.value)
+            candidates[(identity, metric_key)][signature][field].append(sample.value)
+
     def _resolve_candidates( self,  spec: MetricQuerySpec,  series: Mapping[tuple[tuple[str, str], ...], Mapping[str, Sequence[float]]],) -> MetricResult:
         parsed: list[tuple[datetime, float, int]] = []
         missing_time = False

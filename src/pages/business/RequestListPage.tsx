@@ -9,6 +9,8 @@ import { PageHeader } from '../../components/ui/PageHeader';
 import { StatusBadge } from '../../components/ui/StatusBadge';
 import { TableActionCell, TableActionHeader } from '../../components/ui/TableActionColumn';
 import { ListSearchInput, ListToolbar } from '../../components/ui/TableListControls';
+import { MobileCard, MobileCardField, MobileCardList } from '../../components/ui/MobileCardList';
+import { useIsMobile } from '../../hooks/useIsMobile';
 import { formatBandwidth } from '../../domain/businessProfile';
 import { businessApi, type BusinessKind, type BusinessRequestRow, type RequestScope } from './api';
 import { FailureState, LoadingState, PageShell, ScopeTabs, StaleNotice, usePagedList } from './components';
@@ -25,6 +27,7 @@ interface Props { language: string; kind: BusinessKind; canCreate?: boolean; def
 
 export const RequestListPage: React.FC<Props> = ({ language, kind, canCreate = false, defaultScope, onOpenChecks, onToast }) => {
   const zh = language === 'zh';
+  const isMobile = useIsMobile();
   const isCheck = kind === 'resource_check';
   const [scope, setScope] = useState<RequestScope>(defaultScope || (canCreate ? 'mine' : 'todo'));
   const [state, setState] = useState('open');
@@ -79,17 +82,17 @@ export const RequestListPage: React.FC<Props> = ({ language, kind, canCreate = f
           ]}
         />
         <ListToolbar className="p-3 sm:p-4">
-          <ListSearchInput language={language} value={searchInput} className="min-w-0! flex-1 basis-60"
+          <ListSearchInput language={language} value={searchInput} className="w-full min-w-0! sm:flex-1 sm:basis-60"
             aria-label={zh ? '搜索编号、标题或客户' : 'Search number, title or customer'} placeholder={zh ? '搜索编号、标题或客户' : 'Search number, title or customer'}
             onChange={(event) => setSearchInput(event.target.value)}
             onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) applySearch(); }}
             onClear={() => { setSearchInput(''); setSearch(''); setPage(1); }} />
-          <ActionButton icon={Search} onClick={applySearch}>{zh ? '搜索' : 'Search'}</ActionButton>
+          <ActionButton icon={Search} className="min-h-[44px] sm:min-h-0" onClick={applySearch}>{zh ? '搜索' : 'Search'}</ActionButton>
           <select aria-label={zh ? '按状态筛选' : 'Filter by state'} value={state} onChange={(e) => { setState(e.target.value); setPage(1); }}
-            className="rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface)] px-3 py-2 text-xs outline-none focus:border-[var(--ui-accent)]">
+            className="min-h-[44px] w-full rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface)] px-3 py-2 text-xs outline-none focus:border-[var(--ui-accent)] sm:min-h-0 sm:w-auto">
             {stateOptions.map((option) => <option key={option.value || 'all'} value={option.value}>{option.label}</option>)}
           </select>
-          {filtered && <ActionButton onClick={resetFilters}>{zh ? '重置筛选' : 'Reset filters'}</ActionButton>}
+          {filtered && <ActionButton className="min-h-[44px] sm:min-h-0" onClick={resetFilters}>{zh ? '重置筛选' : 'Reset filters'}</ActionButton>}
           {phase === 'ready' && data && !stale && (
             <span role="status" className="ml-auto text-xs tabular-nums text-fg-muted">
               {zh ? `共 ${data.total} 条 · 每 60 秒刷新` : `${data.total} total · refreshes every 60 s`}
@@ -114,7 +117,57 @@ export const RequestListPage: React.FC<Props> = ({ language, kind, canCreate = f
               </div>
             ) : undefined} />
         )}
-        {phase === 'ready' && rows.length > 0 && (
+        {phase === 'ready' && rows.length > 0 && isMobile && (
+          <MobileCardList className="p-3">
+            {rows.map((row) => (
+              <MobileCard
+                key={row.id}
+                onClick={() => setOpenId(row.id)}
+                title={row.title}
+                subtitle={(
+                  <span className="inline-flex flex-wrap gap-x-2 gap-y-0.5 text-[11px]">
+                    <span className="break-all font-mono font-semibold">{row.request_number}</span>
+                    <span>{zh ? `申请人：${row.requester_username || '—'}` : `By ${row.requester_username || '—'}`}</span>
+                  </span>
+                )}
+                badge={<StatusBadge tone={workflowTone(row.workflow_state)} dot>{workflowStateLabel(row.workflow_state, zh)}</StatusBadge>}
+                actions={(
+                  <ActionButton
+                    size="sm"
+                    icon={Eye}
+                    className="min-h-[44px]"
+                    aria-label={zh ? `查看 ${row.request_number}` : `View ${row.request_number}`}
+                    onClick={(e) => { e.stopPropagation(); setOpenId(row.id); }}
+                  >
+                    {zh ? '查看详情' : 'View'}
+                  </ActionButton>
+                )}
+              >
+                <MobileCardField label={zh ? '客户' : 'Customer'} value={row.customer_name || '—'} />
+                <MobileCardField
+                  label={zh ? '业务' : 'Service'}
+                  value={`${businessTypeLabel(row.business_type, zh)} · ${formatBandwidth(row.bandwidth_down_bps, zh)}${row.expected_activation_date ? ` · ${zh ? '期望' : 'by'} ${formatDate(row.expected_activation_date)}` : ''}`}
+                />
+                <MobileCardField
+                  label={zh ? '当前处理' : 'Handling'}
+                  value={row.current_step
+                    ? [row.current_group_name || stepLabel(row.current_step, zh), row.assignee_name, row.current_step_state && stepStateLabel(row.current_step_state, zh)].filter(Boolean).join(' · ')
+                    : '—'}
+                />
+                <MobileCardField
+                  label={isCheck ? (zh ? '核查结论' : 'Result') : (zh ? '来源核查' : 'Source check')}
+                  value={isCheck
+                    ? (row.check_state
+                      ? <span className="inline-flex flex-wrap items-center justify-end gap-1.5"><StatusBadge tone={checkTone(row.check_state)}>{checkStateLabel(row.check_state, zh)}</StatusBadge>{row.valid_until && <span className="text-[11px] text-[var(--ui-fg-muted)]">{zh ? '至 ' : 'Until '}{formatDate(row.valid_until)}</span>}</span>
+                      : '—')
+                    : <span className="font-mono text-xs">{row.source_check_number || '—'}</span>}
+                />
+                <MobileCardField label={zh ? '更新时间' : 'Updated'} value={formatDateTime(row.updated_at)} />
+              </MobileCard>
+            ))}
+          </MobileCardList>
+        )}
+        {phase === 'ready' && rows.length > 0 && !isMobile && (
           <div className="overflow-x-auto">
             <DataTable unstyled aria-label={title} className="nx-data-table text-[13px] @max-[64rem]:block @max-[64rem]:min-w-0!
                 @max-[64rem]:[&_thead]:block @max-[64rem]:[&_thead_tr]:block @max-[64rem]:[&_th:not(:last-child)]:sr-only

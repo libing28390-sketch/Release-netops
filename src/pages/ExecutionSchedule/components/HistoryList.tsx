@@ -6,6 +6,8 @@ import { ActionIconButton } from '../../../components/ui/ActionIconButton';
 import type { UnifiedExecutionLog } from '../types';
 
 import { TableActionCell, TableActionHeader } from '../../../components/ui/TableActionColumn';
+import { useIsMobile } from '../../../hooks/useIsMobile';
+import { MobileCard, MobileCardField, MobileCardList } from '../../../components/ui/MobileCardList';
 
 const HISTORY_WAITING_STATUSES = new Set(['pending', 'queued', 'scheduled', 'awaiting_approval', 'approval_pending']);
 
@@ -70,6 +72,7 @@ const HistoryList: React.FC<HistoryListProps> = ({
   executionTypeFilter, onFilterChange,
   onSelectLog, onExport, loadAllLogs,
 }) => {
+  const isMobile = useIsMobile();
   const hasRunningLogs = logs.some((log) => log.status === 'running' && log.started_at);
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -122,9 +125,9 @@ const HistoryList: React.FC<HistoryListProps> = ({
   return (
     <section className="bg-white rounded-2xl border border-slate-200/90 shadow-sm flex flex-col min-h-0 flex-1 overflow-hidden">
       {/* ── Toolbar Header ─────────────────────────────────────────── */}
-      <div className="px-6 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-4 bg-slate-50/50">
+      <div className="px-3 py-3 sm:px-6 sm:py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3 sm:gap-4 bg-slate-50/50">
         {/* Left: Title + Badge + Search Input */}
-        <div className="flex items-center gap-4 flex-wrap">
+        <div className="flex w-full sm:w-auto items-center gap-3 sm:gap-4 flex-wrap">
           <div className="flex items-center gap-2.5">
             <div className="w-9 h-9 rounded-xl bg-cyan-50 border border-cyan-100/80 flex items-center justify-center text-cyan-600 shadow-2xs"> <Activity size={18} /> </div>
             <div>
@@ -136,19 +139,19 @@ const HistoryList: React.FC<HistoryListProps> = ({
             </div>
           </div>
           {/* Quick Search */}
-          <div className="relative min-w-[220px]">
+          <div className="relative w-full sm:w-auto sm:min-w-[220px]">
             <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
             <input
               type="search"
               value={searchQuery}
               onChange={e => onSearchChange(e.target.value)}
               placeholder={zh ? '搜索任务名称或执行人...' : 'Search task or operator...'}
-              className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-slate-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-cyan-500/20 focus:border-cyan-500 transition-all placeholder:text-slate-300"
+              className="w-full min-h-9 sm:min-h-0 pl-8 pr-3 py-1.5 rounded-xl border border-slate-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-cyan-500/20 focus:border-cyan-500 transition-all placeholder:text-slate-300"
             />
           </div>
         </div>
         {/* Right: Type Filter Segmented Buttons */}
-        <div className="p-1 bg-slate-200/70 rounded-xl flex items-center gap-1 border border-slate-200/50">
+        <div className="p-1 bg-slate-200/70 rounded-xl flex flex-wrap items-center gap-1 border border-slate-200/50">
           {(['all', 'manual', 'plan', 'job'] as const).map(type => {
             const labels = { all: zh ? '全部' : 'All', manual: zh ? '手动执行' : 'Manual', plan: zh ? '执行计划' : 'Plan', job: zh ? '定时作业' : 'Job', };
             const isActive = executionTypeFilter === type;
@@ -157,7 +160,7 @@ const HistoryList: React.FC<HistoryListProps> = ({
                 key={type}
                 type="button"
                 onClick={() => onFilterChange(type)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                className={`min-h-9 sm:min-h-0 px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
                   isActive
                     ? 'bg-white text-cyan-700 shadow-2xs font-bold'
                     : 'text-slate-600 hover:text-slate-900'
@@ -170,7 +173,7 @@ const HistoryList: React.FC<HistoryListProps> = ({
         </div>
       </div>
       {/* ── Table Container ────────────────────────────────────────── */}
-      <div className="min-h-0 flex-1 overflow-auto custom-scrollbar">
+      <div className={`min-h-0 flex-1 overflow-auto custom-scrollbar ${isMobile ? 'p-3' : ''}`}>
         {loading ? (
           <div className="flex min-h-[320px] flex-col items-center justify-center gap-3 px-6 py-20 text-slate-400">
             <RotateCcw size={28} className="animate-spin text-cyan-500" />
@@ -181,6 +184,68 @@ const HistoryList: React.FC<HistoryListProps> = ({
             <AlertCircle size={28} />
             <p className="text-xs font-medium">{errorMessage}</p>
           </div>
+        ) : logs.length > 0 && isMobile ? (
+          <MobileCardList>
+            {logs.map(log => {
+              const statusMap: Record<string, { label: string; badgeCls: string; dotCls: string }> = {
+                completed: { label: zh ? '正常' : 'Completed', badgeCls: 'bg-emerald-50 text-emerald-700 border-emerald-200/60', dotCls: 'bg-emerald-500' },
+                success: { label: zh ? '正常' : 'Completed', badgeCls: 'bg-emerald-50 text-emerald-700 border-emerald-200/60', dotCls: 'bg-emerald-500' },
+                running: { label: zh ? '执行中' : 'Running', badgeCls: 'bg-blue-50 text-blue-700 border-blue-200/60', dotCls: 'bg-blue-500 animate-pulse' },
+                failed: { label: zh ? '异常' : 'Failed', badgeCls: 'bg-rose-50 text-rose-700 border-rose-200/60', dotCls: 'bg-rose-500' },
+                partial: { label: zh ? '部分异常' : 'Partial', badgeCls: 'bg-amber-50 text-amber-700 border-amber-200/60', dotCls: 'bg-amber-500' },
+                partial_failure: { label: zh ? '部分异常' : 'Partial failure', badgeCls: 'bg-amber-50 text-amber-700 border-amber-200/60', dotCls: 'bg-amber-500' },
+                partial_success: { label: zh ? '部分成功' : 'Partial success', badgeCls: 'bg-amber-50 text-amber-700 border-amber-200/60', dotCls: 'bg-amber-500' },
+                skipped: { label: zh ? '已跳过' : 'Skipped', badgeCls: 'bg-slate-50 text-slate-600 border-slate-200', dotCls: 'bg-slate-400' },
+                awaiting_approval: { label: zh ? '待审批' : 'Awaiting approval', badgeCls: 'bg-amber-50 text-amber-700 border-amber-200/60', dotCls: 'bg-amber-500' },
+                approval_rejected: { label: zh ? '审批拒绝' : 'Approval rejected', badgeCls: 'bg-rose-50 text-rose-700 border-rose-200/60', dotCls: 'bg-rose-500' },
+                denied: { label: zh ? '权限拒绝' : 'Permission denied', badgeCls: 'bg-rose-50 text-rose-700 border-rose-200/60', dotCls: 'bg-rose-500' },
+              };
+              const st = statusMap[log.status] || { label: log.status, badgeCls: 'bg-slate-50 text-slate-600 border-slate-200', dotCls: 'bg-slate-400' };
+              const typeMap: Record<string, { label: string; icon: any; badgeCls: string }> = {
+                manual: { label: zh ? '手动执行' : 'Manual', icon: Play, badgeCls: 'bg-purple-50 text-purple-700 border-purple-200/60' },
+                plan: { label: zh ? '执行计划' : 'Execution Plan', icon: CalendarClock, badgeCls: 'bg-blue-50 text-blue-700 border-blue-200/60' },
+                job: { label: zh ? '定时作业' : 'Scheduled Job', icon: Clock, badgeCls: 'bg-cyan-50 text-cyan-700 border-cyan-200/60' },
+              };
+              const tl = typeMap[log.trigger_type] || { label: log.trigger_type, icon: Clock, badgeCls: 'bg-slate-50 text-slate-600 border-slate-200' };
+              const TypeIcon = tl.icon;
+              const sourceLabel = log.source === 'config_backup'
+                ? (zh ? '配置备份' : 'Config Backup')
+                : log.source === 'inspection' ? (zh ? '巡检执行' : 'Inspection') : (zh ? '自动化执行' : 'Automation');
+              return (
+                <MobileCard
+                  key={`${log.source}-${log.id}`}
+                  title={log.name}
+                  subtitle={(
+                    <span className="inline-flex flex-wrap items-center gap-1.5 mt-0.5">
+                      <span>{sourceLabel}</span>
+                      <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border text-[10px] font-semibold ${tl.badgeCls}`}>
+                        <TypeIcon size={10} />{tl.label}
+                      </span>
+                    </span>
+                  )}
+                  badge={(
+                    <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[11px] font-bold ${st.badgeCls}`}>
+                      <span className={`w-1.5 h-1.5 rounded-full ${st.dotCls}`} />
+                      {st.label}
+                    </span>
+                  )}
+                  onClick={() => onSelectLog(log)}
+                  actions={(
+                    <>
+                      <ActionIconButton type="button" icon={Eye} label={zh ? '查看详情' : 'View details'} variant="accent" className="min-h-9 min-w-9" onClick={() => onSelectLog(log)} />
+                      <ActionIconButton type="button" icon={FileSpreadsheet} label={zh ? '导出 Excel 表格' : 'Export Excel spreadsheet'} variant="success" className="min-h-9 min-w-9" onClick={() => onExport(log.id, 'xlsx', log.source, log.name, log.started_at)} />
+                      <ActionIconButton type="button" icon={Globe} label={zh ? '导出 HTML 网页' : 'Export HTML page'} variant="accent" className="min-h-9 min-w-9" onClick={() => onExport(log.id, 'html', log.source, log.name, log.started_at)} />
+                    </>
+                  )}
+                >
+                  <MobileCardField label={zh ? '执行人' : 'Operator'} value={log.created_by || 'admin'} />
+                  <MobileCardField label={zh ? '开始时间' : 'Start'} value={<span className="font-mono">{formatHistoryDate(log.started_at, zh)}</span>} />
+                  <MobileCardField label={zh ? '结束时间' : 'End'} value={<span className="font-mono">{formatHistoryDate(log.ended_at, zh)}</span>} />
+                  <MobileCardField label={zh ? '总耗时' : 'Duration'} value={<span className="font-mono">{formatHistoryDuration(getHistoryDurationMs(log, now), zh)}</span>} />
+                </MobileCard>
+              );
+            })}
+          </MobileCardList>
         ) : logs.length > 0 ? (
           <DataTable unstyled exportConfig={{ filename: 'execution-history', language: zh ? 'zh' : 'en', disabled: logs.length === 0, exportData: exportHistory }} className="w-full min-w-[1200px] table-fixed border-collapse">
             <colgroup>

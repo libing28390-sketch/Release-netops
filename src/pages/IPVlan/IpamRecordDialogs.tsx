@@ -17,7 +17,7 @@ export function IpamRecordEditor({ zh, title, message, errorMsg, children, onClo
             initial={fadeOnly ? { opacity: 0 } : { scale: 0.95, opacity: 0 }}
             animate={fadeOnly ? { opacity: 1 } : { scale: 1, opacity: 1 }}
             exit={fadeOnly ? { opacity: 0 } : { scale: 0.95, opacity: 0 }}
-            className="bg-white w-full max-w-lg rounded-3xl overflow-hidden shadow-2xl border border-black/5 flex flex-col max-h-[90vh]"
+            className="bg-white w-full max-w-lg rounded-3xl overflow-hidden shadow-2xl border border-black/5 flex flex-col max-h-[92dvh]"
           >
             <div className="px-6 py-5 border-b border-gray-100 flex items-center justify-between">
               <div className="flex items-center gap-3">
@@ -32,7 +32,7 @@ export function IpamRecordEditor({ zh, title, message, errorMsg, children, onClo
               )}
               {children}
             </div>
-            <div className="px-6 py-4 bg-gray-50 border-t border-gray-100 flex items-center justify-end gap-3 flex-shrink-0">
+            <div className="px-6 pt-4 pb-[calc(1rem+var(--safe-bottom))] bg-gray-50 border-t border-gray-100 flex items-center justify-end gap-3 flex-shrink-0">
               <button type="button" onClick={onClose} className="px-4 py-2 text-xs font-bold text-gray-500 hover:bg-gray-100 rounded-xl"> {zh ? '取消' : 'Cancel'} </button>
               <button type="button" onClick={onConfirm} className="px-6 py-2 bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-600 hover:to-blue-700 text-white text-xs font-extrabold rounded-xl shadow-md transition-all active:scale-95">
                 {zh ? '确认保存' : 'Save'}
@@ -89,7 +89,7 @@ export function createIpamFieldRenderer<T extends Record<TextKey<T>, string>>(fo
       placeholder,
     };
     return (
-      <div className={half ? 'space-y-1.5' : 'space-y-1.5 col-span-2'}>
+      <div className={half ? 'space-y-1.5' : 'space-y-1.5 sm:col-span-2'}>
         <label htmlFor={id} className="text-[10px] font-bold uppercase tracking-wider text-gray-400 ml-1">{label}</label>
         {type === 'textarea' ? (
           <textarea id={id} {...binding} rows={2} className={fieldClass + ' resize-none'} />

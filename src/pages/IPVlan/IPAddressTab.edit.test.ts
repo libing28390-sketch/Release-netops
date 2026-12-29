@@ -66,6 +66,20 @@ describe('IP address edit source', () => {
     expect(query.get('page_size')).toBe('100');
     expect(init.headers).toEqual({ Authorization: 'Bearer test-token' });
   });
+  it('finds an exact registered ID beyond the first page of text matches', async () => {
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ items: Array.from({ length: 100 }, (_, i) => ({ id: String(i) })), total: 101, has_more: true }))
+      .mockResolvedValueOnce(jsonResponse({ items: [mixedInventoryRow], total: 101, has_more: false }));
+    expect(await fetchRegisteredAddressForEdit(mixedInventoryRow, { fetcher })).toEqual(mixedInventoryRow);
+    expect(fetcher.mock.calls[1][0]).toContain('page=2');
+  });
+
+  it('stops on an inconsistent page instead of looping forever', async () => {
+    const fetcher = vi.fn(async () => jsonResponse({ items: [{ id: 'other' }], total: 2, has_more: true }));
+    await expect(fetchRegisteredAddressForEdit(mixedInventoryRow, { fetcher })).rejects.toMatchObject({ reason: 'invalid_response' });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
   it('stops when the registered ID is missing instead of using mixed inventory values', async () => {
     const fetcher = vi.fn(async () => jsonResponse({ items: [] }));
     await expect(fetchRegisteredAddressForEdit(mixedInventoryRow, { fetcher: fetcher as unknown as typeof fetch, })).rejects.toMatchObject({ reason: 'missing' });

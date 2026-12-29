@@ -42,7 +42,7 @@ export const CopilotInspectorDrawer: React.FC<CopilotInspectorDrawerProps> = ({i
   const topRelevance = retrieval?.runtime?.quality?.top_relevance_score;
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/35 p-4 backdrop-blur-[1px] sm:p-6"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/35 p-0 backdrop-blur-[1px] md:items-center md:p-6"
       role="presentation"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onClose();
@@ -50,29 +50,32 @@ export const CopilotInspectorDrawer: React.FC<CopilotInspectorDrawerProps> = ({i
     >
       <div
         ref={dialogRef}
-        className="relative flex h-[min(82vh,760px)] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-gray-200/80 bg-white shadow-2xl dark:border-gray-700 dark:bg-gray-900"
+        className="relative flex max-h-[92dvh] w-full max-w-full flex-col overflow-hidden rounded-t-2xl border border-gray-200/80 bg-white pb-safe shadow-2xl dark:border-gray-700 dark:bg-gray-900 md:h-[min(82vh,760px)] md:max-w-3xl md:rounded-2xl md:pb-0"
         role="dialog"
         aria-modal="true"
         aria-labelledby="copilot-inspector-title"
         tabIndex={-1}
       >
+        <div aria-hidden="true" className="flex shrink-0 justify-center pt-2.5 pb-1 md:hidden">
+          <span className="h-1 w-10 rounded-full bg-gray-300 dark:bg-gray-600" />
+        </div>
         {/* Header */}
-        <div className="flex shrink-0 items-center justify-between border-b border-gray-200/80 p-3.5 select-none dark:border-gray-800">
-          <div className="flex items-center gap-2 font-bold text-gray-900 dark:text-white">
-            <Cpu className="h-4 w-4 text-indigo-500" />
-            <span id="copilot-inspector-title">开发者调试 Trace (Inspector)</span>
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-gray-200/80 px-3.5 py-2.5 select-none dark:border-gray-800 md:p-3.5">
+          <div className="flex min-w-0 items-center gap-2 font-bold text-gray-900 dark:text-white">
+            <Cpu className="h-4 w-4 shrink-0 text-indigo-500" />
+            <span id="copilot-inspector-title" className="truncate">开发者调试 Trace (Inspector)</span>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="关闭调试 Trace"
-            className="rounded-lg p-1 text-gray-400 transition hover:bg-gray-100 hover:text-gray-600 dark:hover:bg-gray-800 dark:hover:text-gray-200"
+            className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg text-gray-400 transition hover:bg-gray-100 hover:text-gray-600 dark:hover:bg-gray-800 dark:hover:text-gray-200 md:min-h-0 md:min-w-0 md:p-1"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
         {/* Content Body */}
-        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4 pb-12 select-text">
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain p-4 pb-12 select-text">
         {activeMessage?.copilot && (
           <div className="space-y-2 p-3 bg-indigo-50/70 dark:bg-indigo-950/20 rounded-xl border border-indigo-100 dark:border-indigo-900/60">
             <div className="font-semibold text-indigo-700 dark:text-indigo-300">工程师证据面板</div>
@@ -93,9 +96,9 @@ export const CopilotInspectorDrawer: React.FC<CopilotInspectorDrawerProps> = ({i
               <span className="font-semibold text-indigo-600 dark:text-indigo-400">{activeMessage?.intent || 'GENERAL_QA'}</span>
             </div>
             <div className="flex justify-between"> <span className="text-gray-400">Scene Key:</span> <span className="text-gray-700 dark:text-gray-300">chat</span> </div>
-            <div className="flex justify-between">
-              <span className="text-gray-400">Route Model:</span>
-              <span className="text-gray-700 dark:text-gray-300 font-semibold">{activeMessage?.route_model || (llmSkipped ? '未调用' : '未上报')}</span>
+            <div className="flex justify-between gap-2 min-w-0">
+              <span className="text-gray-400 shrink-0">Route Model:</span>
+              <span className="text-gray-700 dark:text-gray-300 font-semibold min-w-0 break-all text-right">{activeMessage?.route_model || (llmSkipped ? '未调用' : '未上报')}</span>
             </div>
           </div>
         </div>
@@ -141,7 +144,7 @@ export const CopilotInspectorDrawer: React.FC<CopilotInspectorDrawerProps> = ({i
                 <div className="rounded border border-gray-200 bg-white p-2 text-[10px] text-gray-500 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-400">
                   <div className="mb-1 font-semibold text-gray-700 dark:text-gray-200">精确检索条件</div>
                   {Object.entries(retrievalRequest).map(([key, value]) => (
-                    <div key={key} className="flex justify-between gap-2"><span>{key}</span><span className="text-right text-gray-700 dark:text-gray-200">{String(value)}</span></div>
+                    <div key={key} className="flex justify-between gap-2 min-w-0"><span className="shrink-0">{key}</span><span className="min-w-0 break-all text-right text-gray-700 dark:text-gray-200">{String(value)}</span></div>
                   ))}
                 </div>
               )}

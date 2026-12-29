@@ -82,9 +82,9 @@ export default function RemoteDesktopAccessModal({
     return <RemoteDesktopClient session={session} protocol={protocol} hostname={hostname} language={language} onClose={onClose} />;
   }
   return (
-    <div className="fixed inset-0 z-[160] flex items-center justify-center bg-slate-950/70 p-3 backdrop-blur-sm sm:p-5">
-      <div role="dialog" aria-modal="true" aria-labelledby="remote-desktop-request-title" className="w-full max-w-xl overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
-        <div className="flex items-start justify-between gap-4 border-b border-slate-100 bg-gradient-to-r from-violet-50 via-white to-cyan-50 px-5 py-4 sm:px-6">
+    <div className="fixed inset-0 z-[160] flex items-center justify-center bg-slate-950/70 p-2 backdrop-blur-sm sm:p-5">
+      <div role="dialog" aria-modal="true" aria-labelledby="remote-desktop-request-title" className="flex max-h-[92dvh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+        <div className="flex shrink-0 items-start justify-between gap-4 border-b border-slate-100 bg-gradient-to-r from-violet-50 via-white to-cyan-50 px-4 py-3.5 sm:px-6 sm:py-4">
           <div className="flex min-w-0 items-center gap-3">
             <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-violet-100 text-violet-700"><Monitor size={19} /></span>
             <div className="min-w-0">
@@ -94,7 +94,7 @@ export default function RemoteDesktopAccessModal({
           </div>
           <button type="button" onClick={onClose} disabled={requesting} aria-label={isZh ? '关闭' : 'Close'} className="rounded-lg p-2 text-slate-400 transition hover:bg-white hover:text-slate-700 disabled:opacity-50"><X size={17} /></button>
         </div>
-        <div className="space-y-4 px-5 py-5 sm:px-6">
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4 sm:px-6 sm:py-5">
           <fieldset>
             <legend className="mb-2 text-[10px] font-black uppercase tracking-wider text-slate-500">{isZh ? '访问级别' : 'Access level'}</legend>
             <div className={`grid ${allowNormal && allowPrivileged ? 'grid-cols-2' : 'grid-cols-1'} gap-2`}>
@@ -167,7 +167,7 @@ export default function RemoteDesktopAccessModal({
             {isZh ? '会话会通过 Nexora 安全网关连接并记录图形录像。浏览器不会接收目标密码或 Guacamole 授权令牌。' : 'The session is brokered by Nexora and recorded. The browser does not receive the target password or a Guacamole authorization token.'}
           </div>
         </div>
-        <div className="flex flex-col-reverse gap-2 border-t border-slate-100 bg-slate-50/70 px-5 py-4 sm:flex-row sm:justify-end sm:px-6">
+        <div className="flex shrink-0 flex-col-reverse gap-2 border-t border-slate-100 bg-slate-50/70 px-4 py-3.5 sm:flex-row sm:justify-end sm:px-6 sm:py-4">
           <button type="button" onClick={onClose} disabled={requesting} className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-bold text-slate-500 transition hover:border-slate-300 hover:text-slate-700 disabled:opacity-50">{isZh ? '取消' : 'Cancel'}</button>
           <button type="button" onClick={() => void startSession()} disabled={!canSubmit} className="inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-violet-600 to-cyan-600 px-5 py-2.5 text-xs font-black text-white shadow-lg shadow-cyan-600/15 transition hover:from-violet-500 hover:to-cyan-500 disabled:cursor-not-allowed disabled:opacity-45">
             {requesting ? <Loader2 size={14} className="animate-spin" /> : <ShieldCheck size={14} />}

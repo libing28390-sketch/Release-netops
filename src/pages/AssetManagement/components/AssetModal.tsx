@@ -411,25 +411,25 @@ export const AssetModal: React.FC<AssetModalProps> = ({
   if (!isOpen) return null;
   return (
     <>
-      <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/35 p-3" onClick={onClose} >
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/35 p-2 sm:p-3" onClick={onClose} >
         <div
           ref={dialogRef}
           role="dialog"
           aria-modal="true"
           aria-hidden={showWebProfilesDialog ? true : undefined}
           aria-labelledby={dialogTitleId}
-          className="nx-form-dialog-surface relative flex h-[85vh] w-[760px] max-w-[95vw] flex-col overflow-hidden rounded-xl border"
+          className="nx-form-dialog-surface relative flex h-[92dvh] max-h-[92dvh] w-full max-w-[760px] flex-col overflow-hidden rounded-xl border sm:h-[85vh]"
           onClick={e => e.stopPropagation()}
         >
           {/* Header */}
-          <div className="nx-dialog-header flex shrink-0 items-center justify-between border-b px-5 py-4">
+          <div className="nx-dialog-header flex shrink-0 items-center justify-between border-b px-4 py-3 sm:px-5 sm:py-4">
             <h3 id={dialogTitleId} className="text-sm font-bold text-black/85"> {isEditMode ? (zh ? '编辑资产' : 'Edit Asset') : (zh ? '新增资产' : 'Add Asset')} </h3>
-            <button type="button" onClick={onClose} aria-label={zh ? '关闭' : 'Close'} className="rounded-md p-1 text-black/45 hover:bg-black/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500">
+            <button type="button" onClick={onClose} aria-label={zh ? '关闭' : 'Close'} className="flex min-h-10 min-w-10 items-center justify-center rounded-md p-1 text-black/45 hover:bg-black/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500 sm:min-h-0 sm:min-w-0">
               <X size={16} />
             </button>
           </div>
           {/* Scrollable body */}
-          <div className="nx-dialog-body flex-1 space-y-4 overflow-y-auto px-5 py-4">
+          <div className="nx-dialog-body flex-1 space-y-4 overflow-y-auto px-3.5 py-3 sm:px-5 sm:py-4">
             <div className="nx-dialog-info rounded-lg border px-3 py-2 text-[11px] leading-relaxed">
               <span aria-hidden="true" className="font-semibold text-red-600">* </span>
               {requireManagementIp
@@ -1354,7 +1354,7 @@ export const AssetModal: React.FC<AssetModalProps> = ({
             </FormSection>
           </div>
           {/* Sticky footer */}
-          <FormActionBar className="nx-dialog-footer shrink-0 !flex-col !items-stretch !gap-0 !rounded-b-2xl !px-5 !py-3">
+          <FormActionBar className="nx-dialog-footer shrink-0 !flex-col !items-stretch !gap-0 !rounded-b-2xl !px-4 !pt-3 !pb-[calc(0.75rem+var(--safe-bottom))] sm:!px-5 sm:!py-3">
             {(modalError || uValidationError) && (
               <div className="flex items-center gap-2 mb-3 px-3 py-2 rounded-lg bg-red-50 border border-red-200 text-red-700">
                 <AlertCircle size={13} className="shrink-0 text-red-500" />
@@ -1363,11 +1363,11 @@ export const AssetModal: React.FC<AssetModalProps> = ({
               </div>
             )}
             <div className="flex justify-end gap-2">
-              <button onClick={onClose} className="nx-dialog-action-secondary rounded-lg border px-3 py-1.5 text-xs">{zh ? '取消' : 'Cancel'}</button>
+              <button onClick={onClose} className="nx-dialog-action-secondary min-h-10 rounded-lg border px-3 py-1.5 text-xs sm:min-h-0">{zh ? '取消' : 'Cancel'}</button>
               <button
                 onClick={handleSaveOnce}
                 disabled={saving || (!isEditMode && (getMissingAssetRequiredFields(form, { requireManagementIp }).length > 0 || !!mgmtIpError)) || !!macError || !!uValidationError || (!isEditMode && !isDumbDevice && requireManagementIp && form.asset_origin === 'legacy' && form.lifecycle_status === 'production' && String(form.takeover_exempt_reason || '').trim().length < 5)}
-                className="nx-dialog-action-primary rounded-lg border px-4 py-1.5 text-xs font-semibold disabled:opacity-50"
+                className="nx-dialog-action-primary min-h-10 rounded-lg border px-4 py-1.5 text-xs font-semibold disabled:opacity-50 sm:min-h-0"
               >
                 {saving ? (zh ? '保存中...' : 'Saving...') : (zh ? '保存' : 'Save')}
               </button>
@@ -1511,7 +1511,7 @@ export const AssetModal: React.FC<AssetModalProps> = ({
       </div>
       {showWebProfilesDialog && webProfilesAllowed && (
         <div
-          className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/35 p-3 sm:p-5"
+          className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/35 p-2 sm:p-5"
           onClick={event => { event.stopPropagation(); cancelWebProfilesDialog(); }}
         >
           <div
@@ -1519,7 +1519,7 @@ export const AssetModal: React.FC<AssetModalProps> = ({
             role="dialog"
             aria-modal="true"
             aria-labelledby={webProfilesDialogTitleId}
-            className="nx-form-dialog-surface flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border"
+            className="nx-form-dialog-surface flex max-h-[92dvh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border sm:max-h-[88vh]"
             onClick={event => event.stopPropagation()}
           >
             <div className="nx-dialog-header flex shrink-0 items-center justify-between gap-3 border-b px-4 py-3 sm:px-5">
@@ -1530,10 +1530,10 @@ export const AssetModal: React.FC<AssetModalProps> = ({
                   <p className="truncate text-xs text-slate-400">{zh ? '目标主机可单独指定；留空时使用资产管理 IP。' : 'Set a target host per entry, or leave it blank to use the asset management IP.'}</p>
                 </div>
               </div>
-              <button type="button" onClick={cancelWebProfilesDialog} aria-label={zh ? '关闭' : 'Close'} className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"><X size={16} /></button>
+              <button type="button" onClick={cancelWebProfilesDialog} aria-label={zh ? '关闭' : 'Close'} className="flex min-h-10 min-w-10 shrink-0 items-center justify-center rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 sm:min-h-0 sm:min-w-0"><X size={16} /></button>
             </div>
             <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3 sm:px-5">
-              <div className="flex items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
                 <p className="text-xs leading-4 text-slate-500">{zh ? '这里只保存入口信息；实际登录请到“操作工作台 → WEB”发起 PAM 会话。' : 'This saves entry details only. Start the PAM session from Operation Workspace → WEB.'}</p>
                 <button type="button" onClick={() => setWebProfilesDraft(current => [...current, createDefaultWebProfile(form.asset_type)])} className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-cyan-200 bg-white px-2.5 py-1.5 text-xs font-bold text-cyan-700 hover:bg-cyan-50"><Plus size={12} />{zh ? '添加入口' : 'Add entry'}</button>
               </div>
@@ -1597,9 +1597,9 @@ export const AssetModal: React.FC<AssetModalProps> = ({
               ))}
               {webProfilesDraft.some((profile: any) => profile.scheme === 'http') && <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-4 text-amber-800">{zh ? 'HTTP 会明文传输页面内容和用户输入，请仅用于不支持 HTTPS 的旧设备。' : 'HTTP transmits page content and user input in clear text; use it only for legacy devices.'}</p>}
             </div>
-            <div className="flex shrink-0 justify-end gap-2 border-t border-slate-100 bg-white px-4 py-3 sm:px-5">
-              <button type="button" onClick={cancelWebProfilesDialog} className="nx-dialog-action-secondary rounded-lg border px-3 py-2 text-xs font-medium">{zh ? '取消' : 'Cancel'}</button>
-              <button type="button" onClick={() => { setForm((current: any) => ({ ...current, web_profiles: webProfilesDraft.map(profile => ({ ...profile })) })); webProfilesBeforeDialogRef.current = null; setShowWebProfilesDialog(false); }} className="nx-dialog-action-primary rounded-lg border px-4 py-2 text-xs font-semibold">{zh ? '完成' : 'Done'}</button>
+            <div className="flex shrink-0 justify-end gap-2 border-t border-slate-100 bg-white px-4 pt-3 pb-[calc(0.75rem+var(--safe-bottom))] sm:px-5 sm:py-3">
+              <button type="button" onClick={cancelWebProfilesDialog} className="nx-dialog-action-secondary min-h-10 rounded-lg border px-3 py-2 text-xs font-medium sm:min-h-0">{zh ? '取消' : 'Cancel'}</button>
+              <button type="button" onClick={() => { setForm((current: any) => ({ ...current, web_profiles: webProfilesDraft.map(profile => ({ ...profile })) })); webProfilesBeforeDialogRef.current = null; setShowWebProfilesDialog(false); }} className="nx-dialog-action-primary min-h-10 rounded-lg border px-4 py-2 text-xs font-semibold sm:min-h-0">{zh ? '完成' : 'Done'}</button>
             </div>
           </div>
         </div>

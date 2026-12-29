@@ -218,11 +218,11 @@ export const QuickQueryOverlay: React.FC<QuickQueryOverlayProps> = ({
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
-          className="fixed inset-0 z-[60] flex flex-col bg-slate-900/45 backdrop-blur-md p-4 sm:p-5"
+          className="fixed inset-0 z-[60] flex flex-col bg-slate-900/45 backdrop-blur-md p-0 sm:p-5"
         >
-          <div className="flex-1 min-h-0 flex flex-col max-w-7xl mx-auto w-full bg-slate-50 rounded-[1.75rem] shadow-[0_24px_80px_rgba(15,23,42,0.24)] border border-white/80 overflow-hidden">
+          <div className="flex-1 min-h-0 flex flex-col max-w-7xl mx-auto w-full h-[100dvh] sm:h-auto bg-slate-50 rounded-none sm:rounded-[1.75rem] shadow-[0_24px_80px_rgba(15,23,42,0.24)] border border-white/80 overflow-hidden">
             {/* Header */}
-            <div className="flex-shrink-0 px-6 py-4 bg-white border-b border-slate-200/80 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex-shrink-0 px-4 sm:px-6 pt-[calc(0.75rem+var(--safe-top))] pb-3 sm:py-4 bg-white border-b border-slate-200/80 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-3">
                 <div className="w-10 h-10 rounded-xl bg-cyan-500 flex items-center justify-center shadow-md shadow-cyan-500/20">
                   <Terminal size={20} className="text-white" />
@@ -287,7 +287,7 @@ export const QuickQueryOverlay: React.FC<QuickQueryOverlayProps> = ({
             </div>
 
             {/* Selected Devices Recap Bar */}
-            <div className="flex-shrink-0 px-6 py-3 bg-slate-50 border-b border-slate-200/80 overflow-hidden">
+            <div className="flex-shrink-0 px-4 sm:px-6 py-3 bg-slate-50 border-b border-slate-200/80 overflow-hidden">
               <div className="flex gap-2 overflow-x-auto pb-0.5">
                 {targetDevices.map((dev) => (
                   <div key={dev.id} className="flex shrink-0 items-center gap-2 px-3 py-1.5 rounded-lg bg-white border border-slate-200 shadow-sm">
@@ -300,7 +300,7 @@ export const QuickQueryOverlay: React.FC<QuickQueryOverlayProps> = ({
             </div>
 
             {/* Published Read-Only Command Selector */}
-            <div className="flex-shrink-0 px-6 py-4 bg-white border-b border-slate-200/80 flex flex-col sm:flex-row sm:items-end gap-3">
+            <div className="flex-shrink-0 px-4 sm:px-6 py-3 sm:py-4 bg-white border-b border-slate-200/80 flex flex-col sm:flex-row sm:items-end gap-3">
               <div className="flex-1">
                 <div className="mb-2 flex flex-wrap items-end justify-between gap-2">
                   <div>
@@ -423,7 +423,7 @@ export const QuickQueryOverlay: React.FC<QuickQueryOverlayProps> = ({
             </div>
 
             {/* Dynamic Capability Action Grid */}
-            <div className="flex-1 min-h-0 overflow-auto p-6 custom-scrollbar">
+            <div className="flex-1 min-h-0 overflow-auto p-4 sm:p-6 custom-scrollbar">
               {capabilitiesLoading ? (
                 <div className="flex h-48 items-center justify-center gap-2 text-sm text-slate-400">
                   <RefreshCw size={16} className="animate-spin text-cyan-500" />
@@ -636,7 +636,7 @@ export const QuickQueryOverlay: React.FC<QuickQueryOverlayProps> = ({
             </div>
 
             {/* Footer */}
-            <div className="flex-shrink-0 px-6 py-3 bg-white text-[11px] text-slate-400 flex items-center justify-between gap-2 border-t border-slate-200/80">
+            <div className="flex-shrink-0 px-4 sm:px-6 pt-3 pb-[calc(0.75rem+var(--safe-bottom))] sm:py-3 bg-white text-[11px] text-slate-400 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/80">
               <div className="flex items-center gap-2">
                 <Zap size={12} className="text-amber-400" />
                 {isZh

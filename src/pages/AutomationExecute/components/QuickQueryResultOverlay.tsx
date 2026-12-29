@@ -6,6 +6,8 @@ import type { Device } from '../../../types';
 import type { QuickQueryDeviceProvenance, QuickQueryTable } from '../types';
 import { useEscapeClose } from '../../../hooks/useEscapeClose';
 import { useFocusTrap } from '../../../hooks/useFocusTrap';
+import { useIsMobile } from '../../../hooks/useIsMobile';
+import { MobileCard, MobileCardField, MobileCardList } from '../../../components/ui/MobileCardList';
 
 interface QuickQueryResultOverlayProps {
   isZh: boolean;
@@ -133,6 +135,7 @@ export const QuickQueryResultOverlay: React.FC<QuickQueryResultOverlayProps> = (
   onOpenDebugger,
   onQuickQueryViewChange,
 }) => {
+  const isMobile = useIsMobile();
   const quickQueryTableRef = React.useRef<HTMLTableElement>(null);
   const dialogRef = React.useRef<HTMLDivElement>(null);
   const isOpen = quickQueryRunning || Boolean(quickQueryOutput);
@@ -172,8 +175,8 @@ export const QuickQueryResultOverlay: React.FC<QuickQueryResultOverlayProps> = (
       <div
         ref={dialogRef}
         className={quickQueryMaximized
-          ? 'fixed left-1/2 top-1/2 z-[80] flex h-[min(900px,calc(100vh-2rem))] w-[min(1360px,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-white/10 bg-[linear-gradient(180deg,#0d1117_0%,#151b23_100%)] shadow-[0_32px_120px_rgba(0,0,0,0.6)] sm:rounded-3xl'
-          : 'fixed left-1/2 top-1/2 z-[80] flex h-[min(680px,calc(100vh-2rem))] w-[min(900px,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-white/10 bg-[linear-gradient(180deg,#0d1117_0%,#151b23_100%)] shadow-[0_32px_120px_rgba(0,0,0,0.6)] sm:rounded-3xl'}
+          ? 'fixed left-1/2 top-1/2 z-[80] flex h-[100dvh] w-full sm:h-[min(900px,calc(100vh-2rem))] sm:w-[min(1360px,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-none border border-white/10 bg-[linear-gradient(180deg,#0d1117_0%,#151b23_100%)] shadow-[0_32px_120px_rgba(0,0,0,0.6)] sm:rounded-3xl'
+          : 'fixed left-1/2 top-1/2 z-[80] flex h-[100dvh] w-full sm:h-[min(680px,calc(100vh-2rem))] sm:w-[min(900px,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-none border border-white/10 bg-[linear-gradient(180deg,#0d1117_0%,#151b23_100%)] shadow-[0_32px_120px_rgba(0,0,0,0.6)] sm:rounded-3xl'}
         role="dialog"
         aria-modal="true"
         aria-label={isZh
@@ -402,6 +405,27 @@ export const QuickQueryResultOverlay: React.FC<QuickQueryResultOverlayProps> = (
                 </div>
               )}
               {quickQueryTable.records.length > 0 ? (
+                isMobile ? (
+                  <MobileCardList className="pb-[calc(0.75rem+var(--safe-bottom))]">
+                    {filteredQuickQueryRecords.map((rec, ri) => (
+                      <MobileCard
+                        key={ri}
+                        className="border-white/10! bg-slate-900/70! text-white!"
+                      >
+                        {quickQueryTable.columns.map((col) => {
+                          const val = rec?.[col];
+                          return (
+                            <MobileCardField
+                              key={`${ri}-${col}`}
+                              label={<span className="text-white/50 font-mono">{col}</span>}
+                              value={<span className="text-white/90 font-mono break-all">{val == null || val === '' ? '-' : String(val)}</span>}
+                            />
+                          );
+                        })}
+                      </MobileCard>
+                    ))}
+                  </MobileCardList>
+                ) : (
                 <div
                   className={
                     quickQueryMaximized
@@ -433,6 +457,7 @@ export const QuickQueryResultOverlay: React.FC<QuickQueryResultOverlayProps> = (
                     </tbody>
                   </table>
                 </div>
+                )
               ) : (
                 <div className="rounded-xl border border-dashed border-white/[0.08] bg-white/[0.02] px-4 py-5 text-sm text-white/45">
                   <p>

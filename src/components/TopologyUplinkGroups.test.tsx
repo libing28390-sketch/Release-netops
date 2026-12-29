@@ -200,5 +200,139 @@ describe('TopologyUplinkGroups', () => {
     fireEvent.click(dist1Btn);
     expect(onNodeClick).toHaveBeenCalledWith(dists[0]);
   });
+
+  it('clears linkTooltip on scroll, resize, layout shift, filter/prop change, Escape, and cleans up on unmount', () => {
+    const core = device('core-1', 'core', '核心一');
+    const dist = device('dist-1', 'distribution', '汇聚一');
+    const acc1 = device('acc-1', 'access', '接入一');
+    const acc2 = device('acc-2', 'access', '接入二');
+    const devices = [core, dist, acc1, acc2];
+    const links = [
+      physicalLink(dist.id, core.id),
+      physicalLink(acc1.id, dist.id),
+      physicalLink(acc2.id, dist.id),
+    ];
+
+    const addSpy = vi.spyOn(window, 'addEventListener');
+    const removeSpy = vi.spyOn(window, 'removeEventListener');
+
+    const { container, rerender, unmount } = render(
+      <TopologyUplinkGroups devices={devices} links={links} language="zh" onNodeClick={vi.fn()} />,
+    );
+
+    const svg = container.querySelector('svg.topology-uplink-wires') as SVGSVGElement;
+    vi.spyOn(svg, 'getBoundingClientRect').mockReturnValue({
+      x: 0, y: 0, left: 0, top: 0, right: 1000, bottom: 500, width: 1000, height: 500, toJSON: () => ({}),
+    });
+
+    const hoverFirstWire = () => {
+      const hit = container.querySelector('.topology-uplink-wire-hit')!;
+      fireEvent.pointerEnter(hit, { clientX: 220, clientY: 160 });
+      expect(screen.getByRole('tooltip')).toBeTruthy();
+    };
+
+    // 1. Canvas scroll clears tooltip
+    hoverFirstWire();
+    const canvas = screen.getByRole('region', { name: '上联分组拓扑画布' });
+    fireEvent.scroll(canvas);
+    expect(screen.queryByRole('tooltip')).toBeNull();
+
+    // 2. Window resize clears tooltip
+    hoverFirstWire();
+    fireEvent.resize(window);
+    expect(screen.queryByRole('tooltip')).toBeNull();
+
+    // 3. Layout shift (expanding access group) clears tooltip
+    hoverFirstWire();
+    fireEvent.click(screen.getByRole('button', { name: '2 台接入设备' }));
+    expect(screen.queryByRole('tooltip')).toBeNull();
+
+    // 4. Switching link color mode clears tooltip
+    hoverFirstWire();
+    fireEvent.change(screen.getByLabelText('链路着色'), { target: { value: 'load' } });
+    expect(screen.queryByRole('tooltip')).toBeNull();
+
+    // 5. Filter / props change clears tooltip
+    hoverFirstWire();
+    rerender(<TopologyUplinkGroups devices={[core, dist]} links={[physicalLink(dist.id, core.id)]} language="zh" onNodeClick={vi.fn()} />);
+    expect(screen.queryByRole('tooltip')).toBeNull();
+
+    // 6. Escape clears tooltip
+    const svg2 = container.querySelector('svg.topology-uplink-wires') as SVGSVGElement;
+    vi.spyOn(svg2, 'getBoundingClientRect').mockReturnValue({
+      x: 0, y: 0, left: 0, top: 0, right: 1000, bottom: 500, width: 1000, height: 500, toJSON: () => ({}),
+    });
+    hoverFirstWire();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('tooltip')).toBeNull();
+
+    // 7. Unmount while tooltip is open removes window listeners cleanly
+    hoverFirstWire();
+    const resizeAdds = addSpy.mock.calls.filter(([t]) => t === 'resize').length;
+    unmount();
+    const resizeRemoves = removeSpy.mock.calls.filter(([t]) => t === 'resize').length;
+    expect(resizeRemoves).toBe(resizeAdds);
+
+    addSpy.mockRestore();
+    removeSpy.mockRestore();
+  });
+
+  it('closes the desktop detail drawer when Escape is pressed', () => {
+    const core = device('core-1', 'core', '核心一');
+    const onCloseDetail = vi.fn();
+    render(
+      <TopologyUplinkGroups
+        devices={[core]}
+        links={[]}
+        language="en"
+        selectedNodeId="core-1"
+        onNodeClick={vi.fn()}
+        onCloseDetail={onCloseDetail}
+      />,
+    );
+    expect(screen.getByRole('complementary', { name: 'Device details' })).toBeTruthy();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(onCloseDetail).toHaveBeenCalledTimes(1);
+  });
+
+  it('triggers onDeviceContextMenu on right-click and keyboard (ContextMenu / Shift+F10) on device cards and expanded group members', () => {
+    const core = device('core-1', 'core', '核心一');
+    const acc1 = device('acc-1', 'access', '接入一');
+    const acc2 = device('acc-2', 'access', '接入二');
+    const onDeviceContextMenu = vi.fn();
+
+    render(
+      <TopologyUplinkGroups
+        devices={[core, acc1, acc2]}
+        links={[physicalLink(acc1.id, core.id), physicalLink(acc2.id, core.id)]}
+        language="zh"
+        onNodeClick={vi.fn()}
+        onDeviceContextMenu={onDeviceContextMenu}
+      />,
+    );
+
+    const coreBtn = screen.getByRole('button', { name: '核心一' });
+    expect(coreBtn.getAttribute('aria-haspopup')).toBe('menu');
+
+    // Right-click triggers menu with pointer coordinates
+    fireEvent.contextMenu(coreBtn, { clientX: 320, clientY: 180 });
+    expect(onDeviceContextMenu).toHaveBeenNthCalledWith(1, core, { x: 320, y: 180 });
+
+    // Keyboard ContextMenu key triggers menu anchored to element rect
+    vi.spyOn(coreBtn, 'getBoundingClientRect').mockReturnValue({
+      x: 100, y: 50, left: 100, top: 50, right: 240, bottom: 92, width: 140, height: 42, toJSON: () => ({}),
+    });
+    fireEvent.keyDown(coreBtn, { key: 'ContextMenu' });
+    expect(onDeviceContextMenu).toHaveBeenNthCalledWith(2, core, { x: 170, y: 92 });
+
+    // Expand access group and trigger Shift+F10 on member row
+    fireEvent.click(screen.getByRole('button', { name: '2 台接入设备' }));
+    const acc1Btn = screen.getByRole('button', { name: '接入一' });
+    vi.spyOn(acc1Btn, 'getBoundingClientRect').mockReturnValue({
+      x: 40, y: 200, left: 40, top: 200, right: 180, bottom: 236, width: 140, height: 36, toJSON: () => ({}),
+    });
+    fireEvent.keyDown(acc1Btn, { key: 'F10', shiftKey: true });
+    expect(onDeviceContextMenu).toHaveBeenNthCalledWith(3, acc1, { x: 110, y: 236 });
+  });
 });
 

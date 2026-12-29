@@ -3,6 +3,8 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { AlertTriangle, ArrowRight, Building2, Compass, Globe, Map as MapIcon, MapPin, Maximize2, Minimize2, RotateCcw, ShieldAlert, X, ZoomIn, ZoomOut } from 'lucide-react';
 import { isWebGLAvailable } from '../RackManagement/Rack3D/utils/webgl';
+import { MobileBottomSheet } from '../../components/ui/MobileBottomSheet';
+import { useIsMobile } from '../../hooks/useIsMobile';
 import {
   DEFAULT_GLOBE_RADIUS,
   GLOBE_CRS,
@@ -163,6 +165,7 @@ export const CompliantGlobeView: React.FC<CompliantGlobeViewProps> = ({
   allowAbstractPreview = false,
   className = '',
 }) => {
+  const isMobile = useIsMobile();
   const isGateAllowed = Boolean(complianceStatus?.enabled) || Boolean(allowAbstractPreview);
   const webglSupported = useMemo(() => { if (!isGateAllowed) return false; return isWebGLAvailable(); }, [isGateAllowed]);
   const [contextLost, setContextLost] = useState(false);
@@ -740,7 +743,7 @@ export const CompliantGlobeView: React.FC<CompliantGlobeViewProps> = ({
     <div
       ref={wrapperRef}
       className={`relative flex flex-col overflow-hidden rounded-xl border border-slate-800/80 bg-[#071324] text-slate-100 shadow-sm ${
-        isFullscreen ? 'fixed inset-0 z-50 h-screen w-screen rounded-none' : 'h-[560px] w-full'
+        isFullscreen ? 'fixed inset-0 z-50 h-[100dvh] w-screen rounded-none' : 'h-[420px] sm:h-[560px] w-full'
       } ${className}`}
       data-testid="compliant-globe-view"
     >
@@ -769,7 +772,7 @@ export const CompliantGlobeView: React.FC<CompliantGlobeViewProps> = ({
             type="button"
             onClick={() => handleStepZoom(0.78)}
             title={zh ? '放大' : 'Zoom In'}
-            className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-700/80 bg-slate-900/90 text-slate-200 transition hover:border-sky-500/60 hover:text-white"
+            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md border border-slate-700/80 bg-slate-900/90 text-slate-200 transition hover:border-sky-500/60 hover:text-white md:h-7 md:w-7 md:min-h-0 md:min-w-0"
           >
             <ZoomIn className="h-3.5 w-3.5" />
           </button>
@@ -777,7 +780,7 @@ export const CompliantGlobeView: React.FC<CompliantGlobeViewProps> = ({
             type="button"
             onClick={() => handleStepZoom(1.28)}
             title={zh ? '缩小' : 'Zoom Out'}
-            className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-700/80 bg-slate-900/90 text-slate-200 transition hover:border-sky-500/60 hover:text-white"
+            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md border border-slate-700/80 bg-slate-900/90 text-slate-200 transition hover:border-sky-500/60 hover:text-white md:h-7 md:w-7 md:min-h-0 md:min-w-0"
           >
             <ZoomOut className="h-3.5 w-3.5" />
           </button>
@@ -785,7 +788,7 @@ export const CompliantGlobeView: React.FC<CompliantGlobeViewProps> = ({
             type="button"
             onClick={handleResetView}
             title={zh ? '重置视角' : 'Reset View'}
-            className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-700/80 bg-slate-900/90 px-2 text-[11px] text-slate-200 transition hover:border-sky-500/60 hover:text-white"
+            className="inline-flex min-h-[44px] items-center gap-1 rounded-md border border-slate-700/80 bg-slate-900/90 px-2.5 text-[11px] text-slate-200 transition hover:border-sky-500/60 hover:text-white md:h-7 md:min-h-0 md:px-2"
           >
             <RotateCcw className="h-3.5 w-3.5" />
             <span>{zh ? '重置' : 'Reset'}</span>
@@ -794,7 +797,7 @@ export const CompliantGlobeView: React.FC<CompliantGlobeViewProps> = ({
             type="button"
             onClick={handleToggleFullscreen}
             title={isFullscreen ? (zh ? '退出全屏' : 'Exit Fullscreen') : zh ? '全屏' : 'Fullscreen'}
-            className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-700/80 bg-slate-900/90 px-2 text-[11px] text-slate-200 transition hover:border-sky-500/60 hover:text-white"
+            className="inline-flex min-h-[44px] items-center gap-1 rounded-md border border-slate-700/80 bg-slate-900/90 px-2.5 text-[11px] text-slate-200 transition hover:border-sky-500/60 hover:text-white md:h-7 md:min-h-0 md:px-2"
           >
             {isFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
             <span>{isFullscreen ? (zh ? '退出全屏' : 'Exit') : zh ? '全屏' : 'Fullscreen'}</span>
@@ -802,7 +805,7 @@ export const CompliantGlobeView: React.FC<CompliantGlobeViewProps> = ({
           <button
             type="button"
             onClick={onFallbackTo2D}
-            className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-700/80 bg-slate-900/90 px-2 text-[11px] text-sky-300 transition hover:border-sky-500/60 hover:text-sky-200"
+            className="inline-flex min-h-[44px] items-center gap-1 rounded-md border border-slate-700/80 bg-slate-900/90 px-2.5 text-[11px] text-sky-300 transition hover:border-sky-500/60 hover:text-sky-200 md:h-7 md:min-h-0 md:px-2"
           >
             <MapIcon className="h-3.5 w-3.5" />
             <span>{zh ? '2D 地图' : '2D Map'}</span>
@@ -813,7 +816,7 @@ export const CompliantGlobeView: React.FC<CompliantGlobeViewProps> = ({
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         <div className="relative min-w-0 flex-1 bg-[radial-gradient(ellipse_at_center,_#0f2442_0%,_#081529_55%,_#040b17_100%)]">
           {/* WebGL Canvas Mount */}
-          <div ref={mountRef} className="h-full w-full" />
+          <div ref={mountRef} className="h-full w-full touch-none" />
           {/* Screen-Space Leader Lines + Collision-Avoided Label Pills */}
           {viewportSize.width > 0 && viewportSize.height > 0 && (
             <div className="pointer-events-none absolute inset-0 overflow-hidden">
@@ -884,8 +887,91 @@ export const CompliantGlobeView: React.FC<CompliantGlobeViewProps> = ({
             </span>
           </div>
         </div>
-        {/* Non-Obstructive Right Cluster / Site List Card (click city/cluster -> list -> drill to rooms) */}
-        {activeCluster && (
+        {/* Non-Obstructive Right Cluster / Site List Card (bottom sheet on mobile) */}
+        {activeCluster && isMobile && (
+          <MobileBottomSheet
+            open={Boolean(activeCluster)}
+            onClose={() => setActiveClusterId(null)}
+            title={activeCluster.shortLabel}
+            subtitle={formatCoord(activeCluster.lon, activeCluster.lat)}
+            closeLabel={zh ? '关闭站点卡片' : 'Close site panel'}
+          >
+            <div className="space-y-3">
+              <div className="grid grid-cols-3 gap-1.5 text-center">
+                <div className="min-w-0 rounded border border-slate-200/80 bg-slate-50 px-2 py-1.5 dark:border-slate-800 dark:bg-slate-900/90">
+                  <div className="text-[10px] text-slate-500 dark:text-slate-400">{zh ? '站点' : 'Sites'}</div>
+                  <div className="text-xs font-semibold tabular-nums">{activeCluster.siteCount}</div>
+                </div>
+                <div className="min-w-0 rounded border border-slate-200/80 bg-slate-50 px-2 py-1.5 dark:border-slate-800 dark:bg-slate-900/90">
+                  <div className="text-[10px] text-slate-500 dark:text-slate-400">{zh ? '机柜' : 'Racks'}</div>
+                  <div className="text-xs font-semibold tabular-nums">{activeCluster.rackCount}</div>
+                </div>
+                <div className="min-w-0 rounded border border-slate-200/80 bg-slate-50 px-2 py-1.5 dark:border-slate-800 dark:bg-slate-900/90">
+                  <div className="text-[10px] text-slate-500 dark:text-slate-400">{zh ? 'U位占用' : 'U Util'}</div>
+                  <div className="text-xs font-semibold tabular-nums">
+                    {activeCluster.uUtilizationPct !== null ? `${activeCluster.uUtilizationPct}%` : '—'}
+                  </div>
+                </div>
+              </div>
+              <div className="space-y-2">
+                {activeCluster.sites.map((item) => {
+                  const hMeta = HEALTH_META[item.healthStatus] ?? HEALTH_META.unknown;
+                  const isSelected = selectedSiteId === item.id;
+                  const uPct =
+                    item.totalU > 0 ? `${Math.round((item.usedU / item.totalU) * 1000) / 10}%` : '—';
+                  return (
+                    <div
+                      key={item.id}
+                      onClick={() => onSelectSite(item.id)}
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          onSelectSite(item.id);
+                        }
+                      }}
+                      className={`cursor-pointer rounded-lg border p-2.5 transition ${
+                        isSelected
+                          ? 'border-sky-500/80 bg-sky-50 dark:bg-sky-950/50'
+                          : 'border-slate-200 dark:border-slate-800'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="truncate text-xs font-medium">{item.name}</div>
+                          <div className="mt-0.5 font-mono text-[10px] text-slate-500">{formatCoord(item.lon, item.lat)}</div>
+                        </div>
+                        <span className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-medium ${hMeta.badgeBg} ${hMeta.badgeText}`}>
+                          {zh ? hMeta.labelZh : hMeta.labelEn}
+                        </span>
+                      </div>
+                      <div className="mt-2 flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                        <span className="inline-flex min-w-0 items-center gap-1 truncate">
+                          <Building2 className="h-3 w-3 shrink-0" />
+                          {zh ? `${item.rackCount} 柜 · U占用 ${uPct}` : `${item.rackCount} racks · U ${uPct}`}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSelectSite(item.id);
+                            onDrillToRooms(item.id);
+                          }}
+                          className="inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-lg bg-sky-600 px-3 text-xs font-medium text-white hover:bg-sky-500"
+                        >
+                          <span>{zh ? '进入机房' : 'Rooms'}</span>
+                          <ArrowRight className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </MobileBottomSheet>
+        )}
+        {activeCluster && !isMobile && (
           <aside className="flex w-72 shrink-0 flex-col border-l border-slate-800/90 bg-slate-950/95 text-slate-100 xl:w-80">
             <div className="flex items-start justify-between gap-2 border-b border-slate-800 px-3.5 py-3">
               <div className="min-w-0">

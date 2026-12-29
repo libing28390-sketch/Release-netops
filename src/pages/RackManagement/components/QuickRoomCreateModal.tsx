@@ -461,7 +461,7 @@ export const QuickRoomCreateModal: React.FC<QuickRoomCreateModalProps> = ({open,
         if (e.target === e.currentTarget && !submitting) onClose();
       }}
     >
-      <div className="w-full max-w-xl rounded-2xl border shadow-2xl overflow-hidden" style={{ background: 'var(--card-bg)', borderColor: 'var(--card-border)' }} >
+      <div className="flex max-h-[92dvh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border shadow-2xl" style={{ background: 'var(--card-bg)', borderColor: 'var(--card-border)' }} >
         <div className="flex items-center justify-between border-b px-5 py-3.5" style={{ borderColor: 'var(--card-border)' }} >
           <div className="flex items-center gap-2">
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-cyan-500/15 text-cyan-600 dark:text-cyan-400"> <Sparkles size={16} /> </div>
@@ -484,7 +484,7 @@ export const QuickRoomCreateModal: React.FC<QuickRoomCreateModalProps> = ({open,
             <X size={16} />
           </button>
         </div>
-        <form onSubmit={handleSubmit} className="max-h-[78vh] overflow-y-auto px-5 py-4 space-y-4">
+        <form onSubmit={handleSubmit} className="min-h-0 flex-1 overflow-y-auto px-5 py-4 pb-[calc(1rem+env(safe-area-inset-bottom,0px))] space-y-4">
           {error && (
             <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-600 dark:text-rose-300"> {error} </div>
           )}
@@ -864,7 +864,7 @@ export const QuickRoomCreateModal: React.FC<QuickRoomCreateModalProps> = ({open,
           {/* 5. Custom spec & multi-group custom racks editor when custom selected */}
           {presetId === 'custom' && (
             <div className="space-y-3 rounded-xl border p-3" style={{ borderColor: 'var(--card-border)' }} >
-              <div className="grid grid-cols-2 gap-2.5">
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                 <label className="text-[11px]" style={{ color: 'var(--muted-text)' }}>
                   {zh ? '机房宽 (米)' : 'Width (m)'}
                   <input

@@ -4,7 +4,7 @@ import type { SessionUser } from '../../types';
 import { EMPTY_FORM } from './constants';
 import {
   clampChangeOrderPage, canRecordEmergencyPostReview, canCurrentUserImplement, canUploadControlSheetAttachment,
-  describeCurrentResponsibility, describeNextWorkflowAction, getChangeOrderExecutionAuthRole,
+  describeCurrentResponsibility, describeHandlingHint, describeNextWorkflowAction, fmtTime, getChangeOrderExecutionAuthRole,
   hasOrderExecutionRequestBeenSent, isEligibleChangeOrderExecutor, isEligibleImplementer,
   getAssignedImplementer, getBusinessConfirmer, getImplementerConflictRole, buildChangeOrderRollbackFields,
   getFinalApproverCandidates, getInitialReviewerCandidates, getMissingChangeOrderControlSheetFields,
@@ -192,6 +192,35 @@ describe('describeCurrentResponsibility', () => {
   });
   it('does not assign an active owner after a terminal state', () => {
     expect(describeCurrentResponsibility(createOrder({ status: 'completed' }), 'zh')).toEqual({ stage: '变更完成', owner: '—' });
+  });
+});
+
+describe('describeHandlingHint and fmtTime', () => {
+  it('includes the year in fmtTime only when it differs from the current year', () => {
+    const otherYear = new Date().getFullYear() - 1;
+    expect(fmtTime(`${otherYear}-05-06T08:30:00Z`)).toContain(String(otherYear));
+    const currentYear = new Date().getFullYear();
+    expect(fmtTime(`${currentYear}-05-06T08:30:00Z`)).not.toContain(String(currentYear));
+  });
+  it('returns actionable stage hints instead of repeating status labels', () => {
+    const past = Date.parse('2026-10-25T10:00:00+08:00');
+    const approvedExpired = createOrder({ status: 'approved', scheduled_start: '2026-10-25 08:00:00', scheduled_end: '2026-10-25 09:00:00' });
+    const approvedOpen = createOrder({ status: 'approved', scheduled_start: '2026-10-25 09:00:00', scheduled_end: '2026-10-25 11:00:00' });
+    expect(describeHandlingHint(createOrder({ status: 'draft' }), 'zh')).toBe('待提交');
+    expect(describeHandlingHint(createOrder({ status: 'rejected' }), 'zh')).toBe('待修改重提');
+    expect(describeHandlingHint(createOrder({ status: 'initial_review' }), 'zh')).toBe('待初审');
+    expect(describeHandlingHint(createOrder({ status: 'final_review' }), 'zh')).toBe('待终审');
+    expect(describeHandlingHint(approvedExpired, 'zh', past)).toBe('窗口已过期 · 需重排/废除');
+    expect(describeHandlingHint(approvedOpen, 'zh', past)).toBe('待进入实施');
+    expect(describeHandlingHint({ ...createOrder({ status: 'implementing' }), todo_kind: 'business_verification' } as ChangeOrder, 'zh')).toBe('待业务验证');
+    expect(describeHandlingHint(createOrder({ status: 'implementing' }), 'zh')).toBe('实施与验证中');
+    expect(describeHandlingHint(createOrder({ status: 'implementation_review' }), 'zh')).toBe('待复核结果');
+    expect(describeHandlingHint(createOrder({ status: 'implementation_result_review' }), 'zh')).toBe('待初审人确认');
+    expect(describeHandlingHint(createOrder({ status: 'failed' }), 'zh')).toBe('失败待处理/回退');
+    expect(describeHandlingHint(createOrder({ status: 'rollback_in_progress' }), 'zh')).toBe('回退执行中');
+    expect(describeHandlingHint(createOrder({ status: 'completed' }), 'zh')).toBe('');
+    expect(describeHandlingHint(createOrder({ status: 'rolled_back' }), 'zh')).toBe('');
+    expect(describeHandlingHint(createOrder({ status: 'cancelled' }), 'zh')).toBe('');
   });
 });
 

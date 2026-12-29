@@ -167,14 +167,14 @@ export const OutboundProbeModal: React.FC<OutboundProbeModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-[1px]">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-2 sm:p-4 backdrop-blur-[1px]">
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="outbound-probe-modal-title"
-        className="w-full max-w-lg rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-2xl overflow-hidden"
+        className="flex max-h-[92dvh] w-full max-w-lg flex-col rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-2xl overflow-hidden"
       >
-        <div className="flex items-center justify-between border-b border-slate-200 dark:border-zinc-800 px-5 py-3.5">
+        <div className="flex shrink-0 items-center justify-between border-b border-slate-200 dark:border-zinc-800 px-4 sm:px-5 py-3.5">
           <h3 id="outbound-probe-modal-title" className="text-sm font-bold text-slate-900 dark:text-zinc-100">
             {isEdit ? (zh ? '编辑出口探针' : 'Edit Outbound Probe') : (zh ? '新增出口探针' : 'Add Outbound Probe')}
           </h3>
@@ -188,7 +188,7 @@ export const OutboundProbeModal: React.FC<OutboundProbeModalProps> = ({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-3.5 px-5 py-4 text-xs">
+        <form onSubmit={handleSubmit} className="min-h-0 flex-1 overflow-y-auto space-y-3.5 px-4 sm:px-5 py-4 text-xs">
           {error && (
             <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-rose-700 dark:border-rose-900/50 dark:bg-rose-950/40 dark:text-rose-300">
               {error}

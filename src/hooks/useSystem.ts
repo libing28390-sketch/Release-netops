@@ -61,6 +61,7 @@ export interface SystemInfo {
   build_date: string;
   project_name: string;
   system_name: string;
+  managed_devices?: number | null;
   environment?: string;
   requires_activation?: boolean;
   usage_error?: boolean;
@@ -254,6 +255,15 @@ async function fetchSharedSystemInfo(force = false): Promise<SystemInfo | null> 
       if (requestSeq !== systemInfoRequestSeq || readAuthToken() !== requestToken) {
         return null;
       }
+      // An invalid bearer can receive anonymous branding with HTTP 200.
+      // Do not keep an earlier grant when the response is no longer a policy.
+      if (requestToken && (!Array.isArray(data?.license?.modules) || typeof data.license.valid !== 'boolean')) {
+        const hadPolicy = Boolean(cachedSystemInfo);
+        cachedSystemInfo = null;
+        cachedSystemInfoAt = 0;
+        if (hadPolicy) dispatchLicenseChanged(null);
+        throw new Error('Incomplete system information');
+      }
       if (
         cachedSystemInfo !== null &&
         cachedSystemInfoError === null &&
@@ -310,9 +320,15 @@ export function resolveEffectiveState(license?: SystemLicenseInfo | null): strin
 export function useSystem() {
   const currentToken = readAuthToken();
   const hasValidCache = cachedSystemInfo !== null && cachedSystemInfoToken === currentToken;
-  const [systemInfo, setSystemInfo] = useState<SystemInfo | null>(() => (hasValidCache ? cachedSystemInfo : null));
-  const [error, setError] = useState<string | null>(() => (hasValidCache ? cachedSystemInfoError : null));
-  const [loading, setLoading] = useState<boolean>(() => !hasValidCache);
+  const [receivedInfo, setSystemInfo] = useState<SystemInfo | null>(() => (hasValidCache ? cachedSystemInfo : null));
+  const [receivedError, setError] = useState<string | null>(() => (hasValidCache ? cachedSystemInfoError : null));
+  const [requestLoading, setLoading] = useState<boolean>(() => !hasValidCache);
+
+  // Effects run after render. Never expose the previous token's policy in that gap.
+  const sameSession = cachedSystemInfoToken === currentToken;
+  const systemInfo = sameSession && receivedInfo === cachedSystemInfo ? receivedInfo : null;
+  const error = sameSession && receivedError === cachedSystemInfoError ? receivedError : null;
+  const loading = !sameSession || requestLoading;
 
   const fetchSystemInfo = useCallback(async (force = false) => {
     const info = await fetchSharedSystemInfo(force);

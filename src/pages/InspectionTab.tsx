@@ -9,6 +9,8 @@ import { ActionButton, ActionIconButton, ActionIconGroup } from '../components/u
 import { TableActionCell, TableActionHeader } from '../components/ui/TableActionColumn';
 import { useSystem } from '../hooks/useSystem';
 import { useEscapeClose } from '../hooks/useEscapeClose';
+import { useIsMobile } from '../hooks/useIsMobile';
+import { MobileCard, MobileCardField, MobileCardList } from '../components/ui/MobileCardList';
 import Pagination from '../components/Pagination';
 import PageHero from '../components/PageHero';
 import { alertPanelClass, alertSecondaryButtonClass } from './alertManagementShared';
@@ -140,6 +142,7 @@ const InspectionTab: React.FC<InspectionTabProps> = ({ language, devices, overvi
   const { systemInfo } = useSystem();
   const ct = useChartTheme();
   const isZh = language === 'zh';
+  const isMobile = useIsMobile();
   // ── sub-tab ──
   type SubTab = 'overview' | 'records';
   const [subTab, setSubTab] = useState<SubTab>(initialView || 'overview');
@@ -369,7 +372,7 @@ const InspectionTab: React.FC<InspectionTabProps> = ({ language, devices, overvi
           </div>
         }
       />
-      <div className="flex-1 flex flex-col overflow-hidden px-6 py-5 space-y-4 min-h-0">
+      <div className="flex-1 flex flex-col overflow-hidden px-3 py-3 sm:px-6 sm:py-5 space-y-4 min-h-0">
         {/* ═══════ Overview summary strip (ONLY on Overview mode) ═══════ */}
         {subTab === 'overview' && (
           <div className="relative rounded-2xl overflow-hidden bg-gradient-to-r from-[#0c1e35] via-[#0e2942] to-[#0a3455] p-5 shadow-lg shrink-0">
@@ -379,7 +382,7 @@ const InspectionTab: React.FC<InspectionTabProps> = ({ language, devices, overvi
                 <div className="w-12 h-12 rounded-2xl bg-blue-400/15 border border-blue-300/20 flex items-center justify-center text-blue-300"> <Activity size={22} /> </div>
                 <div>
                   <h2 className="text-white/90 text-lg font-bold tracking-tight">{isZh ? '网络运行健康总览' : 'Network Health Overview'}</h2>
-                  <div className="flex items-center gap-3 mt-2">
+                  <div className="flex flex-wrap items-center gap-2 mt-2">
                     {([
                       { label: isZh ? '受管设备' : 'Devices', value: overview?.total_devices ?? devices.length, cls: 'bg-white/10 text-white/80' },
                       { label: isZh ? '正常' : 'Healthy', value: overview?.healthy ?? 0, cls: 'bg-emerald-500/20 text-emerald-300' },
@@ -480,7 +483,7 @@ const InspectionTab: React.FC<InspectionTabProps> = ({ language, devices, overvi
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
                 {/* Health history chart (2 cols) */}
                 <div className="lg:col-span-2 rounded-2xl border border-black/5 dark:border-white/5 bg-white dark:bg-[#111827] p-5 shadow-sm space-y-4">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h3 className="text-sm font-bold text-[#0b2340] dark:text-white flex items-center gap-2">
                       <Activity className="w-4 h-4 text-blue-600" />
@@ -580,7 +583,7 @@ const InspectionTab: React.FC<InspectionTabProps> = ({ language, devices, overvi
               </div>
               {/* Recent Inspection Runs Summary */}
               <div className="rounded-2xl border border-black/5 dark:border-white/5 bg-white dark:bg-[#111827] p-5 shadow-sm space-y-4">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h3 className="text-sm font-bold text-[#0b2340] dark:text-white flex items-center gap-2">
                       <Clock className="w-4 h-4 text-blue-600" />
@@ -593,6 +596,44 @@ const InspectionTab: React.FC<InspectionTabProps> = ({ language, devices, overvi
                     <ChevronRight size={13} />
                   </button>
                 </div>
+                {isMobile ? (
+                  recentRunsLoading ? (
+                    <div className="py-8 text-center text-slate-400 text-xs">
+                      <Loader2 className="mx-auto mb-2 h-5 w-5 animate-spin text-blue-600" />
+                      {isZh ? '加载巡检记录中...' : 'Loading inspection runs...'}
+                    </div>
+                  ) : recentRunsError ? (
+                    <div className="py-8 text-center text-rose-700 text-xs" role="alert">
+                      <div>{getInspectionLoadErrorMessage(recentRunsError, isZh, 'records')}</div>
+                      <button type="button" onClick={() => void fetchRecentRuns()} className="mt-2 font-semibold underline underline-offset-2">{isZh ? '重试' : 'Retry'}</button>
+                    </div>
+                  ) : recentRuns.length === 0 ? (
+                    <div className="py-8 text-center text-slate-400 text-xs">{isZh ? '暂无巡检记录' : 'No inspection runs found'}</div>
+                  ) : (
+                    <MobileCardList>
+                      {recentRuns.map((run) => (
+                        <MobileCard
+                          key={run.id}
+                          title={<span className="font-mono text-xs">{run.id.slice(0, 8)}...</span>}
+                          subtitle={`${run.scope_type} · ${run.scope_filter || (isZh ? '全部' : 'all')}`}
+                          badge={<span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">{run.trigger_type}</span>}
+                          actions={(
+                            <ActionIconButton
+                              icon={Eye}
+                              label={isZh ? '查看明细与报告' : 'View details and report'}
+                              className="min-h-9 min-w-9"
+                              onClick={() => { setSubTab('records'); fetchRunDetail(run.id); }}
+                              variant="accent"
+                            />
+                          )}
+                        >
+                          <MobileCardField label={isZh ? '设备 (总/正常/告警/严重)' : 'Devices (T/H/W/C)'} value={<span className="font-mono">{run.total_devices} / <span className="text-emerald-600">{run.healthy_count}</span> / <span className="text-amber-600">{run.warning_count}</span> / <span className="text-red-600">{run.critical_count}</span></span>} />
+                          <MobileCardField label={isZh ? '执行时间' : 'Time'} value={<span className="font-mono text-[11px]">{run.started_at?.replace('T', ' ').slice(0, 19) || '-'}</span>} />
+                        </MobileCard>
+                      ))}
+                    </MobileCardList>
+                  )
+                ) : (
                 <div className="overflow-x-auto">
                   <DataTable unstyled exportConfig={{ filename: 'inspection-latest-results', exportData: recentRunsExportData }} className="w-full text-left">
                     <thead>
@@ -661,25 +702,26 @@ const InspectionTab: React.FC<InspectionTabProps> = ({ language, devices, overvi
                     </tbody>
                   </DataTable>
                 </div>
+                )}
               </div>
             </div>
           )}
           {/* ═══════ SUB-TAB: Records ═══════ */}
           {subTab === 'records' && (
-            <div className="flex-1 flex flex-col min-h-0 overflow-hidden p-5 space-y-4">
+            <div className="flex-1 flex flex-col min-h-0 overflow-hidden p-3 sm:p-5 space-y-4">
               {/* Toolbar */}
               <ListToolbar className="shrink-0 justify-between gap-3">
                 <span className="text-xs font-mono text-slate-500">
                   {isZh ? `共 ${recordTotal} 条批次记录` : `Total ${recordTotal} runs`}
                 </span>
-                <div className="flex flex-wrap items-center justify-end gap-2">
+                <div className="flex w-full sm:w-auto flex-wrap items-center justify-start sm:justify-end gap-2">
                   <ListSearchInput
                     language={language}
                     value={recordSearch}
                     onChange={(event) => setRecordSearch(event.target.value)}
                     onClear={() => setRecordSearch('')}
                     placeholder={isZh ? '搜索批次 ID、触发类型、范围...' : 'Search runs by ID, trigger, scope...'}
-                    className="w-64 lg:w-72"
+                    className="w-full sm:w-64 lg:w-72"
                   />
                   <ColumnSettingsButton
                     columns={recordColumnOptions}
@@ -691,6 +733,45 @@ const InspectionTab: React.FC<InspectionTabProps> = ({ language, devices, overvi
                 </div>
               </ListToolbar>
               {/* Table */}
+              {isMobile ? (
+                <div className="flex-1 overflow-auto">
+                  {runsLoading ? (
+                    <div className="py-16 text-center text-slate-400 text-xs">
+                      <Loader2 className="w-6 h-6 animate-spin mx-auto mb-2 text-blue-600" />
+                      {isZh ? '加载巡检记录中...' : 'Loading inspection runs...'}
+                    </div>
+                  ) : runsError ? (
+                    <div className="py-16 text-center text-rose-700 text-xs" role="alert">
+                      <div>{getInspectionLoadErrorMessage(runsError, isZh, 'records')}</div>
+                      <button type="button" onClick={() => void fetchRuns()} className="mt-2 font-semibold underline underline-offset-2">{isZh ? '重试' : 'Retry'}</button>
+                    </div>
+                  ) : filteredRuns.length === 0 ? (
+                    <div className="py-16 text-center text-slate-400 text-xs">{isZh ? '未找到符合条件的巡检记录' : 'No inspection records found'}</div>
+                  ) : (
+                    <MobileCardList>
+                      {filteredRuns.map((run) => (
+                        <MobileCard
+                          key={run.id}
+                          title={<span className="font-mono text-xs">{run.id.slice(0, 8)}...</span>}
+                          subtitle={`${run.scope_type} · ${run.scope_filter || (isZh ? '全部' : 'all')}`}
+                          badge={<span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">{run.trigger_type}</span>}
+                          actions={(
+                            <>
+                              <ActionIconButton icon={Eye} label={isZh ? '查看详情' : 'View details'} variant="accent" className="min-h-9 min-w-9" onClick={() => fetchRunDetail(run.id)} />
+                              <ActionIconButton icon={Download} label={isZh ? '下载 Excel 巡检报表' : 'Download Excel report'} variant="accent" className="min-h-9 min-w-9" onClick={() => downloadReport(run.id, 'excel')} disabled={exportingReportId === run.id} />
+                              <ActionIconButton icon={Download} label={isZh ? '下载 PDF 巡检报表' : 'Download PDF report'} variant="accent" className="min-h-9 min-w-9" onClick={() => downloadReport(run.id, 'pdf')} disabled={exportingReportId === run.id} />
+                            </>
+                          )}
+                        >
+                          <MobileCardField label={isZh ? '创建人' : 'Created By'} value={run.created_by || 'system'} />
+                          <MobileCardField label={isZh ? '设备 (总/正常/告警/严重)' : 'Devices (T/H/W/C)'} value={<span className="font-mono">{run.total_devices} / <span className="text-emerald-600">{run.healthy_count}</span> / <span className="text-amber-600">{run.warning_count}</span> / <span className="text-red-600">{run.critical_count}</span></span>} />
+                          <MobileCardField label={isZh ? '开始时间' : 'Started At'} value={<span className="font-mono text-[11px]">{run.started_at?.replace('T', ' ').slice(0, 19) || '-'}</span>} />
+                        </MobileCard>
+                      ))}
+                    </MobileCardList>
+                  )}
+                </div>
+              ) : (
               <div className="flex-1 overflow-auto rounded-2xl border border-black/5 dark:border-white/5 bg-white dark:bg-[#111827]">
                 <DataTable unstyled exportConfig={{ filename: 'inspection-history', exportData: historyExportData }} className="w-full text-left">
                   <thead className="sticky top-0 bg-slate-50/90 dark:bg-slate-900/90 backdrop-blur-sm z-10">
@@ -773,6 +854,7 @@ const InspectionTab: React.FC<InspectionTabProps> = ({ language, devices, overvi
                   </tbody>
                 </DataTable>
               </div>
+              )}
               {/* Pagination */}
               <div className="shrink-0">
                 <Pagination
@@ -790,10 +872,10 @@ const InspectionTab: React.FC<InspectionTabProps> = ({ language, devices, overvi
       </div>
       {/* ═══════ Drawer: Run Detail Modal ═══════ */}
       {selectedRunDetail && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-150">
-          <div className="bg-white dark:bg-[#0f172a] rounded-2xl border border-black/10 dark:border-white/10 shadow-2xl w-full max-w-5xl max-h-[90vh] flex flex-col overflow-hidden animate-in zoom-in-95 duration-200">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-150">
+          <div className="bg-white dark:bg-[#0f172a] rounded-2xl border border-black/10 dark:border-white/10 shadow-2xl w-full max-w-5xl max-h-[92dvh] flex flex-col overflow-hidden animate-in zoom-in-95 duration-200">
             {/* Header */}
-            <div className="flex items-center justify-between px-6 py-4 border-b border-black/5 dark:border-white/10 bg-slate-50/50 dark:bg-slate-900/50">
+            <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-4 py-3 sm:px-6 sm:py-4 border-b border-black/5 dark:border-white/10 bg-slate-50/50 dark:bg-slate-900/50">
               <div className="flex items-center gap-3">
                 <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-blue-500 to-blue-700 flex items-center justify-center text-white shadow-md shadow-blue-500/20">
                   <ClipboardCheck size={18} />
@@ -829,8 +911,8 @@ const InspectionTab: React.FC<InspectionTabProps> = ({ language, devices, overvi
               </div>
             </div>
             {/* Content Table */}
-            <div className="flex-1 overflow-y-auto p-6 space-y-4">
-              <div className="grid grid-cols-4 gap-3">
+            <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4">
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
                 <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/50 border border-black/5 dark:border-white/5">
                   <div className="text-[10px] text-slate-400 uppercase font-bold">{isZh ? '设备总数' : 'Total'}</div>
                   <div className="text-xl font-bold text-slate-900 dark:text-white font-mono mt-0.5">{selectedRunDetail.total_devices}</div>
@@ -848,6 +930,36 @@ const InspectionTab: React.FC<InspectionTabProps> = ({ language, devices, overvi
                   <div className="text-xl font-bold text-rose-700 dark:text-rose-300 font-mono mt-0.5">{selectedRunDetail.critical_count}</div>
                 </div>
               </div>
+              {isMobile ? (
+                detailLoading ? (
+                  <div className="py-12 text-center text-slate-400 text-xs">
+                    <Loader2 className="w-5 h-5 animate-spin mx-auto mb-2 text-blue-600" />
+                    {isZh ? '加载明细数据中...' : 'Loading results...'}
+                  </div>
+                ) : (selectedRunDetail.results || []).length === 0 ? (
+                  <div className="py-12 text-center text-slate-400 text-xs">{isZh ? '无单设备执行结果' : 'No result rows'}</div>
+                ) : (
+                  <MobileCardList>
+                    {selectedRunDetail.results.map((res) => {
+                      const tone = statusToneMap[res.health_status] || statusToneMap.unknown;
+                      const sshChecked = res.ssh_ok === 0 || res.ssh_ok === 1;
+                      return (
+                        <MobileCard
+                          key={res.id}
+                          title={res.hostname || '—'}
+                          subtitle={<span className="font-mono">{res.ip_address || '—'} · {res.platform || '—'}</span>}
+                          badge={<span className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${tone}`}>{res.health_status || '—'}</span>}
+                        >
+                          <MobileCardField label="CPU / RAM / Temp" value={<span className="font-mono">{res.cpu_usage != null ? `${res.cpu_usage}%` : '—'} / {res.memory_usage != null ? `${res.memory_usage}%` : '—'} / {res.temperature != null ? `${res.temperature}°C` : '—'}</span>} />
+                          <MobileCardField label={isZh ? '风扇 / 电源' : 'Fan / PSU'} value={<span className="font-mono">{res.fan_status === true || res.fan_status === 1 || res.fan_status === '1' ? '✓' : res.fan_status === false || res.fan_status === 0 || res.fan_status === '0' ? '✗' : res.fan_status || '—'} / {res.psu_status === true || res.psu_status === 1 || res.psu_status === '1' ? '✓' : res.psu_status === false || res.psu_status === 0 || res.psu_status === '0' ? '✗' : res.psu_status || '—'}</span>} />
+                          <MobileCardField label={isZh ? '接口 (总 / Down)' : 'Interfaces (T / Down)'} value={<span className="font-mono">{res.interface_total} / {res.interface_down}</span>} />
+                          <MobileCardField label="Ping / SSH" value={<span className="font-mono"><span className={res.ping_ok ? 'text-emerald-600' : 'text-rose-500'}>{res.ping_ok ? '✓' : '✗'}</span> / <span className={!sshChecked ? 'text-slate-400' : res.ssh_ok === 1 ? 'text-emerald-600' : 'text-rose-500'}>{!sshChecked ? (isZh ? '未检查' : 'N/A') : res.ssh_ok === 1 ? '✓' : '✗'}</span></span>} />
+                        </MobileCard>
+                      );
+                    })}
+                  </MobileCardList>
+                )
+              ) : (
               <div className="overflow-x-auto rounded-xl border border-black/5 dark:border-white/5">
                 <DataTable unstyled exportConfig={{ filename: 'inspection-device-results', exportData: detailResultsExportData }} className="w-full text-left">
                   <thead className="bg-slate-50 dark:bg-slate-900/80">
@@ -913,9 +1025,10 @@ const InspectionTab: React.FC<InspectionTabProps> = ({ language, devices, overvi
                   </tbody>
                 </DataTable>
               </div>
+              )}
             </div>
             {/* Footer */}
-            <div className="flex items-center justify-end px-6 py-3.5 border-t border-black/5 dark:border-white/10 bg-slate-50/50 dark:bg-slate-900/50">
+            <div className="shrink-0 flex items-center justify-end px-4 sm:px-6 pt-3 pb-[calc(0.75rem+var(--safe-bottom))] sm:py-3.5 border-t border-black/5 dark:border-white/10 bg-slate-50/50 dark:bg-slate-900/50">
               <button
                 onClick={() => setSelectedRunDetail(null)}
                 className="px-5 py-2 rounded-xl text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white shadow-md shadow-blue-500/20 transition-all active:scale-95"

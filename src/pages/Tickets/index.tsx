@@ -6,8 +6,10 @@ import PageHero from '../../components/PageHero';
 import Pagination from '../../components/Pagination';
 import { TicketDialog, TicketEmptyState, ticketInputClass } from '../../components/tickets/TicketUI';
 import { ActionButton, ActionIconButton } from '../../components/ui/ActionIconButton';
+import { MobileCard, MobileCardField, MobileCardList } from '../../components/ui/MobileCardList';
 import { ListSearchInput } from '../../components/ui/TableListControls';
 import { DataTable } from '../../components/DataTable';
+import { useIsMobile } from '../../hooks/useIsMobile';
 import { addTicketAssignmentGroupMember, buildIncidentTicketPath, createServiceRequest, createTicketAssignmentGroup, deleteTicketAssignmentGroup, getIncidentTicketDetail, getServiceCatalog, getServiceRequestDetail, getTicketAssignmentGroupMembers, getTicketAssignmentGroups, linkServiceRequestChangeOrder, listUnifiedTickets, postIncidentTicketAction, postServiceRequestAction, removeTicketAssignmentGroupMember, TicketApiError, updateTicketAssignmentGroup } from './api';
 import type { IncidentTicket, IncidentTicketAction, IncidentTicketDetail, ServiceCatalogItem, ServiceRequestAction, ServiceRequestDetail, TicketActionPayload, TicketAssignmentGroup, TicketAssignmentMember, TicketSourceType, UnifiedTicket } from './types';
 import ServiceRequestComposer from './ServiceRequestComposer';
@@ -176,6 +178,7 @@ const actionTitle = (action: IncidentTicketAction, zh: boolean): string => ({
 
 const TicketsPage: React.FC<TicketsPageProps> = ({ language, currentUser, users = [], showToast }) => {
   const zh = language === 'zh';
+  const isMobile = useIsMobile();
   const location = useLocation();
   const navigate = useNavigate();
   const [tickets, setTickets] = useState<UnifiedTicket[]>([]);
@@ -619,25 +622,27 @@ const TicketsPage: React.FC<TicketsPageProps> = ({ language, currentUser, users 
           <ActionIconButton icon={RefreshCw} label={zh ? '刷新' : 'Refresh'} disabled={loading} iconClassName={loading ? 'animate-spin' : ''} onClick={() => setRefreshVersion((value) => value + 1)} />
         </>}
       />
-      <div data-testid="tickets-main-scroll" className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto px-4 py-4 sm:px-6 sm:py-5">
+      <div data-testid="tickets-main-scroll" className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto px-3 pt-3 pb-[calc(0.75rem+var(--safe-bottom))] sm:px-6 sm:py-5">
         <TicketSummaryPanel language={language} refreshKey={refreshVersion} />
         <section className="shrink-0 overflow-hidden rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface)] shadow-sm">
           <div className="flex flex-wrap items-center gap-2 border-b border-[var(--ui-border)] px-3 py-2.5 sm:px-4">
-            {[{ value: 'all', label: zh ? '全部工单' : 'All tickets' }, { value: 'incident', label: zh ? '故障工单' : 'Incidents' }, { value: 'service_request', label: zh ? '服务申请' : 'Service requests' }].map((option) => <button key={option.value} type="button" aria-pressed={ticketType === option.value} onClick={() => { setPage(1); setTicketType(option.value as 'all' | TicketSourceType); }} className={`min-h-8 rounded-lg px-3 text-xs font-semibold ${ticketType === option.value ? 'bg-[var(--ui-accent)] text-white' : 'text-[var(--ui-fg-muted)] hover:bg-[var(--ui-surface-muted)] hover:text-[var(--ui-fg)]'}`}>{option.label}</button>)}
+            {[{ value: 'all', label: zh ? '全部工单' : 'All tickets' }, { value: 'incident', label: zh ? '故障工单' : 'Incidents' }, { value: 'service_request', label: zh ? '服务申请' : 'Service requests' }].map((option) => <button key={option.value} type="button" aria-pressed={ticketType === option.value} onClick={() => { setPage(1); setTicketType(option.value as 'all' | TicketSourceType); }} className={`min-h-9 rounded-lg px-3 text-xs font-semibold sm:min-h-8 ${ticketType === option.value ? 'bg-[var(--ui-accent)] text-white' : 'text-[var(--ui-fg-muted)] hover:bg-[var(--ui-surface-muted)] hover:text-[var(--ui-fg)]'}`}>{option.label}</button>)}
           </div>
           <form
-            className="flex flex-col gap-3 border-b border-[var(--ui-border)] bg-[var(--ui-surface-muted)] p-3 sm:flex-row sm:items-center sm:p-4"
+            className="flex flex-col gap-2.5 border-b border-[var(--ui-border)] bg-[var(--ui-surface-muted)] p-3 sm:flex-row sm:flex-wrap sm:items-center sm:gap-3 sm:p-4"
             onSubmit={(event) => { event.preventDefault(); setPage(1); setSearch(searchDraft.trim()); }}
           >
-            <ListSearchInput language={language} aria-label={zh ? '搜索工单' : 'Search tickets'} value={searchDraft} onChange={(event) => setSearchDraft(event.target.value)} onClear={() => { setSearchDraft(''); setSearch(''); setPage(1); }} placeholder={zh ? '搜索标题、编号或申请人' : 'Search title, number, or requester'} className="min-w-0 flex-1" />
-            <select aria-label={zh ? '按状态筛选工单' : 'Filter tickets by status'} value={status} onChange={(event) => { setPage(1); setStatus(event.target.value); }} className="min-h-9 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-3 text-xs text-[var(--ui-fg)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-accent)]">
-              {typeFilterOptions.map((option) => <option key={option.value} value={option.value}>{zh ? option.zh : option.en}</option>)}
-            </select>
-            <button type="button" aria-pressed={myTodo} onClick={() => { setPage(1); setMyTodo((value) => !value); }} className={`min-h-9 rounded-lg border px-3 text-xs font-semibold ${myTodo ? 'border-[var(--ui-accent)] bg-[var(--ui-accent)] text-white' : 'border-[var(--ui-border)] bg-[var(--ui-surface)] text-[var(--ui-fg)] hover:bg-[var(--ui-surface-muted)]'}`}>
-              {zh ? '我的待办' : 'My to-do'}
-            </button>
-            <ActionButton type="submit" icon={Search} variant="primary">{zh ? '搜索' : 'Search'}</ActionButton>
-            {(search || status !== 'all' || myTodo || ticketType !== 'all') && <ActionButton onClick={() => { setSearchDraft(''); setSearch(''); setStatus('all'); setMyTodo(false); setTicketType('all'); setPage(1); }}>{zh ? '重置' : 'Reset'}</ActionButton>}
+            <ListSearchInput language={language} aria-label={zh ? '搜索工单' : 'Search tickets'} value={searchDraft} onChange={(event) => setSearchDraft(event.target.value)} onClear={() => { setSearchDraft(''); setSearch(''); setPage(1); }} placeholder={zh ? '搜索标题、编号或申请人' : 'Search title, number, or requester'} className="w-full min-w-0 sm:w-auto sm:flex-1" />
+            <div className="flex flex-wrap items-center gap-2">
+              <select aria-label={zh ? '按状态筛选工单' : 'Filter tickets by status'} value={status} onChange={(event) => { setPage(1); setStatus(event.target.value); }} className="min-h-9 min-w-0 flex-1 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-3 text-xs text-[var(--ui-fg)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-accent)] sm:flex-none">
+                {typeFilterOptions.map((option) => <option key={option.value} value={option.value}>{zh ? option.zh : option.en}</option>)}
+              </select>
+              <button type="button" aria-pressed={myTodo} onClick={() => { setPage(1); setMyTodo((value) => !value); }} className={`min-h-9 shrink-0 rounded-lg border px-3 text-xs font-semibold ${myTodo ? 'border-[var(--ui-accent)] bg-[var(--ui-accent)] text-white' : 'border-[var(--ui-border)] bg-[var(--ui-surface)] text-[var(--ui-fg)] hover:bg-[var(--ui-surface-muted)]'}`}>
+                {zh ? '我的待办' : 'My to-do'}
+              </button>
+              <ActionButton type="submit" icon={Search} variant="primary">{zh ? '搜索' : 'Search'}</ActionButton>
+              {(search || status !== 'all' || myTodo || ticketType !== 'all') && <ActionButton onClick={() => { setSearchDraft(''); setSearch(''); setStatus('all'); setMyTodo(false); setTicketType('all'); setPage(1); }}>{zh ? '重置' : 'Reset'}</ActionButton>}
+            </div>
           </form>
           {listError && (
             <div role="alert" className={`flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3 text-xs ${permissionDenied ? 'border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-100' : 'border-rose-200 bg-rose-50 text-rose-800 dark:border-rose-900 dark:bg-rose-950/30 dark:text-rose-100'}`}>
@@ -645,6 +650,51 @@ const TicketsPage: React.FC<TicketsPageProps> = ({ language, currentUser, users 
               <button type="button" onClick={() => setRefreshVersion((value) => value + 1)} className="font-semibold underline underline-offset-2">{zh ? '重试' : 'Retry'}</button>
             </div>
           )}
+          {isMobile ? (
+            <div className="p-3">
+              {loading && tickets.length === 0 ? (
+                <div className="px-4 py-12 text-center text-sm text-[var(--ui-fg-muted)]"><span role="status" className="inline-flex items-center gap-2"><LoaderCircle size={15} className="animate-spin" />{zh ? '正在加载工单…' : 'Loading tickets…'}</span></div>
+              ) : !listError && tickets.length === 0 ? (
+                <TicketEmptyState title={zh ? '当前筛选条件下没有工单。' : 'No tickets match these filters.'} description={zh ? '可调整类型、状态或搜索条件，查看其他工单。' : 'Try another ticket type, status, or search term.'} />
+              ) : (
+                <MobileCardList>
+                  {tickets.map((item) => {
+                    const sourceId = unifiedTicketSourceId(item);
+                    const statusBadgeClass = ['closed', 'completed'].includes(item.status)
+                      ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200'
+                      : ['pending_confirmation', 'pending_approval'].includes(item.status)
+                        ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-200'
+                        : ['rejected', 'cancelled'].includes(item.status)
+                          ? 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                          : 'bg-sky-100 text-sky-800 dark:bg-sky-950/50 dark:text-sky-200';
+                    return (
+                      <MobileCard
+                        key={`${item.source_type}:${sourceId || item.ticket_key}`}
+                        title={item.title || (zh ? '未命名工单' : 'Untitled ticket')}
+                        subtitle={<span className="font-mono text-[11px]">{item.ticket_key || sourceId || '—'}</span>}
+                        badge={<span className={`inline-flex whitespace-nowrap rounded-full px-2 py-1 text-[11px] font-semibold ${statusBadgeClass}`}>{statusLabel(item.status, zh)}</span>}
+                        actions={
+                          <button
+                            type="button"
+                            disabled={!sourceId}
+                            onClick={() => openTicket(item.source_type, sourceId)}
+                            className="inline-flex min-h-10 flex-1 items-center justify-center rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-3 text-xs font-semibold text-[var(--ui-fg)] hover:border-[var(--ui-accent)] hover:text-[var(--ui-accent)] disabled:opacity-50"
+                          >
+                            {zh ? '查看' : 'Open'}
+                          </button>
+                        }
+                      >
+                        <MobileCardField label={zh ? '类型 · 优先级' : 'Type · Priority'} value={`${typeLabel(item, zh)} · ${item.priority ? priorityLabel(item.priority, zh) : '—'}`} />
+                        <MobileCardField label={zh ? '当前处理人' : 'Current owner'} value={getTicketOwnerDisplay(item, zh ? '未分配' : 'Unassigned')} />
+                        <MobileCardField label={zh ? '更新时间' : 'Updated'} value={displayTime(item.updated_at || item.created_at)} />
+                        <MobileCardField label={zh ? '下一步' : 'Next step'} value={getIncidentTicketNextStep(item, zh)} />
+                      </MobileCard>
+                    );
+                  })}
+                </MobileCardList>
+              )}
+            </div>
+          ) : (
           <div className="overflow-x-auto">
             <DataTable unstyled className="nx-data-table w-full min-w-[760px] text-left text-[13px]">
               <thead><tr className="border-b border-[var(--ui-border)] bg-[var(--ui-surface-muted)] text-[var(--ui-fg-muted)]">
@@ -674,11 +724,12 @@ const TicketsPage: React.FC<TicketsPageProps> = ({ language, currentUser, users 
               </tbody>
             </DataTable>
           </div>
+          )}
           <Pagination currentPage={page} totalItems={total} onPageChange={setPage} itemsPerPage={pageSize} onItemsPerPageChange={(size) => { setPage(1); setPageSize(size); }} language={language} alwaysVisible itemLabel={zh ? '条工单' : 'tickets'} />
         </section>
       </div>
       {ticketIdFromQuery && ticketSourceTypeFromQuery !== 'service_request' && (
-        <TicketDialog title={ticket?.title || (detailLoading ? (zh ? '正在加载工单…' : 'Loading ticket…') : (zh ? '故障工单详情' : 'Incident ticket details'))} description={ticket?.ticket_number || ticket?.ticket_key || ticketIdFromQuery} onClose={closeDetail} closeDisabled={actionLoading} language={language} widthClassName="max-w-5xl" actions={null}>
+        <TicketDialog title={ticket?.title || (detailLoading ? (zh ? '正在加载工单…' : 'Loading ticket…') : (zh ? '故障工单详情' : 'Incident ticket details'))} description={ticket?.ticket_number || ticket?.ticket_key || ticketIdFromQuery} onClose={closeDetail} closeDisabled={actionLoading} language={language} widthClassName="max-w-5xl" className="!max-h-[92dvh] max-w-full !pb-[var(--safe-bottom)]" actions={null}>
             <div className="space-y-4">
               {detailLoading && !detail && <p role="status" className="flex items-center justify-center gap-2 py-12 text-sm text-[var(--ui-fg-muted)]"><LoaderCircle size={16} className="animate-spin" />{zh ? '正在加载故障工单详情…' : 'Loading incident ticket details…'}</p>}
               {detailError && <div role="alert" className="mb-4 rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800 dark:border-rose-900 dark:bg-rose-950/30 dark:text-rose-100"><div className="flex items-center justify-between gap-3"><span>{detailError}</span><button type="button" onClick={() => void loadDetail(ticketIdFromQuery)} className="font-semibold underline">{zh ? '重试' : 'Retry'}</button></div></div>}
@@ -792,7 +843,7 @@ const TicketsPage: React.FC<TicketsPageProps> = ({ language, currentUser, users 
       />
       <TicketSlaSettingsPanel open={ticketSlaSettingsOpen && isAdministrator} onClose={() => setTicketSlaSettingsOpen(false)} language={language} />
       {groupManagerOpen && isAdministrator && (
-        <TicketDialog title={zh ? '责任组管理' : 'Assignment groups'} description={zh ? '维护责任组信息及组内成员。' : 'Maintain assignment groups and their members.'} onClose={() => setGroupManagerOpen(false)} closeDisabled={managerBusy} language={language} widthClassName="max-w-3xl" actions={<>
+        <TicketDialog title={zh ? '责任组管理' : 'Assignment groups'} description={zh ? '维护责任组信息及组内成员。' : 'Maintain assignment groups and their members.'} onClose={() => setGroupManagerOpen(false)} closeDisabled={managerBusy} language={language} widthClassName="max-w-3xl" className="!max-h-[92dvh] max-w-full !pb-[var(--safe-bottom)]" actions={<>
           <ActionButton icon={Trash2} variant="danger" className="mr-auto" disabled={!managerGroupId || managerBusy} onClick={() => void deleteManagerGroup()}>{zh ? '删除组' : 'Delete group'}</ActionButton>
           <ActionButton disabled={managerBusy} onClick={() => setGroupManagerOpen(false)}>{zh ? '关闭' : 'Close'}</ActionButton>
           <ActionButton type="submit" form="ticket-assignment-group-form" variant="primary" disabled={managerBusy} icon={managerBusy ? LoaderCircle : Pencil} iconClassName={managerBusy ? 'animate-spin' : ''}>{managerGroupId ? (zh ? '保存修改' : 'Save changes') : (zh ? '创建责任组' : 'Create group')}</ActionButton>

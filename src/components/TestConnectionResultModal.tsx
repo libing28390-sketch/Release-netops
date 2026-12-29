@@ -52,8 +52,8 @@ const TestConnectionResultModal: React.FC<TestConnectionResultModalProps> = ({
       icon={isTestingConnection ? RotateCcw : success ? ShieldCheck : AlertCircle}
       iconClassName={isTestingConnection ? 'bg-blue-500 text-white animate-pulse' : success ? 'bg-emerald-500 text-white' : 'bg-red-500 text-white'}
       headerClassName={isTestingConnection ? 'border-b border-black/5 bg-blue-50' : success ? 'border-b border-black/5 bg-emerald-50' : 'border-b border-black/5 bg-red-50'}
-      panelClassName="bg-white w-full max-w-lg rounded-3xl shadow-2xl border border-black/5 overflow-hidden"
-      bodyClassName="px-6 py-5 space-y-4"
+      panelClassName="bg-white w-full max-w-lg max-h-[92dvh] flex flex-col rounded-2xl sm:rounded-3xl shadow-2xl border border-black/5 overflow-hidden"
+      bodyClassName="px-4 sm:px-6 py-4 sm:py-5 space-y-4"
       closeDisabled={isTestingConnection}
     >
       <p className="text-xs text-black/40 -mt-3">{targetDevice?.hostname || '-'} ({targetDevice?.ip_address || '-'})</p>

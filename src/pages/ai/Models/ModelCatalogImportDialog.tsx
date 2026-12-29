@@ -205,7 +205,7 @@ export const ModelCatalogImportDialog: React.FC<ModelCatalogImportDialogProps> =
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-3 sm:p-5"
       onMouseDown={(event) => { if (event.target === event.currentTarget && !importing) onClose(); }}
     >
-      <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="model-catalog-import-title" tabIndex={-1} className="nx-form-dialog-shell w-full max-w-3xl" >
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="model-catalog-import-title" tabIndex={-1} className="nx-form-dialog-shell max-h-[92dvh]! w-full max-w-full sm:max-w-3xl" >
         <header className="nx-form-dialog-header">
           <div>
             <h2 id="model-catalog-import-title">{zh ? '导入 Provider 模型' : 'Import Provider Models'}</h2>
@@ -468,7 +468,7 @@ export const ModelCatalogImportDialog: React.FC<ModelCatalogImportDialogProps> =
             </section>
           )}
         </div>
-        <footer className="nx-form-dialog-footer flex flex-col-reverse gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+        <footer className="nx-form-dialog-footer flex flex-col-reverse gap-2 px-4 pt-3 pb-[calc(0.75rem+var(--safe-bottom))] sm:flex-row sm:items-center sm:justify-between sm:px-5 sm:py-3">
           <p className="text-xs text-fg-muted">
             {mode === 'paste'
               ? (zh ? `将提交 ${uniquePastedIds.length} 个唯一 ID，名称使用模型 ID；此路径不请求目录，也不会修改模型路由。` : `${uniquePastedIds.length} unique IDs will be submitted with the ID as each model name; this path makes no catalog request and does not change model routes.`)
@@ -477,10 +477,10 @@ export const ModelCatalogImportDialog: React.FC<ModelCatalogImportDialogProps> =
                 : (zh ? '读取目录不会修改模型配置。' : 'Fetching the catalog does not change model configuration.')}
           </p>
           <div className="flex justify-end gap-2">
-            <button type="button" className="nx-dialog-action-secondary rounded-lg border px-4 text-sm font-semibold disabled:opacity-50" disabled={importing} onClick={onClose}>
+            <button type="button" className="nx-dialog-action-secondary min-h-[40px] rounded-lg border px-4 text-sm font-semibold disabled:opacity-50 sm:min-h-0" disabled={importing} onClick={onClose}>
               {zh ? '取消' : 'Cancel'}
             </button>
-            <button type="button" className="nx-dialog-action-primary inline-flex items-center justify-center gap-2 rounded-lg border px-4 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-50" disabled={importBlocked} onClick={() => void handleImport()}>
+            <button type="button" className="nx-dialog-action-primary inline-flex min-h-[40px] items-center justify-center gap-2 rounded-lg border px-4 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-0" disabled={importBlocked} onClick={() => void handleImport()}>
               {importing && <LoaderCircle size={16} className="animate-spin" aria-hidden="true" />}
               {importing
                 ? (zh ? '导入中…' : 'Importing…')

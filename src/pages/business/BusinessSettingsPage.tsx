@@ -8,6 +8,8 @@ import { PageHeader } from '../../components/ui/PageHeader';
 import { Panel, PanelHeader } from '../../components/ui/Panel';
 import { StatusBadge } from '../../components/ui/StatusBadge';
 import { TicketDialog } from '../../components/tickets/TicketUI';
+import { MobileCard, MobileCardField, MobileCardList } from '../../components/ui/MobileCardList';
+import { useIsMobile } from '../../hooks/useIsMobile';
 import {
   addTicketAssignmentGroupMember,
   createTicketAssignmentGroup,
@@ -18,7 +20,7 @@ import {
 } from '../Tickets/api';
 import type { TicketAssignmentMember } from '../Tickets/types';
 import { businessApi, classifyFailure, type AssignmentGroup, type BusinessKind, type LoadFailure, type TemplateStepRow, type WorkflowTemplateRow } from './api';
-import { FailureState, InlineError, LoadingState, Notice, PageShell } from './components';
+import { BUSINESS_DIALOG_CLASS, FailureState, InlineError, LoadingState, Notice, PageShell } from './components';
 import { formatDateTime, resultFieldLabel, stepLabel } from './labels';
 import { useAdminSubmit, type AdminPageProps } from './adminForms';
 
@@ -50,6 +52,7 @@ const KIND_LABEL: Record<BusinessKind, [string, string]> = { resource_check: ['�
 
 const BusinessSettingsPage: React.FC<AdminPageProps> = ({ language, showToast }) => {
   const zh = language === 'zh';
+  const isMobile = useIsMobile();
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [templates, setTemplates] = useState<WorkflowTemplateRow[] | null>(null);
   const [groups, setGroups] = useState<AssignmentGroup[]>([]);
@@ -191,7 +194,7 @@ const BusinessSettingsPage: React.FC<AdminPageProps> = ({ language, showToast })
               </div>
               {(!ready || !enabled) && usableGroups.length > 0 && (
                 <div className="flex flex-wrap items-end gap-3 rounded-lg border border-[var(--ui-accent)]/30 bg-[var(--ui-accent-subtle)]/40 p-3">
-                  <div className="min-w-[220px] flex-1">
+                  <div className="w-full min-w-0 sm:min-w-[220px] sm:flex-1">
                     <SelectField
                       label={zh ? '快速启用：选择默认负责组（后续可随时按节点细分）' : 'Quick enable: pick default group (can customize per step later)'}
                       value={quickGroupId}
@@ -230,6 +233,33 @@ const BusinessSettingsPage: React.FC<AdminPageProps> = ({ language, showToast })
                   actions={<ActionButton variant={template ? 'default' : 'primary'} icon={Settings2} onClick={() => setEditing(kind)}>{template ? (zh ? '调整并重新发布' : 'Edit & republish') : (zh ? '配置并发布' : 'Configure & publish')}</ActionButton>}
                 />
                 <div className="px-4 pb-4">
+                  {isMobile ? (
+                    <MobileCardList>
+                      {displaySteps.map((step) => (
+                        <MobileCard
+                          key={step.step_key}
+                          title={`${step.ordinal}. ${stepLabel(step.step_key, zh)}`}
+                          badge={template ? (
+                            <span className="inline-flex items-center gap-1 rounded bg-[var(--ui-surface-muted)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--ui-fg)]">
+                              <Users size={11} aria-hidden="true" />
+                              {step.group_name || step.group_id}
+                              <span className="text-[var(--ui-fg-muted)]">· {step.member_count ?? 0}{zh ? '人' : ''}</span>
+                            </span>
+                          ) : (
+                            <span className="inline-block rounded bg-[var(--ui-warning-subtle)] px-1.5 py-0.5 text-[11px] text-[var(--ui-warning)]">{zh ? '待指派责任组' : 'Unassigned'}</span>
+                          )}
+                        >
+                          {step.due_minutes ? <MobileCardField label={zh ? '时限' : 'Due'} value={`${step.due_minutes}m`} /> : null}
+                          {step.required_fields.length > 0 && (
+                            <MobileCardField label={zh ? '必填' : 'Req'} value={step.required_fields.map((f) => resultFieldLabel(f, zh)).join('、')} />
+                          )}
+                          {step.allowed_return_step && (
+                            <MobileCardField label={zh ? '可退回' : 'Returns to'} value={stepLabel(step.allowed_return_step, zh)} />
+                          )}
+                        </MobileCard>
+                      ))}
+                    </MobileCardList>
+                  ) : (
                   <div className="flex flex-wrap items-stretch gap-2">
                     {displaySteps.map((step, idx) => (
                       <React.Fragment key={step.step_key}>
@@ -265,6 +295,7 @@ const BusinessSettingsPage: React.FC<AdminPageProps> = ({ language, showToast })
                       </React.Fragment>
                     ))}
                   </div>
+                  )}
                   {template && (
                     <p className="mt-2.5 text-xs text-[var(--ui-fg-muted)]">
                       {zh ? '流转预览：' : 'Flow preview: '}
@@ -322,9 +353,9 @@ const PublishDialog: React.FC<{
   return (
     <TicketDialog title={zh ? `配置${KIND_LABEL[kind][0]}` : `Configure ${KIND_LABEL[kind][1]}`}
       description={zh ? '步骤顺序固定；可一键批量指派给同一组，再按需微调单个步骤。发布后形成新版本，进行中的单据仍按原版本流转。' : 'Steps are fixed; batch-assign one group or customize each step.'}
-      onClose={onClose} closeDisabled={busy} language={language} widthClassName="max-w-2xl" bodyClassName="space-y-4"
+      onClose={onClose} closeDisabled={busy} language={language} widthClassName="max-w-2xl" className={BUSINESS_DIALOG_CLASS} bodyClassName="space-y-4"
       actions={<><ActionButton onClick={onClose} disabled={busy}>{zh ? '取消' : 'Cancel'}</ActionButton><ActionButton variant="primary" disabled={busy} onClick={() => void publish()}>{zh ? '发布' : 'Publish'}</ActionButton></>}>
-      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <TextField label={zh ? '流程名称' : 'Name'} value={name} onChange={setName} disabled={busy} />
         {usable.length > 0 && (
           <SelectField
@@ -554,6 +585,7 @@ const BusinessGroupManagerDialog: React.FC<{
       closeDisabled={busy}
       language={language}
       widthClassName="max-w-3xl"
+      className={BUSINESS_DIALOG_CLASS}
       bodyClassName="space-y-4"
       actions={<ActionButton onClick={onClose} disabled={busy}>{zh ? '完成' : 'Done'}</ActionButton>}
     >
@@ -561,18 +593,18 @@ const BusinessGroupManagerDialog: React.FC<{
         <div className="space-y-2 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface-muted)]/30 p-3">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-semibold text-[var(--ui-fg)]">{zh ? `责任组 (${groups.length})` : `Groups (${groups.length})`}</span>
-            <ActionButton size="sm" icon={Plus} disabled={busy} onClick={startNew}>{zh ? '新建' : 'New'}</ActionButton>
+            <ActionButton size="sm" icon={Plus} className="min-h-[44px] md:min-h-0" disabled={busy} onClick={startNew}>{zh ? '新建' : 'New'}</ActionButton>
           </div>
           {groups.length === 0 ? (
             <p className="py-6 text-center text-xs text-[var(--ui-fg-muted)]">{zh ? '暂无责任组，点击“新建”创建' : 'No groups yet'}</p>
           ) : (
-            <ul className="max-h-72 space-y-1 overflow-y-auto">
+            <ul className="flex max-h-72 gap-1.5 overflow-x-auto pb-1 md:block md:space-y-1 md:overflow-x-visible md:overflow-y-auto md:pb-0">
               {groups.map((g) => (
-                <li key={g.id}>
+                <li key={g.id} className="shrink-0 md:shrink">
                   <button
                     type="button"
                     onClick={() => selectGroup(g)}
-                    className={`flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-xs transition ${
+                    className={`flex min-h-[44px] items-center justify-between gap-2 whitespace-nowrap rounded-md px-3 py-2 text-left text-xs transition md:min-h-0 md:w-full md:px-2.5 ${
                       selectedId === g.id
                         ? 'bg-[var(--ui-accent-subtle)] font-semibold text-[var(--ui-accent)]'
                         : 'text-[var(--ui-fg)] hover:bg-[var(--ui-surface)]'
@@ -630,7 +662,7 @@ const BusinessGroupManagerDialog: React.FC<{
                   {zh ? `组成员（${members.length}）` : `Members (${members.length})`}
                 </h4>
               </div>
-              <div className="flex items-end gap-2">
+              <div className="flex flex-col items-stretch gap-2 sm:flex-row sm:items-end">
                 <div className="min-w-0 flex-1">
                   <SelectField
                     label={zh ? '选择人员加入该组' : 'Add active user'}
@@ -642,7 +674,7 @@ const BusinessGroupManagerDialog: React.FC<{
                     onChange={setAddUserId}
                   />
                 </div>
-                <ActionButton variant="primary" icon={Plus} disabled={busy || !addUserId} onClick={() => void addMember()}>
+                <ActionButton variant="primary" icon={Plus} className="min-h-[44px] sm:min-h-0" disabled={busy || !addUserId} onClick={() => void addMember()}>
                   {zh ? '添加' : 'Add'}
                 </ActionButton>
               </div>

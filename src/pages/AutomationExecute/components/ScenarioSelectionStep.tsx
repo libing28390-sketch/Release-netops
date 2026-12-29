@@ -50,8 +50,8 @@ export const ScenarioSelectionStep: React.FC<ScenarioSelectionStepProps> = ({
       className="h-full flex flex-col gap-3"
     >
       {/* Category + Filter bar */}
-      <div className="flex-shrink-0 flex items-center gap-3 bg-white rounded-2xl border border-gray-100 shadow-sm px-4 py-3">
-        <div className="flex items-center gap-1 flex-1 overflow-auto">
+      <div className="flex-shrink-0 flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3 bg-white rounded-2xl border border-gray-100 shadow-sm px-3 sm:px-4 py-3">
+        <div className="flex items-center gap-1 flex-1 overflow-x-auto pb-1 sm:pb-0">
           {scenarioCategories.map((cat) => {
             const meta =
               cat === 'all'
@@ -85,7 +85,7 @@ export const ScenarioSelectionStep: React.FC<ScenarioSelectionStepProps> = ({
               onChange={(e) => onScenarioSearchChange(e.target.value)}
               aria-label={isZh ? '搜索自动化场景' : 'Search automation scenarios'}
               placeholder={isZh ? '搜索场景...' : 'Search...'}
-              className="pl-7 pr-3 py-1.5 border border-gray-100 rounded-lg text-xs bg-gray-50 outline-none focus:border-cyan-300 w-40"
+              className="pl-7 pr-3 py-1.5 border border-gray-100 rounded-lg text-xs bg-gray-50 outline-none focus:border-cyan-300 w-full sm:w-40"
             />
           </div>
           <select
@@ -165,7 +165,7 @@ export const ScenarioSelectionStep: React.FC<ScenarioSelectionStepProps> = ({
         </div>
       </div>
       {/* Bottom bar */}
-      <div className="flex-shrink-0 flex items-center justify-between bg-white rounded-2xl border border-gray-100 shadow-sm px-5 py-3">
+      <div className="flex-shrink-0 flex flex-wrap items-center justify-between gap-2 bg-white rounded-2xl border border-gray-100 shadow-sm px-3 sm:px-5 pt-3 pb-[calc(0.75rem+var(--safe-bottom))] sm:py-3">
         <button type="button" onClick={() => setCurrentStep(1)} className="flex items-center gap-1.5 text-xs font-semibold text-gray-500 hover:text-gray-700 transition-colors" >
           <ChevronLeft size={14} />
           {isZh ? '返回设备选择' : 'Back to Devices'}

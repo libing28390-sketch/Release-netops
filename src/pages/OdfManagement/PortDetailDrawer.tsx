@@ -6,6 +6,8 @@ import {
   classifyPortThreeDimState, getDisplaySiteName, resolvePortState,
 } from './odfUtils';
 import { useSystem } from '../../hooks/useSystem';
+import { MobileBottomSheet } from '../../components/ui/MobileBottomSheet';
+import { useIsMobile } from '../../hooks/useIsMobile';
 
 export interface PortEditFormState {
   allocation_status: OdfAllocationStatus;
@@ -63,6 +65,7 @@ export const PortDetailDrawer: React.FC<PortDetailDrawerProps> = ({
   form, onFormChange, saving, onSave, onRelease, onToggleFault, onTracePort, onClose, zh,
 }) => {
   const { hasModule } = useSystem();
+  const isMobile = useIsMobile();
   const monitoringAllowed = hasModule('monitoring');
   const [confirmRelease, setConfirmRelease] = useState(false);
   const drawerRef = useRef<HTMLDivElement | null>(null);
@@ -118,37 +121,8 @@ export const PortDetailDrawer: React.FC<PortDetailDrawerProps> = ({
     [zh ? '电路 / 专线号' : 'Circuit ID', port.circuit_id || '—', true],
     [zh ? '备注' : 'Remarks', port.remarks || '—', false],
   ];
-  return (
+  const drawerBodyContent = (
     <>
-      <div aria-hidden="true" data-drawer-backdrop="true" onClick={onClose} className="fixed inset-0 z-30 bg-slate-950/25 backdrop-blur-[1px] xl:hidden" />
-      <div
-        ref={drawerRef}
-        tabIndex={-1}
-        role="region"
-        data-port-drawer="true"
-        aria-label={zh ? '端子详情抽屉' : 'Port Detail Drawer'}
-        className="fixed inset-y-0 right-0 z-40 flex w-[360px] max-w-[92vw] flex-col overflow-hidden border-l shadow-2xl outline-none xl:static xl:z-auto xl:h-full xl:w-[340px] xl:shrink-0 xl:rounded-xl xl:border xl:shadow-lg 2xl:w-[376px]"
-        style={ODF_STYLES.card}
-      >
-        <div className="flex shrink-0 items-start justify-between gap-2 border-b px-3.5 py-3" style={ODF_STYLES.border}>
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="font-mono text-sm font-bold text-cyan-600 dark:text-cyan-400">{port.port_code}</span>
-              <span className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] font-semibold ${allocBadge.badge}`}>
-                <span className={`h-1.5 w-1.5 rounded-full ${allocBadge.dot}`} />{allocationLabel}
-              </span>
-              {threeDim.ops === 'fault' && (
-                <span className="inline-flex items-center gap-1 rounded border border-rose-500/50 bg-rose-500/15 px-1.5 py-0.5 text-[11px] font-semibold text-rose-600 dark:text-rose-300">
-                  <AlertTriangle size={11} />{zh ? '故障' : 'Fault'}
-                </span>
-              )}
-            </div>
-            <div className="mt-1 truncate text-[11px]" style={ODF_STYLES.muted} title={positionPath}>{positionPath}</div>
-          </div>
-          <button type="button" onClick={onClose} className="rounded p-1 transition-colors hover:bg-slate-500/15" aria-label={zh ? '关闭端子详情' : 'Close port drawer'} title={zh ? '关闭 (Esc)' : 'Close (Esc)'}>
-            <X size={15} />
-          </button>
-        </div>
         <div className="flex shrink-0 items-center justify-between border-b px-3.5 py-1.5 text-[11px]" style={ODF_STYLES.hover}>
           <span className="font-medium" style={ODF_STYLES.muted}>
             {mode === 'view' ? (zh ? '只读详情视图（按 Esc 关闭）' : 'Read-only inspection (Esc to close)') : (zh ? '编辑跳纤与端子状态' : 'Editing port cross-connect')}
@@ -162,7 +136,7 @@ export const PortDetailDrawer: React.FC<PortDetailDrawerProps> = ({
             <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3.5 text-xs">
               <div className="rounded-xl border p-2.5" style={ODF_STYLES.border}>
                 <div className="mb-2 text-[11px] font-bold" style={ODF_STYLES.heading}>{zh ? '三维度独立状态' : 'Three-Dimensional Status'}</div>
-                <div className="grid grid-cols-3 gap-1.5 text-[11px]">
+                <div className="grid grid-cols-1 gap-1.5 text-[11px] sm:grid-cols-3">
                   <div className="rounded-lg border px-2 py-1.5" style={ODF_STYLES.hover}>
                     <div className="text-[10px]" style={ODF_STYLES.muted}>{zh ? '分配状态' : 'Allocation'}</div>
                     <div className="mt-0.5 flex items-center gap-1 font-semibold" style={ODF_STYLES.heading}>
@@ -448,16 +422,68 @@ export const PortDetailDrawer: React.FC<PortDetailDrawerProps> = ({
               )}
             </div>
             <div className="flex shrink-0 items-center justify-between gap-2 border-t p-3" style={ODF_STYLES.border}>
-              <button type="button" onClick={() => onModeChange('view')} className="rounded-lg border px-3 py-1.5 text-xs" style={ODF_STYLES.borderedMuted}>
+              <button type="button" onClick={() => onModeChange('view')} className="min-h-[44px] flex-1 rounded-lg border px-3 py-1.5 text-xs sm:min-h-0 sm:flex-initial" style={ODF_STYLES.borderedMuted}>
                 {zh ? '取消' : 'Cancel'}
               </button>
-              <button type="button" disabled={saving} onClick={() => void onSave()} className="flex items-center gap-1.5 rounded-lg bg-cyan-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-cyan-700 disabled:opacity-50">
+              <button type="button" disabled={saving} onClick={() => void onSave()} className="flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-cyan-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-cyan-700 disabled:opacity-50 sm:min-h-0 sm:flex-initial">
                 <CheckCircle2 size={13} />
                 {saving ? (zh ? '保存中…' : 'Saving…') : (zh ? '保存跳纤' : 'Save Binding')}
               </button>
             </div>
           </>
         )}
+    </>
+  );
+  const drawerHeaderTitle = (
+    <div className="flex flex-wrap items-center gap-1.5">
+      <span className="font-mono text-sm font-bold text-cyan-600 dark:text-cyan-400">{port.port_code}</span>
+      <span className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] font-semibold ${allocBadge.badge}`}>
+        <span className={`h-1.5 w-1.5 rounded-full ${allocBadge.dot}`} />{allocationLabel}
+      </span>
+      {threeDim.ops === 'fault' && (
+        <span className="inline-flex items-center gap-1 rounded border border-rose-500/50 bg-rose-500/15 px-1.5 py-0.5 text-[11px] font-semibold text-rose-600 dark:text-rose-300">
+          <AlertTriangle size={11} />{zh ? '故障' : 'Fault'}
+        </span>
+      )}
+    </div>
+  );
+  if (isMobile) {
+    return (
+      <MobileBottomSheet
+        open={isOpen}
+        onClose={onClose}
+        title={drawerHeaderTitle}
+        subtitle={positionPath}
+        closeLabel={zh ? '关闭端子详情' : 'Close port drawer'}
+      >
+        <div data-port-drawer="true" className="-mx-4 -my-3 flex flex-col">
+          {drawerBodyContent}
+        </div>
+      </MobileBottomSheet>
+    );
+  }
+  return (
+    <>
+      <div aria-hidden="true" data-drawer-backdrop="true" onClick={onClose} className="fixed inset-0 z-30 bg-slate-950/25 backdrop-blur-[1px] xl:hidden" />
+      <div
+        ref={drawerRef}
+        tabIndex={-1}
+        role="region"
+        data-port-drawer="true"
+        aria-label={zh ? '端子详情抽屉' : 'Port Detail Drawer'}
+        className="fixed inset-y-0 right-0 z-40 flex w-[360px] max-w-[92vw] flex-col overflow-hidden border-l shadow-2xl outline-none xl:static xl:z-auto xl:h-full xl:w-[340px] xl:shrink-0 xl:rounded-xl xl:border xl:shadow-lg 2xl:w-[376px]"
+        style={ODF_STYLES.card}
+      >
+        <div className="flex shrink-0 items-start justify-between gap-2 border-b px-3.5 py-3" style={ODF_STYLES.border}>
+          <div className="min-w-0">
+            {drawerHeaderTitle}
+            <div className="mt-1 truncate text-[11px]" style={ODF_STYLES.muted} title={positionPath}>{positionPath}</div>
+          </div>
+          <button type="button" onClick={onClose} className="rounded p-1 transition-colors hover:bg-slate-500/15" aria-label={zh ? '关闭端子详情' : 'Close port drawer'} title={zh ? '关闭 (Esc)' : 'Close (Esc)'}>
+            <X size={15} />
+          </button>
+        </div>
+        {drawerBodyContent}
       </div>
     </>
   );

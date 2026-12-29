@@ -24,13 +24,13 @@ const ComplianceFindingDetailModal: React.FC<ComplianceFindingDetailModalProps> 
   const firstSeen = finding.first_seen_at || finding.first_seen;
   const lastSeen = finding.last_seen_at || finding.last_seen;
   return (
-    <div className="fixed inset-0 bg-black/40 backdrop-blur-sm z-[60] flex items-center justify-center p-4">
+    <div className="fixed inset-0 bg-black/40 backdrop-blur-sm z-[60] flex items-center justify-center p-2 sm:p-4">
       <motion.div
         initial={{ scale: 0.96, opacity: 0 }}
         animate={{ scale: 1, opacity: 1 }}
-        className="bg-white w-full max-w-4xl rounded-3xl shadow-2xl border border-black/5 overflow-hidden flex flex-col max-h-[84vh]"
+        className="bg-white w-full max-w-4xl rounded-2xl sm:rounded-3xl shadow-2xl border border-black/5 overflow-hidden flex flex-col max-h-[92dvh]"
       >
-        <div className="p-6 border-b border-black/5 flex justify-between items-start bg-black/[0.01]">
+        <div className="p-4 sm:p-6 border-b border-black/5 flex justify-between items-start gap-2 bg-black/[0.01] shrink-0">
           <div>
             <div className="flex items-center gap-2 flex-wrap">
               <h3 className="text-lg font-medium">{finding.title}</h3>
@@ -41,7 +41,7 @@ const ComplianceFindingDetailModal: React.FC<ComplianceFindingDetailModalProps> 
           </div>
           <button onClick={onClose} title={language === 'zh' ? '关闭问题详情' : 'Close finding details'} className="text-black/40 hover:text-black"> <XCircle size={22} /> </button>
         </div>
-        <div className="flex-1 overflow-auto p-6 space-y-5">
+        <div className="flex-1 min-h-0 overflow-auto p-4 sm:p-6 space-y-5">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div className="rounded-2xl border border-black/5 p-4 bg-black/[0.02]">
               <p className="text-[10px] font-bold uppercase tracking-widest text-black/35">{language === 'zh' ? '问题描述' : 'Description'}</p>

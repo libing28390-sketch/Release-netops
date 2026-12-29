@@ -7,9 +7,11 @@ import { DataTable } from '../../components/DataTable';
 import { SelectField, TextField } from '../../components/ui/FormField';
 import { StatusBadge } from '../../components/ui/StatusBadge';
 import { TicketDialog, TicketFacts } from '../../components/tickets/TicketUI';
+import { MobileCard, MobileCardField, MobileCardList } from '../../components/ui/MobileCardList';
+import { useIsMobile } from '../../hooks/useIsMobile';
 import { BUSINESS_PORTAL_PATH, SALES_PROFILE, formatBandwidth, readBusinessSession } from '../../domain/businessProfile';
 import { businessApi, classifyFailure, errorCode, type BusinessRequestDetail, type LoadFailure, type RequestStep } from './api';
-import { FailureState, InlineError, LoadingState, Notice, Section, StaleNotice, Timeline } from './components';
+import { BUSINESS_DIALOG_CLASS, FailureState, InlineError, LoadingState, Notice, Section, StaleNotice, Timeline } from './components';
 import {
   RESOURCE_TYPES, actionLabel, businessTypeLabel, checkStateLabel, checkTone, formatDate, formatDateTime, passLabel,
   reservationStateLabel, reservationTone, resourceTypeLabel, resultFieldLabel, stepLabel, stepStateLabel, stepTone,
@@ -218,7 +220,7 @@ const RequestDetail: React.FC<Props> = ({ requestId, language, onClose, onChange
       onClose={onClose}
       language={language}
       widthClassName="max-w-6xl"
-      className="h-[min(92vh,960px)]"
+      className={`h-[min(92dvh,960px)] ${BUSINESS_DIALOG_CLASS}`}
       actions={null}
       bodyClassName="space-y-4"
     >
@@ -260,7 +262,7 @@ const RequestDetail: React.FC<Props> = ({ requestId, language, onClose, onChange
               {detail.allowed_actions.length ? (
                 <div className="flex flex-wrap gap-2">
                   {detail.allowed_actions.map((action) => (
-                    <ActionButton key={action} type="button" size="sm" disabled={busy || (action === 'pass' && pendingChanges.length > 0)}
+                    <ActionButton key={action} type="button" size="sm" className="min-h-[44px] sm:min-h-0" disabled={busy || (action === 'pass' && pendingChanges.length > 0)}
                       aria-pressed={activeAction === action}
                       variant={action === 'pass' ? 'primary' : action === 'reject' || action === 'withdraw' ? 'danger' : 'default'}
                       onClick={() => { setActiveAction(action); setActionError(''); setNotice(''); setReason(''); setValues(action === 'pass' && specs.some((s) => s.key === 'decision') ? { decision: 'approved' } : {}); }}>
@@ -457,6 +459,7 @@ const ResourceCheckSections: React.FC<{
   detail: BusinessRequestDetail; zh: boolean; busy: boolean;
   onReserve: (item: { resource_type: string; resource_id: string; quantity: number }) => Promise<boolean>;
 }> = ({ detail, zh, busy, onReserve }) => {
+  const isMobile = useIsMobile();
   const [type, setType] = useState('pe_port');
   const [resourceId, setResourceId] = useState('');
   const result = detail.check_result;
@@ -482,6 +485,24 @@ const ResourceCheckSections: React.FC<{
       </Section>
       <Section title={zh ? '资源预留' : 'Reservations'} icon={Link2}>
         {reservations.length ? (
+          isMobile ? (
+            <MobileCardList>
+              {reservations.map((r) => (
+                <MobileCard
+                  key={r.id}
+                  title={<span className="break-all font-mono text-xs">{r.resource_id}{r.quantity > 1 ? ` ×${r.quantity}` : ''}</span>}
+                  subtitle={resourceTypeLabel(r.resource_type, zh)}
+                  badge={<StatusBadge tone={reservationTone(r.state)}>{reservationStateLabel(r.state, zh)}</StatusBadge>}
+                >
+                  <MobileCardField label={zh ? '方式' : 'Mode'} value={r.mode === 'automatic' ? (zh ? '自动预留' : 'Automatic') : (zh ? '人工登记' : 'Manual')} />
+                  <MobileCardField label={zh ? '保留至' : 'Until'} value={formatDateTime(r.expires_at)} />
+                  {r.failure_reason && (
+                    <MobileCardField label={zh ? '失败原因' : 'Failure'} value={<span className="text-[var(--ui-danger)]">{r.failure_reason}</span>} />
+                  )}
+                </MobileCard>
+              ))}
+            </MobileCardList>
+          ) : (
           <div className="overflow-x-auto">
             <DataTable density="compact" className="min-w-[520px] text-[13px]">
               <thead><tr>
@@ -501,15 +522,16 @@ const ResourceCheckSections: React.FC<{
               </tbody>
             </DataTable>
           </div>
+          )
         ) : <p className="text-[var(--ui-text-caption)] text-[var(--ui-fg-muted)]">{zh ? '尚未登记预留资源。' : 'No reservations yet.'}</p>}
         {detail.can_reserve && (
           <form className="mt-3 flex flex-wrap items-end gap-2 border-t border-[var(--ui-border)] pt-3"
             onSubmit={async (event) => { event.preventDefault(); if (resourceId.trim() && await onReserve({ resource_type: type, resource_id: resourceId.trim(), quantity: 1 })) setResourceId(''); }}>
-            <SelectField className="min-w-[160px]" label={zh ? '资源类型' : 'Type'} value={type} onChange={setType} language={zh ? 'zh' : 'en'} disabled={busy}
+            <SelectField className="w-full sm:w-auto sm:min-w-[160px]" label={zh ? '资源类型' : 'Type'} value={type} onChange={setType} language={zh ? 'zh' : 'en'} disabled={busy}
               options={Object.keys(RESOURCE_TYPES).map((key) => ({ value: key, label: resourceTypeLabel(key, zh) }))} />
-            <TextField className="min-w-[200px] flex-1" label={zh ? '资源标识' : 'Resource'} value={resourceId} onChange={setResourceId} disabled={busy}
+            <TextField className="w-full min-w-0 sm:min-w-[200px] sm:flex-1" label={zh ? '资源标识' : 'Resource'} value={resourceId} onChange={setResourceId} disabled={busy}
               placeholder={type === 'ip_address' ? (zh ? '子网ID/IP，例如 sub-1/10.0.0.8' : 'subnet/address') : (zh ? '例如 PE1 Gi0/0/2' : 'e.g. PE1 Gi0/0/2')} />
-            <ActionButton type="submit" disabled={busy || !resourceId.trim()}>{zh ? '登记预留' : 'Reserve'}</ActionButton>
+            <ActionButton type="submit" className="min-h-[44px] sm:min-h-0" disabled={busy || !resourceId.trim()}>{zh ? '登记预留' : 'Reserve'}</ActionButton>
             <p className="w-full text-[var(--ui-text-caption)] text-[var(--ui-fg-muted)]">{zh ? 'IP 地址会在 IPAM 中自动预留；其他资源只做登记，状态显示“待人工确认”，不代表已锁定。' : 'IP addresses reserve in IPAM; other types are recorded for manual confirmation only.'}</p>
           </form>
         )}
@@ -542,8 +564,8 @@ const ActivationSections: React.FC<{
       ) : <p className="text-[var(--ui-text-caption)] text-[var(--ui-fg-muted)]">{zh ? '暂无关联变更单。' : 'No linked change orders.'}</p>}
       {detail.can_link_change_order && (
         <form className="mt-3 flex flex-wrap items-end gap-2" onSubmit={async (event) => { event.preventDefault(); if (orderNumber.trim() && await onLink(orderNumber.trim())) setOrderNumber(''); }}>
-          <TextField className="min-w-[220px] flex-1" label={zh ? '变更单编号' : 'Change order number'} value={orderNumber} onChange={setOrderNumber} disabled={busy} placeholder="BG20261210001" />
-          <ActionButton type="submit" icon={Link2} disabled={busy || !orderNumber.trim()}>{zh ? '关联' : 'Link'}</ActionButton>
+          <TextField className="w-full min-w-0 sm:min-w-[220px] sm:flex-1" label={zh ? '变更单编号' : 'Change order number'} value={orderNumber} onChange={setOrderNumber} disabled={busy} placeholder="BG20261210001" />
+          <ActionButton type="submit" icon={Link2} className="min-h-[44px] sm:min-h-0" disabled={busy || !orderNumber.trim()}>{zh ? '关联' : 'Link'}</ActionButton>
           <p className="flex w-full items-start gap-1.5 text-[var(--ui-text-caption)] text-[var(--ui-fg-muted)]"><ArrowUpRight size={12} className="mt-0.5 shrink-0" aria-hidden="true" />{zh ? '设备配置仍走变更管理审批；网络配置步骤只有在关联的变更单全部完成后才能提交。' : 'Device changes still go through change approval; the step can pass only after linked orders are completed.'}</p>
         </form>
       )}

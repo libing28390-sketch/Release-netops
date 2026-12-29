@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle, Archive, Cable, CheckSquare, ClipboardPaste, Copy, Crosshair,
-  Eraser, ExternalLink, Grid3x3, Image as ImageIcon, Layers, Plus, Redo2,
+  Eraser, ExternalLink, Grid3x3, Image as ImageIcon, Layers, List, Plus, Redo2,
   RefreshCw, RotateCw, Save, Trash2, Undo2, Upload, ZoomIn, ZoomOut,
 } from 'lucide-react';
+import { useIsMobile } from '../../../hooks/useIsMobile';
+import { MobileCard, MobileCardField, MobileCardList } from '../../../components/ui/MobileCardList';
 import { ApiError, apiRequest, authHeaders } from '../../../api/http';
 import {
   LayoutItemType, MountSurface, PlanKind, SpatialCollision, SpatialLayoutItem,
@@ -123,6 +125,8 @@ const applyDragDelta = (prev: SpatialLayoutItem[], startPositions: Record<string
 export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({ planId, zh = true, availableRacks = [], onOpenRack, onLayoutSaved, className = '' }) => {
   const [layout, setLayout] = useState<SpatialPlanLayout | null>(null);
   const [items, setItems] = useState<SpatialLayoutItem[]>([]);
+  const isMobile = useIsMobile();
+  const [mobileView, setMobileView] = useState<'list' | 'canvas'>('canvas');
   const [past, setPast] = useState<SpatialLayoutItem[][]>([]);
   const [future, setFuture] = useState<SpatialLayoutItem[][]>([]);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -609,10 +613,16 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({ planId
               {GRID_STEPS_M.map((s) => <option key={s} value={s}>{zh ? `${s} 米` : `${s}m`}</option>)}
             </select>
             <div className="flex items-center rounded-lg border border-slate-200 dark:border-slate-700">
-              <button type="button" onClick={() => setPxPerMeter((z) => Math.max(16, z - 8))} className="px-2 py-1 text-xs hover:bg-slate-100 dark:hover:bg-slate-800" title={zh ? '缩小' : 'Zoom out'}><ZoomOut className="h-3.5 w-3.5" /></button>
+              <button type="button" onClick={() => setPxPerMeter((z) => Math.max(16, z - 8))} className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center px-2 py-1 text-xs hover:bg-slate-100 dark:hover:bg-slate-800 md:min-h-0 md:min-w-0" title={zh ? '缩小' : 'Zoom out'}><ZoomOut className="h-3.5 w-3.5" /></button>
               <span className="px-2 text-xs font-mono text-slate-600 dark:text-slate-300">{zh ? `${pxPerMeter} 像素/米` : `${pxPerMeter}px/m`}</span>
-              <button type="button" onClick={() => setPxPerMeter((z) => Math.min(120, z + 8))} className="px-2 py-1 text-xs hover:bg-slate-100 dark:hover:bg-slate-800" title={zh ? '放大' : 'Zoom in'}><ZoomIn className="h-3.5 w-3.5" /></button>
+              <button type="button" onClick={() => setPxPerMeter((z) => Math.min(120, z + 8))} className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center px-2 py-1 text-xs hover:bg-slate-100 dark:hover:bg-slate-800 md:min-h-0 md:min-w-0" title={zh ? '放大' : 'Zoom in'}><ZoomIn className="h-3.5 w-3.5" /></button>
             </div>
+            {isMobile && (
+              <div className="flex items-center rounded-lg border border-slate-200 p-0.5 dark:border-slate-700" role="group" aria-label={zh ? '2D 视图切换' : '2D view toggle'}>
+                <button type="button" onClick={() => setMobileView('list')} className={`inline-flex min-h-[44px] items-center gap-1 rounded-md px-2.5 text-xs font-semibold ${mobileView === 'list' ? 'bg-cyan-600 text-white' : 'text-slate-600 dark:text-slate-300'}`}><List className="h-3.5 w-3.5" />{zh ? '列表' : 'List'}</button>
+                <button type="button" onClick={() => setMobileView('canvas')} className={`inline-flex min-h-[44px] items-center gap-1 rounded-md px-2.5 text-xs font-semibold ${mobileView === 'canvas' ? 'bg-cyan-600 text-white' : 'text-slate-600 dark:text-slate-300'}`}><Layers className="h-3.5 w-3.5" />{zh ? '画布' : 'Canvas'}</button>
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -731,7 +741,36 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({ planId
       )}
 
       <div className="grid flex-1 min-h-0 grid-cols-1 gap-3 lg:grid-cols-[minmax(0,1fr)_280px]">
-        <div className="relative min-h-[420px] overflow-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900 p-4">
+        {isMobile && mobileView === 'list' ? (
+          <div className="min-h-[280px] overflow-y-auto rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-900" data-testid="spatial-room-mobile-list">
+            {items.length === 0 ? (
+              <div className="py-10 text-center text-xs text-slate-500">{zh ? '当前平面图暂无图元' : 'No items on floorplan'}</div>
+            ) : (
+              <MobileCardList>
+                {items.map((item) => {
+                  const style = ITEM_TYPE_STYLES[item.item_type] || ITEM_TYPE_STYLES.rack;
+                  return (
+                    <MobileCard
+                      key={item.id}
+                      title={item.label}
+                      badge={<span className={`rounded px-2 py-0.5 text-[10px] font-semibold ${style.badge}`}>{zh ? style.labelZh : style.labelEn}</span>}
+                      onClick={() => setSelectedIds([item.id])}
+                      actions={item.rack_id && onOpenRack ? (
+                        <button type="button" onClick={() => onOpenRack(item.rack_id!)} className="inline-flex min-h-[44px] w-full items-center justify-center gap-1 rounded-lg bg-cyan-600 px-3 text-xs font-semibold text-white">
+                          <ExternalLink className="h-3.5 w-3.5" />{zh ? '进入U位图' : 'Open Rack'}
+                        </button>
+                      ) : undefined}
+                    >
+                      <MobileCardField label={zh ? '坐标 (X, Y)' : 'Position (X, Y)'} value={`${item.x_m.toFixed(1)}m, ${item.y_m.toFixed(1)}m`} />
+                      <MobileCardField label={zh ? '尺寸 (W×D)' : 'Size (W×D)'} value={`${item.width_m.toFixed(2)}m × ${item.depth_m.toFixed(2)}m`} />
+                    </MobileCard>
+                  );
+                })}
+              </MobileCardList>
+            )}
+          </div>
+        ) : (
+        <div className="relative min-h-[360px] overflow-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900 p-4 touch-pan-x touch-pan-y sm:min-h-[420px]">
           <div ref={canvasSurfaceRef}
             onPointerDown={(e) => {
               if (e.button !== 0 || !canvasSurfaceRef.current) return;
@@ -817,6 +856,7 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({ planId
             })}
           </div>
         </div>
+        )}
 
         <aside className="flex flex-col gap-3 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/70 p-3.5">
           <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-2">
@@ -875,7 +915,7 @@ export const SpatialRoom2DEditor: React.FC<SpatialRoom2DEditorProps> = ({ planId
               <details className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white/60 dark:bg-slate-950/60 p-2.5">
                 <summary className="cursor-pointer select-none text-[11px] font-semibold text-slate-600 dark:text-slate-300">{zh ? '高级空间坐标与物理尺寸 (米)' : 'Advanced Metric Coordinates & Size'}</summary>
                 <div className="mt-2.5 space-y-2.5">
-                  <div className="grid grid-cols-3 gap-2">
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                     {([['x_m', 'X (米)'], ['y_m', 'Y (米)'], ['z_m', 'Z (米)'], ['width_m', zh ? '宽 (米)' : 'Width (m)'], ['depth_m', zh ? '深 (米)' : 'Depth (m)'], ['height_m', zh ? '高 (米)' : 'Height (m)']] as const).map(([field, label]) => {
                       const isSize = field === 'width_m' || field === 'depth_m' || field === 'height_m';
                       return (

@@ -28,20 +28,21 @@ export const useTopologySelectionSync = ({
     }
     if (selectedTopologyDeviceId && !topologyVisibleDevices.some((device) => device.id === selectedTopologyDeviceId)) {
       setSelectedTopologyDeviceId(null);
+      if (selectedTopologyLinkKey !== null) setSelectedTopologyLinkKey(null);
     }
-  }, [selectedTopologyDeviceId, selectedTopologyLinkKey, setSelectedTopologyDeviceId, setSelectedTopologyLinkKey, topologyVisibleDevices,]);
+  }, [selectedTopologyDeviceId, selectedTopologyLinkKey, setSelectedTopologyDeviceId, setSelectedTopologyLinkKey, topologyVisibleDevices]);
   useEffect(() => {
     if (!selectedTopologyDeviceId) {
       if (selectedTopologyLinkKey !== null) setSelectedTopologyLinkKey(null);
       return;
     }
-    if (topologyDeviceLinks.length === 0) {
-      if (selectedTopologyLinkKey !== null) setSelectedTopologyLinkKey(null);
-      return;
+    if (selectedTopologyLinkKey === null) return;
+    if (
+      topologyDeviceLinks.length === 0
+      || !topologyDeviceLinks.some((link) => (link.link_key || link.id) === selectedTopologyLinkKey)
+    ) {
+      setSelectedTopologyLinkKey(null);
     }
-    if (!selectedTopologyLinkKey || !topologyDeviceLinks.some((link) => (link.link_key || link.id) === selectedTopologyLinkKey)) {
-      setSelectedTopologyLinkKey(topologyDeviceLinks[0].link_key || topologyDeviceLinks[0].id || null);
-    }
-  }, [selectedTopologyDeviceId, selectedTopologyLinkKey, setSelectedTopologyLinkKey, topologyDeviceLinks,]);
+  }, [selectedTopologyDeviceId, selectedTopologyLinkKey, setSelectedTopologyLinkKey, topologyDeviceLinks]);
 };
 

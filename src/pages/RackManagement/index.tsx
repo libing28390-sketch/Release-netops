@@ -173,7 +173,11 @@ export const RackManagementTab: React.FC<RackManagementTabProps> = ({language, d
   const [unassignedOnlySiteId, setUnassignedOnlySiteId] = useState('');
   const [overviewKeyword, setOverviewKeyword] = useState('');
   const [treeSearch, setTreeSearch] = useState('');
-  const [treeCollapsed, setTreeCollapsed] = useState(false);
+  const [treeCollapsed, setTreeCollapsed] = useState(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(max-width: 767px)').matches
+      : false,
+  );
   const [expandedTreeKeys, setExpandedTreeKeys] = useState<Set<string>>(() => new Set());
   const [rackPage, setRackPage] = useState(1);
   const [overviewFilterDraft, setOverviewFilterDraft] = useState({ floor: '', room: '', row: '', health: '' });

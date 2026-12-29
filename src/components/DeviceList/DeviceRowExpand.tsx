@@ -48,7 +48,7 @@ const DeviceRowExpand: React.FC<DeviceRowExpandProps> = ({device, language, devi
   const adaptation = getDevicePlatformAdaptation(device, zh ? 'zh' : 'en');
   const bindingMismatch = adaptation.explicit && actualSoftwareMajor !== null && adaptation.major !== null && actualSoftwareMajor !== adaptation.major;
   return (
-    <div className="grid grid-cols-2 lg:grid-cols-4 gap-x-6 gap-y-3 px-6 py-4 bg-black/[.015] dark:bg-white/[.02] border-t border-black/4 dark:border-white/6 text-[11px]">
+    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-x-6 gap-y-3 px-4 sm:px-6 py-4 bg-black/[.015] dark:bg-white/[.02] border-t border-black/4 dark:border-white/6 text-[11px]">
       {/* Col 1: Hardware */}
       <div>
         <span className="text-[9px] uppercase tracking-wider font-semibold text-black/30 dark:text-white/25 block mb-1.5"> {zh ? '硬件' : 'Hardware'} </span>

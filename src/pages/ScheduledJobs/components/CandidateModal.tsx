@@ -174,7 +174,7 @@ export const CandidateModal: React.FC<CandidateModalProps> = ({isOpen, onClose, 
                 </div>
               )}
             </div>
-            <div className="flex shrink-0 items-center justify-end gap-2 border-t border-slate-100 bg-slate-50/80 px-4 py-3 sm:px-5">
+            <div className="flex shrink-0 items-center justify-end gap-2 border-t border-slate-100 bg-slate-50/80 px-4 pt-3 pb-[calc(0.75rem+var(--safe-bottom))] sm:px-5 sm:py-3">
               <button
                 type="button"
                 onClick={onClose}

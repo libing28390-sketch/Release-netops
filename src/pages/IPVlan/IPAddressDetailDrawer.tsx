@@ -320,7 +320,7 @@ export default function IPAddressDetailDrawer({onShowPrefix, zh, seed, currentUs
                   {address.classification_inferred && <span className="rounded-full border border-dashed border-amber-300 bg-amber-50 px-2 py-0.5 text-amber-700" title={zh ? '用途/类型由系统根据接口名、掩码或设备管理 IP 推断；编辑保存后即固定' : 'Inferred; edit to confirm'}>{zh ? '推断' : 'Inferred'}</span>}
                 </div>
               </div>
-              <button type="button" onClick={onClose} aria-label={zh ? '关闭' : 'Close'} className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-zinc-800 cursor-pointer">
+              <button type="button" onClick={onClose} aria-label={zh ? '关闭' : 'Close'} className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-zinc-800 cursor-pointer md:min-h-0 md:min-w-0 md:p-1.5">
                 <X size={16} />
               </button>
             </header>
@@ -339,7 +339,7 @@ export default function IPAddressDetailDrawer({onShowPrefix, zh, seed, currentUs
                 </button>
               )}
             </div>
-            <div className="flex-1 space-y-3 overflow-y-auto px-5 py-4">
+            <div className="flex-1 space-y-3 overflow-y-auto px-4 pt-4 pb-[calc(1rem+var(--safe-bottom))] sm:px-5">
               {loading && (
                 <div role="status" className="flex items-center gap-2 text-xs text-[var(--ui-fg-muted)]">
                   <LoaderCircle size={13} className="animate-spin" />{zh ? '正在加载详情…' : 'Loading detail…'}

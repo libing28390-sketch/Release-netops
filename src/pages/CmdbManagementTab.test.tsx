@@ -541,4 +541,40 @@ describe('CMDB RBAC, error visibility, lazy loading, and export regressions', ()
     const exportReq = vlanRequests.find(url => url.searchParams.get('include_details') === 'true');
     expect(exportReq?.searchParams.get('q')).toBe('');
   });
+
+  it('renders mobile card views without wide tables on <768px viewports', async () => {
+    vi.stubGlobal('matchMedia', vi.fn((query: string) => ({
+      matches: query.includes('max-width: 767px'),
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })));
+    stubFetchRoutes((_url, _init, parsed) => {
+      if (parsed.pathname === '/api/credentials') {
+        return ok([{
+          id: 'cred-mob', credential_name: 'mob-ssh', credential_type: 'ssh_password', username: 'netops',
+          account_role: 'normal', device_count: 2, devices: [], devices_truncated: false, enable_password_supported: false,
+        }]);
+      }
+      if (parsed.pathname === '/api/cmdb/vlans') {
+        return pagedResponse([vlanRow('vlan-mob', 120, 'Prod-Web')], 1, 1);
+      }
+      return ok([]);
+    });
+
+    renderCmdb(undefined, 'Administrator');
+    expect(await screen.findByText('mob-ssh')).toBeTruthy();
+    expect(document.querySelector('table')).toBeNull();
+    expect(screen.getByText('netops')).toBeTruthy();
+    cleanup();
+
+    renderCmdb('vlans', 'Administrator');
+    expect(await screen.findByText(/Prod-Web/)).toBeTruthy();
+    expect(document.querySelector('table')).toBeNull();
+    expect(screen.getByRole('button', { name: 'View details' })).toBeTruthy();
+  });
 });

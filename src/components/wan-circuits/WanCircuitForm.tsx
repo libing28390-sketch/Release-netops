@@ -584,8 +584,8 @@ export const WanCircuitForm: React.FC<Props> = ({ item, options, language, savin
           ? (zh ? '没有可验证的接口。可手动刷新端口；普通页面加载不会轮询设备。' : 'No verified interfaces are available. You can refresh them manually; routine page loads do not poll devices.')
           : (zh ? '选择实际连接本条专线的端口。' : 'Choose the port connected to this circuit.');
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4" role="dialog" aria-modal="true" aria-labelledby="wan-circuit-form-title">
-      <form onSubmit={submit} className="max-h-[90vh] w-full max-w-5xl overflow-y-auto rounded-2xl border border-[var(--ui-border)] bg-[var(--ui-surface)] p-5 shadow-xl">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-2 sm:p-4" role="dialog" aria-modal="true" aria-labelledby="wan-circuit-form-title">
+      <form onSubmit={submit} className="max-h-[92dvh] w-full max-w-5xl overflow-y-auto rounded-2xl border border-[var(--ui-border)] bg-[var(--ui-surface)] px-4 pt-4 pb-[calc(1.25rem+var(--safe-bottom))] shadow-xl sm:px-5 sm:pt-5 sm:pb-[calc(1.25rem+var(--safe-bottom))]">
         <div className="flex items-start justify-between gap-3">
           <div>
             <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-[var(--ui-accent)]">{item ? (zh ? '编辑线路' : 'Edit circuit') : (zh ? '注册线路' : 'Register circuit')}</p>

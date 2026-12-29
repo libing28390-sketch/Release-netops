@@ -5,6 +5,8 @@ import { computeMaxContiguousFreeU, isIndustrialRack, isRackAlerting, LOCATION_T
 import type { RackDevice, RackLayout, RackSummary } from '../types';
 import { formatStackMemberBadge } from '../adapters/rackViewModel';
 import { useSystem } from '../../../hooks/useSystem';
+import { useIsMobile } from '../../../hooks/useIsMobile';
+import { MobileCard, MobileCardField, MobileCardList } from '../../../components/ui/MobileCardList';
 
 export interface OverviewLocationOption { id: string; site_id: string; parent_id?: string | null; location_type: string; code: string; name: string; revision?: number;}
 
@@ -98,6 +100,7 @@ export const RoomRackOverview: React.FC<RoomRackOverviewProps> = React.memo(({
   onMoveRackToLocation,
 }) => {
   const { hasModule } = useSystem();
+  const isMobile = useIsMobile();
   const monitoringAllowed = hasModule('monitoring');
   const [layoutsByRackId, setLayoutsByRackId] = useState<Record<string, RackLayout>>({});
   const fetchedIdsRef = useRef<Set<string>>(new Set());
@@ -608,6 +611,44 @@ export const RoomRackOverview: React.FC<RoomRackOverviewProps> = React.memo(({
           >
             {zh ? '重置筛选条件' : 'Reset Filters'}
           </button>
+        </div>
+      ) : displayMode === 'table' && isMobile ? (
+        <div data-testid="room-rack-overview-mobile-list">
+          <MobileCardList>
+            {groups.flatMap((grp) =>
+              grp.rows.flatMap((row) =>
+                row.racks.map((rack) => {
+                  const totalU = Math.max(1, rack.total_u || 42);
+                  const pct = rack.u_utilization_pct != null && Number.isFinite(rack.u_utilization_pct)
+                    ? Math.min(100, Number(rack.u_utilization_pct.toFixed(1)))
+                    : Math.min(100, Math.round((rack.used_u / totalU) * 1000) / 10);
+                  const isOffline = (rack.offline_device_count ?? 0) > 0 || rack.health_status === 'offline';
+                  const isWarn = isRackAlerting(rack, layoutsByRackId[rack.id]) && !isOffline;
+                  const statusText = !monitoringAllowed
+                    ? (rack.device_count > 0 ? (zh ? '已上架' : 'Mounted') : (zh ? '空柜' : 'Empty'))
+                    : isOffline ? (zh ? '离线/故障' : 'Offline') : isWarn ? (zh ? '告警' : 'Warn') : rack.device_count > 0 ? (zh ? '正常' : 'Healthy') : (zh ? '空柜' : 'Empty');
+                  return (
+                    <MobileCard
+                      key={`mob-${rack.id}`}
+                      title={rack.name}
+                      subtitle={`${grp.locationName}${row.rowLabel ? ` · ${row.rowLabel}` : ''}`}
+                      badge={<span className="rounded-full bg-slate-500/10 px-2 py-0.5 text-[10px] font-semibold">{statusText}</span>}
+                      onClick={() => onOpenRack(rack.id)}
+                      actions={
+                        <button type="button" onClick={() => onOpenRack(rack.id)} className="min-h-[44px] w-full rounded-lg border border-blue-500/35 bg-blue-500/10 px-3 text-xs font-semibold text-blue-600 dark:text-blue-300">
+                          {zh ? 'U位编排' : 'Edit U'}
+                        </button>
+                      }
+                    >
+                      <MobileCardField label={zh ? 'U位占用' : 'U Usage'} value={`${rack.used_u}/${totalU} (${pct}%)`} />
+                      <MobileCardField label={zh ? '设备' : 'Devices'} value={rack.device_count} />
+                      <MobileCardField label={zh ? '功耗' : 'Power'} value={monitoringAllowed && rack.power_used_watts > 0 ? `${(rack.power_used_watts / 1000).toFixed(2)} kW` : '—'} />
+                    </MobileCard>
+                  );
+                }),
+              ),
+            )}
+          </MobileCardList>
         </div>
       ) : displayMode === 'table' ? (
         <div className="overflow-x-auto rounded-xl border" style={{ borderColor: 'var(--card-border)', background: 'var(--card-bg)' }} >

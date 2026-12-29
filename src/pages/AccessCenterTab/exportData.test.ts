@@ -10,6 +10,7 @@ const devices = Array.from({ length: 25 }, (_, index) => ({
   management_port: 22,
   site_name: 'WH-DC-01',
   connection_method: 'ssh',
+  ssh_access_enabled: true,
   web_http_enabled: true,
   web_https_enabled: false,
 }));
@@ -27,4 +28,11 @@ describe('buildAccessCenterExportData', () => {
     expect(result.headers.slice(-5)).toEqual(['SSH', 'RDP', 'VNC', 'HTTP', 'HTTPS']);
     expect(result.rows[0].slice(-5)).toEqual(['Enabled', 'Disabled', 'Disabled', 'Enabled', 'Disabled']);
   });
+});
+
+it('preserves unknown availability and does not infer SSH from the platform', () => {
+  const row = { ...devices[0], availability_status: 'unknown', ssh_access_enabled: false };
+  const data = buildAccessCenterExportData([row], 'ALL', false);
+  expect(data.rows[0][3]).toBe('Unknown');
+  expect(data.rows[0][7]).toBe('Disabled');
 });

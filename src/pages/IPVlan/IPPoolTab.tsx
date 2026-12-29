@@ -3,8 +3,11 @@ import { Package, Plus, Trash2, Search, Pencil } from 'lucide-react';
 import PageHero from '../../components/PageHero';
 import { ActionIconButton, ActionIconGroup } from '../../components/ui/ActionIconButton';
 import { CrudModal } from '../../components/ui/CrudModal';
+import { MobileCard, MobileCardField, MobileCardList } from '../../components/ui/MobileCardList';
 import { TableExportMenu } from '../../components/ui/TableExportMenu';
 import { VirtualDataTable, type VirtualColumnDef } from '../../components/ui/VirtualDataTable';
+import Pagination from '../../components/Pagination';
+import { useIsMobile } from '../../hooks/useIsMobile';
 import { authHeaders } from '../../api/http';
 import { buildVisibleIpamExportData, fetchAllIpamExportItems } from './ipamExport';
 import { cachedIpamFetchJson } from './ipamReferenceCache';
@@ -93,6 +96,7 @@ const unwrapList = <T,>(payload: unknown): T[] => {
 };
 
 const IPPoolTab: React.FC<IPPoolTabProps> = ({ language, prefixId = '', embedded = false, currentUserRole }) => {
+  const isMobile = useIsMobile();
   const zh = language === 'zh';
   const normalizedRole = (currentUserRole || '').trim().toLowerCase();
   const isAdmin = !currentUserRole || normalizedRole === 'administrator' || normalizedRole === 'admin';
@@ -481,7 +485,7 @@ const IPPoolTab: React.FC<IPPoolTabProps> = ({ language, prefixId = '', embedded
     </div>
   );
   return (
-    <div className={embedded ? 'w-full min-h-0 flex flex-col gap-3' : 'flex-1 flex flex-col h-full overflow-hidden px-6 py-5 space-y-4'}>
+    <div className={embedded ? 'w-full min-h-0 flex flex-col gap-3' : 'flex-1 flex flex-col h-full overflow-hidden px-4 py-3 sm:px-6 sm:py-5 space-y-4'}>
       {embedded ? (
         <div className="shrink-0 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -508,24 +512,84 @@ const IPPoolTab: React.FC<IPPoolTabProps> = ({ language, prefixId = '', embedded
           <button type="button" onClick={loadData} className="shrink-0 rounded-lg bg-white px-3 py-1.5 text-rose-700 shadow-sm hover:bg-rose-100"> {zh ? '重试' : 'Retry'} </button>
         </div>
       )}
-      <div ref={tableContainerRef} className={`flex-1 min-h-0 bg-white ${embedded ? 'rounded-2xl' : 'rounded-[28px]'} border border-black/5 shadow-[0_16px_36px_rgba(11,35,64,0.06)] overflow-hidden flex flex-col`}>
-        <VirtualDataTable<IPPool>
-          rows={pools}
-          columns={columns}
-          getRowKey={(node) => node.id}
-          language={language}
-          loading={loading}
-          emptyTitle={zh ? '暂无地址范围记录' : 'No address ranges configured'}
-          className="flex-1 min-h-0"
-          pagination={{
-            currentPage: page,
-            totalItems: totalPools,
-            itemsPerPage: pageSize,
-            onPageChange: setPage,
-            onItemsPerPageChange: (size) => { setPageSize(size); setPage(1); },
-            alwaysVisible: true,
-          }}
-        />
+      <div ref={tableContainerRef} className={`flex-1 min-h-0 ${isMobile ? 'flex flex-col gap-2.5 overflow-hidden' : `bg-white ${embedded ? 'rounded-2xl' : 'rounded-[28px]'} border border-black/5 shadow-[0_16px_36px_rgba(11,35,64,0.06)] overflow-hidden flex flex-col`}`}>
+        {isMobile ? (
+          <>
+            <div className="min-h-0 flex-1 overflow-y-auto pr-0.5">
+              {loading && pools.length === 0 ? (
+                <div className="flex min-h-[160px] items-center justify-center rounded-xl border border-black/5 bg-white text-xs text-gray-500">{zh ? '加载中...' : 'Loading...'}</div>
+              ) : pools.length === 0 ? (
+                <div className="flex min-h-[160px] items-center justify-center rounded-xl border border-black/5 bg-white px-4 text-center text-xs text-gray-500">{zh ? '暂无地址范围记录' : 'No address ranges configured'}</div>
+              ) : (
+                <MobileCardList>
+                  {pools.map((n) => {
+                    const pres = getStatusPresentation(n.status);
+                    const policyPending = Boolean(n.policy_pending) || !n.management_mode;
+                    const lifecyclePaused = !isActivePool(n.status);
+                    return (
+                      <MobileCard
+                        key={n.id}
+                        title={n.name}
+                        subtitle={<span className="font-mono text-cyan-700">{n.prefix || '—'}</span>}
+                        badge={
+                          <span className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold ${pres.badge}`}>
+                            <span className={`h-1.5 w-1.5 rounded-full ${pres.dot}`} />
+                            {String(n.status || 'unknown').toUpperCase()}
+                          </span>
+                        }
+                        actions={canWrite ? (
+                          <ActionIconGroup label={zh ? '地址池操作' : 'Pool actions'}>
+                            <ActionIconButton icon={Pencil} label={zh ? '编辑' : 'Edit'} onClick={() => openForm(n)} />
+                            <ActionIconButton icon={Trash2} label={zh ? '删除' : 'Delete'} variant="danger" onClick={() => { setDeleteError(''); setShowDeleteConfirm(n.id); }} />
+                          </ActionIconGroup>
+                        ) : undefined}
+                      >
+                        <MobileCardField label={zh ? '地址范围' : 'Range'} value={<span className="font-mono">{n.start_ip} – {n.end_ip}</span>} />
+                        <MobileCardField label={zh ? '管理方式' : 'Mode'} value={poolModeLabel(n.management_mode, zh)} />
+                        <MobileCardField label={zh ? '本地分配' : 'Allocation'} value={localAllocationLabel(n, zh)} />
+                        <MobileCardField label={zh ? '容量' : 'Usage'} value={<span className="tabular-nums">{n.used_ips} / {n.total_ips} ({n.utilization}%)</span>} />
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-gray-100">
+                          <div className={`h-full rounded-full bg-gradient-to-r ${getUtilColor(n.utilization)}`} style={{ width: `${n.utilization}%` }} />
+                        </div>
+                        {policyPending && <p className="text-[11px] font-semibold text-amber-700">{zh ? '策略未确认，分配受限' : 'Policy pending; allocations are restricted'}</p>}
+                        {!policyPending && lifecyclePaused && <p className="text-[11px] font-semibold text-amber-700">{zh ? `生命周期状态为${poolStatusLabel(n.status, zh)}，当前暂停分配` : `Lifecycle status is ${poolStatusLabel(n.status, zh)}; allocation is paused`}</p>}
+                      </MobileCard>
+                    );
+                  })}
+                </MobileCardList>
+              )}
+            </div>
+            <div className="shrink-0 rounded-xl border border-black/5 bg-white px-2 py-1.5">
+              <Pagination
+                currentPage={page}
+                totalItems={totalPools}
+                itemsPerPage={pageSize}
+                onPageChange={setPage}
+                onItemsPerPageChange={(size) => { setPageSize(size); setPage(1); }}
+                language={language}
+                alwaysVisible
+              />
+            </div>
+          </>
+        ) : (
+          <VirtualDataTable<IPPool>
+            rows={pools}
+            columns={columns}
+            getRowKey={(node) => node.id}
+            language={language}
+            loading={loading}
+            emptyTitle={zh ? '暂无地址范围记录' : 'No address ranges configured'}
+            className="flex-1 min-h-0"
+            pagination={{
+              currentPage: page,
+              totalItems: totalPools,
+              itemsPerPage: pageSize,
+              onPageChange: setPage,
+              onItemsPerPageChange: (size) => { setPageSize(size); setPage(1); },
+              alwaysVisible: true,
+            }}
+          />
+        )}
       </div>
       <CrudModal
         open={showAddEdit}
@@ -541,18 +605,18 @@ const IPPoolTab: React.FC<IPPoolTabProps> = ({ language, prefixId = '', embedded
         onSubmit={handleSave}
       >
         <div className="space-y-4">
-          <div className="grid grid-cols-2 gap-4">
-            <div className="col-span-2 rounded-xl border border-cyan-100 bg-cyan-50/60 px-3.5 py-3 text-xs leading-relaxed text-cyan-900">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div className="sm:col-span-2 rounded-xl border border-cyan-100 bg-cyan-50/60 px-3.5 py-3 text-xs leading-relaxed text-cyan-900">
               {zh
                 ? '明确地址范围由谁管理、本地是否允许分配，以及范围是否计入利用率。外部 DHCP 租约不会在此配置。'
                 : 'Set who manages the range, whether local allocation is allowed, and how utilization is counted. DHCP leases are not configured here.'}
             </div>
-            <div className="space-y-1.5 col-span-2">
+            <div className="space-y-1.5 sm:col-span-2">
               <label htmlFor="pool-name" className={LABEL_CLS}>{zh ? '地址池名称 *' : 'Pool Name *'}</label>
               <input id="pool-name" type="text" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder={zh ? '例如：办公区静态分配范围' : 'e.g. Office static allocation range'} className={INPUT_CLS} />
             </div>
             {!prefixId ? (
-              <div className="space-y-1.5 col-span-2">
+              <div className="space-y-1.5 sm:col-span-2">
                 <label htmlFor="pool-prefix" className={LABEL_CLS}>{zh ? '所属网段 *' : 'Prefix *'}</label>
                 <select id="pool-prefix" value={form.prefix_id} onChange={(e) => setForm({ ...form, prefix_id: e.target.value })} className={INPUT_CLS}>
                   <option value="">{zh ? '请选择网段' : 'Select a prefix'}</option>
@@ -568,7 +632,7 @@ const IPPoolTab: React.FC<IPPoolTabProps> = ({ language, prefixId = '', embedded
                 )}
               </div>
             ) : (
-              <div className="col-span-2 rounded-xl border border-gray-200 bg-gray-50 px-4 py-3">
+              <div className="sm:col-span-2 rounded-xl border border-gray-200 bg-gray-50 px-4 py-3">
                 <div className="text-[10px] font-semibold text-gray-400">{zh ? '所属网段' : 'Prefix'}</div>
                 <div className="mt-1 font-mono text-sm font-bold text-gray-800">
                   {activePrefix?.prefix || prefixId}
@@ -585,20 +649,20 @@ const IPPoolTab: React.FC<IPPoolTabProps> = ({ language, prefixId = '', embedded
               <input id="pool-end-ip" type="text" value={form.end_ip} onChange={(e) => setForm({ ...form, end_ip: e.target.value })} placeholder="e.g. 10.1.1.200" className={INPUT_CLS} />
             </div>
             {editingPool && (Boolean(editingPool.policy_pending) || !editingPool.management_mode) && (
-              <div role="status" className="col-span-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-3 text-xs leading-relaxed text-amber-900">
+              <div role="status" className="sm:col-span-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-3 text-xs leading-relaxed text-amber-900">
                 {zh
                   ? '此地址池的管理策略尚未确认，因此本地分配受限。请选择并保存明确策略后再使用。'
                   : 'This pool has no confirmed management policy, so local allocation is restricted. Select and save an explicit policy before using it.'}
               </div>
             )}
             {!isActivePool(form.status) && (
-              <div role="status" className="col-span-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-3 text-xs leading-relaxed text-amber-900">
+              <div role="status" className="sm:col-span-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-3 text-xs leading-relaxed text-amber-900">
                 {zh
                   ? `当前生命周期状态为${poolStatusLabel(form.status, zh)}，此状态下地址池暂停参与分配。管理方式和分配策略会保留；将状态改为启用后才会生效。`
                   : `The current lifecycle status is ${poolStatusLabel(form.status, zh)}. Allocation is paused while the pool is not active. Its management mode and allocation policy are preserved and take effect only when status is set to Active.`}
               </div>
             )}
-            <div className="space-y-1.5 col-span-2">
+            <div className="space-y-1.5 sm:col-span-2">
               <label htmlFor="pool-management-mode" className={LABEL_CLS}>{zh ? '管理方式 *' : 'Management Mode *'}</label>
               <select
                 id="pool-management-mode"
@@ -619,7 +683,7 @@ const IPPoolTab: React.FC<IPPoolTabProps> = ({ language, prefixId = '', embedded
                 {zh ? '管理方式决定范围的所有权；它与利用率统计和单 IP 登记规则分开设置。' : 'Management mode describes who controls the range; utilization and single-IP registration are configured separately.'}
               </p>
             </div>
-            <label className={`col-span-2 flex items-start gap-3 rounded-xl border px-3.5 py-3 ${form.management_mode === 'local_static' ? 'border-gray-200 bg-white' : 'border-gray-100 bg-gray-50'}`}>
+            <label className={`sm:col-span-2 flex items-start gap-3 rounded-xl border px-3.5 py-3 ${form.management_mode === 'local_static' ? 'border-gray-200 bg-white' : 'border-gray-100 bg-gray-50'}`}>
               <input
                 type="checkbox"
                 checked={form.management_mode === 'local_static' && form.allocation_allowed}
@@ -637,7 +701,7 @@ const IPPoolTab: React.FC<IPPoolTabProps> = ({ language, prefixId = '', embedded
                 </span>
               </span>
             </label>
-            <label className="col-span-2 flex items-start gap-3 rounded-xl border border-gray-200 bg-white px-3.5 py-3">
+            <label className="sm:col-span-2 flex items-start gap-3 rounded-xl border border-gray-200 bg-white px-3.5 py-3">
               <input
                 type="checkbox"
                 checked={form.mark_populated}
@@ -652,7 +716,7 @@ const IPPoolTab: React.FC<IPPoolTabProps> = ({ language, prefixId = '', embedded
                 </span>
               </span>
             </label>
-            <label className="col-span-2 flex items-start gap-3 rounded-xl border border-gray-200 bg-white px-3.5 py-3">
+            <label className="sm:col-span-2 flex items-start gap-3 rounded-xl border border-gray-200 bg-white px-3.5 py-3">
               <input
                 type="checkbox"
                 checked={form.mark_utilized}
@@ -678,7 +742,7 @@ const IPPoolTab: React.FC<IPPoolTabProps> = ({ language, prefixId = '', embedded
                     <option value="deprecated">{zh ? '已弃用' : 'Deprecated'}</option>
                   </select>
                 </div>
-                <div className="space-y-1.5 col-span-2">
+                <div className="space-y-1.5 sm:col-span-2">
                   <label className={LABEL_CLS}>{zh ? '备注' : 'Notes'}</label>
                   <textarea value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} placeholder={zh ? '可补充说明该地址范围的用途' : 'Optional notes about this range'} rows={2} className={`${INPUT_CLS} resize-none`} />
                 </div>

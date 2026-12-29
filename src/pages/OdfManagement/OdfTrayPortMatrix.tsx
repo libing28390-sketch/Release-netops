@@ -210,7 +210,7 @@ export const OdfTrayPortMatrix: React.FC<OdfTrayPortMatrixProps> = ({
                       )}
                     </div>
                   </div>
-                  <div className="grid grid-cols-6 gap-1.5">
+                  <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-6">
                     {group.ports.map((port, idx) => {
                       const rawState = classifyPortThreeDimState(port);
                       const state = monitoringAllowed ? rawState : { ...rawState, monitor: 'unmonitored' as const };
@@ -273,7 +273,7 @@ export const OdfTrayPortMatrix: React.FC<OdfTrayPortMatrixProps> = ({
                           {showTooltip && (
                             <div
                               role="tooltip"
-                              className={`pointer-events-none absolute z-30 w-64 rounded-xl border p-2.5 text-left text-[11px] shadow-xl ${tipPos}`}
+                              className={`pointer-events-none absolute z-30 hidden w-64 max-w-[calc(100vw-2rem)] rounded-xl border p-2.5 text-left text-[11px] shadow-xl md:block ${tipPos}`}
                               style={{ background: 'var(--card-bg)', borderColor: 'var(--card-border)', color: 'var(--body-text)' }}
                             >
                               <div className="flex items-center justify-between gap-2">

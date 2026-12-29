@@ -560,7 +560,7 @@ export const AutomationExecuteTab: React.FC<AutomationExecuteTabProps> = (props)
   return (
     <div className="h-full min-h-0 flex flex-col relative">
       <PageHero icon={Zap} title={isZh ? '自动化快捷操作' : 'Quick Operations'} subtitle={isZh ? '选择设备进行快捷查询或执行自定义命令' : 'Select devices for quick query or custom commands'} />
-      <div className="flex-1 min-h-0 flex flex-col px-6 py-5 overflow-hidden">
+      <div className="flex-1 min-h-0 flex flex-col px-3 sm:px-6 pt-3 pb-[calc(0.75rem+var(--safe-bottom))] sm:py-5 overflow-hidden">
         <div className="flex-1 min-h-0 overflow-hidden">
           <AnimatePresence mode="wait">
             {currentStep === 1 && (
@@ -738,7 +738,7 @@ export const AutomationExecuteTab: React.FC<AutomationExecuteTabProps> = (props)
                 initial={{ opacity: 0, scale: 0.95 }}
                 animate={{ opacity: 1, scale: 1 }}
                 exit={{ opacity: 0, scale: 0.95 }}
-                className="fixed left-1/2 top-1/2 z-[80] -translate-x-1/2 -translate-y-1/2 w-[440px] bg-white rounded-2xl shadow-2xl border border-gray-200 overflow-hidden"
+                className="fixed left-1/2 top-1/2 z-[80] -translate-x-1/2 -translate-y-1/2 w-[calc(100vw-2rem)] max-w-[440px] max-h-[92dvh] overflow-y-auto bg-white rounded-2xl shadow-2xl border border-gray-200"
                 role="dialog"
                 aria-modal="true"
                 aria-labelledby="automation-confirm-title"
@@ -813,7 +813,7 @@ export const AutomationExecuteTab: React.FC<AutomationExecuteTabProps> = (props)
                     </div>
                   )}
                 </div>
-                <div className="px-6 py-4 border-t border-gray-100 flex justify-end gap-2">
+                <div className="px-4 sm:px-6 pt-3 pb-[calc(0.75rem+var(--safe-bottom))] sm:py-4 border-t border-gray-100 flex flex-wrap justify-end gap-2">
                   <button
                     type="button"
                     data-confirm-cancel

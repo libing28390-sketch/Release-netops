@@ -114,7 +114,7 @@ const ServiceCatalogManager: React.FC<ServiceCatalogManagerProps> = ({ open, gro
       closeDisabled={saving}
       language={language}
       widthClassName="max-w-6xl"
-      className="!max-h-[94vh]"
+      className="!max-h-[92dvh] max-w-full !pb-[var(--safe-bottom)]"
       actions={<>
         <ActionButton onClick={onClose} disabled={saving}>{zh ? '关闭' : 'Close'}</ActionButton>
         <ActionButton type="submit" form="ticket-service-catalog-form" variant="primary" disabled={saving || loading || !name.trim() || (!selectedId && !key.trim())} icon={saving ? LoaderCircle : FilePlus2} iconClassName={saving ? 'animate-spin' : undefined}>{selectedId ? (zh ? '发布新版本' : 'Publish version') : (zh ? '创建服务' : 'Create service')}</ActionButton>

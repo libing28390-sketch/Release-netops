@@ -134,14 +134,19 @@ const SampleTimeCell: React.FC<{ quality: string; sampleTime: unknown; language:
 );
 
 export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ language }) => {
-  const zh = language === 'zh';
   const location = useLocation();
   const tabFromPath = useMemo((): ReportTab => {
     const sub = location.pathname.split('/').filter(Boolean)[2];
     return sub === 'devices' ? 'devices' : sub === 'outbound' ? 'outbound' : 'interfaces';
   }, [location.pathname]);
-  const [activeTab, setActiveTab] = useState<ReportTab>(tabFromPath);
-  useEffect(() => { setActiveTab(tabFromPath); }, [tabFromPath]);
+  return <ReportView key={tabFromPath} activeTab={tabFromPath} language={language} />;
+};
+
+function ReportView({ language, activeTab }: MonitoringReportsPageProps & { activeTab: ReportTab }) {
+  const zh = language === 'zh';
+  const searchTimer = useRef<number | undefined>(undefined);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const [searchPending, setSearchPending] = useState(false);
   const [filters, setFilters] = useState<ReportFilterState>(INITIAL_FILTERS);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -161,7 +166,7 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
   const dataRef = useRef<any>(null);
   const dataKeyRef = useRef<string | null>(null);
   const currentKey = `${activeTab}:${JSON.stringify(filters)}`;
-  const currentData = dataKeyRef.current === currentKey ? reportData : null;
+  const currentData = !searchPending && dataKeyRef.current === currentKey ? reportData : null;
   const [sortKey, setSortKey] = useState('');
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc');
   const [currentPage, setCurrentPage] = useState(1);
@@ -204,7 +209,7 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
         throw new Error(zh ? '服务端返回的报表结构无效' : 'The report response has an invalid shape');
       }
       dataRef.current = data; dataKeyRef.current = key;
-      setReportData(data); setReportDataStale(false); setCurrentPage(1);
+      setReportData(data); setReportDataStale(false); if (!same) setCurrentPage(1);
     } catch (err: any) {
       if (seq !== reqSeqRef.current || err?.name === 'AbortError') return;
       if (err?.status === 401 || err?.status === 403) { dataRef.current = null; dataKeyRef.current = null; setReportData(null); setReportDataStale(false); }
@@ -216,10 +221,43 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
     }
   }, [activeTab, filters, zh]);
 
+  const applyKeyword = (keyword: string) => {
+    window.clearTimeout(searchTimer.current);
+    setSearchPending(false);
+    setFilters(previous => ({ ...previous, keyword }));
+  };
+
+  const queueKeyword = (keyword: string) => {
+    if (!keyword) return applyKeyword('');
+    window.clearTimeout(searchTimer.current);
+    setSearchPending(true);
+    searchTimer.current = window.setTimeout(() => applyKeyword(keyword), 250);
+  };
+
+  const clearFilters = () => {
+    window.clearTimeout(searchTimer.current);
+    if (searchInput.current) searchInput.current.value = '';
+    setSearchPending(false);
+    setFilters(INITIAL_FILTERS);
+  };
+
+  useEffect(() => () => window.clearTimeout(searchTimer.current), []);
   useEffect(() => {
+    if (searchPending) {
+      setLoading(true); setRefreshing(false); setErrorMessage(null);
+      return;
+    }
     void fetchData();
-    return () => { reqSeqRef.current += 1; abortRef.current?.abort(); abortRef.current = null; };
-  }, [fetchData]);
+    return () => {
+      reqSeqRef.current += 1;
+      abortRef.current?.abort();
+      abortRef.current = null;
+    };
+  }, [fetchData, searchPending]);
+
+  useEffect(() => {
+    if (currentData) setCurrentPage(page => Math.min(page, Math.max(1, Math.ceil(currentData.items.length / pageSize))));
+  }, [currentData, pageSize]);
 
   const openEditProbe = async (item: any) => {
     const fb: OutboundProbeRecord = {
@@ -242,8 +280,10 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
           setProbeModalOpen(true); return;
         }
       }
-    } catch { /* fall back to row summary */ }
-    setEditingProbe(fb); setProbeModalOpen(true);
+      throw new Error('Missing probe configuration');
+    } catch {
+      setErrorMessage(zh ? '读取探针配置失败，请刷新后重试' : 'Failed to load probe configuration. Refresh and try again.');
+    }
   };
 
   const deleteProbe = async (item: any) => {
@@ -293,7 +333,7 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
     });
   }, [currentData?.items, sortKey, sortOrder]);
   const paginatedItems = useMemo(() => items.slice((currentPage - 1) * pageSize, currentPage * pageSize), [items, currentPage, pageSize]);
-  const reportExportData = useMemo(() => buildMonitoringReportExportData(items, activeTab, language, currentData?.summary || {}), [items, activeTab, language, currentData?.summary]);
+  const reportExportData = () => buildMonitoringReportExportData(items, activeTab, language, currentData?.summary || {});
   const options = currentData?.options || { vendors: [], sites: [], roles: [], isps: [] };
   const s = currentData?.summary || {};
   const summaryQ = normQ(currentData?.data_source_status || s.sample_quality, 'UNKNOWN');
@@ -387,7 +427,7 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
                 <Layers size={13} /><ChevronDown size={13} />
               </button>
               {showFullExportMenu && (
-                <div className="absolute right-0 top-full mt-1.5 w-64 rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 shadow-xl p-2 z-50 animate-in fade-in">
+                <div className="absolute right-0 top-full mt-1.5 w-64 max-w-[calc(100vw-2rem)] rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 shadow-xl p-2 z-50 animate-in fade-in">
                   <div className="text-[11px] font-bold text-slate-400 dark:text-zinc-400 px-2 py-1 uppercase tracking-wider">{zh ? '官方权威多工作表导出' : 'Authoritative Multi-Sheet'}</div>
                   <button type="button" onClick={() => void handleExport('xlsx')} className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-xs font-medium text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-zinc-800 text-left cursor-pointer">
                     <span className="flex items-center gap-2"><FileSpreadsheet size={14} className="text-emerald-600" /><span>{zh ? '导出全量多工作表 Excel' : 'Full Multi-Sheet XLSX'}</span></span>
@@ -406,9 +446,9 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
 
         <div className="rounded-3xl border border-slate-200/90 dark:border-zinc-800/90 bg-white dark:bg-zinc-900 p-4 shadow-2xs space-y-3">
           <div className="flex flex-wrap items-center gap-2.5">
-            <div className="relative flex-1 min-w-[220px]">
+            <div className="relative flex-1 min-w-0 sm:min-w-[220px]">
               <Search size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-              <input type="search" value={filters.keyword} onChange={(e) => setFilters({ ...filters, keyword: e.target.value })} onKeyDown={(e) => e.key === 'Enter' && void fetchData()} placeholder={tabMeta.search} className="w-full rounded-2xl border border-slate-200 dark:border-zinc-700 bg-slate-50/50 dark:bg-zinc-800/50 pl-9 pr-4 py-2 text-xs text-slate-900 dark:text-zinc-100 placeholder-slate-400 focus:border-cyan-500 focus:outline-hidden focus:ring-2 focus:ring-cyan-500/20 transition-all" />
+              <input type="search" ref={searchInput} defaultValue={filters.keyword} onChange={(e) => queueKeyword(e.currentTarget.value)} onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && applyKeyword(e.currentTarget.value)} placeholder={tabMeta.search} className="w-full rounded-2xl border border-slate-200 dark:border-zinc-700 bg-slate-50/50 dark:bg-zinc-800/50 pl-9 pr-4 py-2 text-xs text-slate-900 dark:text-zinc-100 placeholder-slate-400 focus:border-cyan-500 focus:outline-hidden focus:ring-2 focus:ring-cyan-500/20 transition-all" />
             </div>
             {activeTab === 'interfaces' && (
               <>
@@ -430,8 +470,8 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
               {activeAdvCount > 0 && <span className="flex h-4 w-4 items-center justify-center rounded-full bg-cyan-600 text-[10px] text-white font-black">{activeAdvCount}</span>}
               {showAdvanced ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
             </button>
-            {(activeAdvCount > 0 || filters.keyword) && (
-              <button type="button" onClick={() => setFilters(INITIAL_FILTERS)} className="inline-flex items-center gap-1 rounded-2xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 py-2 text-xs text-slate-500 dark:text-zinc-400 hover:text-slate-800 dark:hover:text-zinc-200 transition-colors cursor-pointer" title={zh ? '重置清空所有筛选条件' : 'Clear all filters'}>
+            {(activeAdvCount > 0 || searchPending || filters.keyword) && (
+              <button type="button" onClick={clearFilters} className="inline-flex items-center gap-1 rounded-2xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 py-2 text-xs text-slate-500 dark:text-zinc-400 hover:text-slate-800 dark:hover:text-zinc-200 transition-colors cursor-pointer" title={zh ? '重置清空所有筛选条件' : 'Clear all filters'}>
                 <RotateCcw size={12} /><span>{zh ? '清空' : 'Reset'}</span>
               </button>
             )}
@@ -484,7 +524,7 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
               <span className="font-bold text-slate-900 dark:text-zinc-100">{tabMeta.table}</span><span className="text-slate-400">|</span><span>{zh ? `共找到 ${items.length} 条记录` : `${items.length} records found`}</span>
             </div>
           </div>
-          <div className="overflow-x-auto min-h-[300px]">
+          <div className="nx-scroll-hint-x overflow-x-auto min-h-[300px]">
             {loading ? (
               <div className="flex flex-col items-center justify-center py-24 text-slate-400 gap-3"><RefreshCw size={24} className="animate-spin text-cyan-600" /><span className="text-xs font-semibold">{zh ? '正在加载最新时序与CMDB元数据…' : 'Loading live telemetry and CMDB metadata…'}</span></div>
             ) : paginatedItems.length === 0 ? (
@@ -492,10 +532,10 @@ export const MonitoringReportsPage: React.FC<MonitoringReportsPageProps> = ({ la
                 <Filter size={32} className="text-slate-300 dark:text-zinc-700 stroke-1" />
                 <div className="text-sm font-bold text-slate-700 dark:text-zinc-300">{currentData?.scope_restricted ? (zh ? '当前授权范围内没有匹配记录' : 'No matching records in your authorized scope') : (zh ? '未检索到匹配的监控数据' : 'No matching records found')}</div>
                 <p className="text-xs text-slate-400 max-w-sm">{currentData?.scope_restricted ? (zh ? '结果仅包含当前账号可访问的站点和设备组。' : 'Results are limited to sites and device groups available to your account.') : (zh ? '请尝试调整搜索关键词、扩大厂商/站点筛选范围或清空筛选条件' : 'Try modifying search keywords or clearing advanced filter options')}</p>
-                {(activeAdvCount > 0 || filters.keyword) && <button onClick={() => setFilters(INITIAL_FILTERS)} className="mt-2 text-xs font-bold text-cyan-600 hover:text-cyan-700 underline cursor-pointer">{zh ? '立即清空所有筛选' : 'Clear all filters'}</button>}
+                {(activeAdvCount > 0 || searchPending || filters.keyword) && <button onClick={clearFilters} className="mt-2 text-xs font-bold text-cyan-600 hover:text-cyan-700 underline cursor-pointer">{zh ? '立即清空所有筛选' : 'Clear all filters'}</button>}
               </div>
             ) : (
-              <DataTable unstyled exportConfig={{ filename: 'monitoring-report-results', language: zh ? 'zh' : 'en', disabled: loading || Boolean(downloadingKey) || items.length === 0, exportData: reportExportData }} className={`${activeTab === 'outbound' ? 'min-w-[1760px]' : 'min-w-[1180px]'} w-full text-left text-xs border-collapse`}>
+              <DataTable unstyled stickyFirstColumn exportConfig={{ filename: 'monitoring-report-results', language: zh ? 'zh' : 'en', disabled: loading || Boolean(downloadingKey) || items.length === 0, exportData: reportExportData }} className={`${activeTab === 'outbound' ? 'min-w-[1760px]' : 'min-w-[1180px]'} w-full text-left text-xs border-collapse`}>
                 <thead>
                   <tr className="border-b border-slate-200 dark:border-zinc-800 bg-slate-100/70 dark:bg-zinc-800/60 text-slate-600 dark:text-zinc-300 font-bold">
                     {activeTab === 'interfaces' && (

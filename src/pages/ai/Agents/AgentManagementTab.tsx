@@ -8,6 +8,8 @@ import { Panel, PanelHeader } from '../../../components/ui/Panel';
 import { StatusBadge, type StatusTone } from '../../../components/ui/StatusBadge';
 import { SummaryBar } from '../../../components/ui/SummaryBar';
 import { EmptyState } from '../../../components/ui/EmptyState';
+import { useIsMobile } from '../../../hooks/useIsMobile';
+import { MobileCard, MobileCardList } from '../../../components/ui/MobileCardList';
 import { cn } from '../../../lib/cn';
 
 const statusTone = (status?: string): StatusTone => {
@@ -28,6 +30,7 @@ const riskTone = (risk?: string): StatusTone => {
 const fieldInputClass = 'h-9 min-w-0 flex-1 rounded-lg border border-line bg-surface px-3 text-sm text-fg outline-none transition-colors placeholder:text-fg-subtle focus:border-accent focus:ring-2 focus:ring-accent/20';
 
 export const AgentManagementTab: React.FC = () => {
+  const isMobile = useIsMobile();
   const { showToast } = useCoreApp();
   const [agents, setAgents] = useState<RegisteredAgent[]>([]);
   const [selectedAgentCode, setSelectedAgentCode] = useState('troubleshooting_agent');
@@ -145,10 +148,25 @@ export const AgentManagementTab: React.FC = () => {
           <div role="status" className="px-4 py-8 text-center text-sm text-fg-muted">加载中...</div>
         ) : tools.length === 0 ? (
           <EmptyState icon={Wrench} title="暂无已注册工具" description="工具注册表为空，Agent 无法调用任何诊断工具。" className="m-4" />
+        ) : isMobile ? (
+          <div className="p-3">
+            <MobileCardList>
+              {tools.map((t) => (
+                <MobileCard
+                  key={t.name}
+                  title={t.display_name}
+                  subtitle={<span className="font-mono">{t.name}</span>}
+                  badge={<StatusBadge tone={riskTone(t.risk_level)} mono>{t.risk_level}</StatusBadge>}
+                >
+                  {t.description && <p className="break-words text-xs leading-5 text-fg-muted">{t.description}</p>}
+                </MobileCard>
+              ))}
+            </MobileCardList>
+          </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full">
-              <thead> <tr> <th scope="col">工具</th> <th scope="col">标识</th> <th scope="col">说明</th> <th scope="col">风险等级</th> </tr> </thead>
+              <thead><tr><th scope="col">工具</th><th scope="col">标识</th><th scope="col">说明</th><th scope="col">风险等级</th></tr></thead>
               <tbody>
                 {tools.map((t) => (
                   <tr key={t.name}>
@@ -175,6 +193,7 @@ export const AgentManagementTab: React.FC = () => {
               type="submit"
               variant="primary"
               size="md"
+              className="min-h-[40px] justify-center sm:min-h-0"
               icon={running ? RefreshCw : Play}
               iconClassName={running ? 'animate-spin motion-reduce:animate-none' : undefined}
               disabled={running || !question.trim()}

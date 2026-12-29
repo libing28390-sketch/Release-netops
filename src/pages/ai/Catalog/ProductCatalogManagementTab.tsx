@@ -19,6 +19,8 @@ import Pagination from '../../../components/Pagination';
 import { useCoreApp } from '../../../contexts/AppDomainContext';
 import { useEscapeClose } from '../../../hooks/useEscapeClose';
 import { useFocusTrap } from '../../../hooks/useFocusTrap';
+import { useIsMobile } from '../../../hooks/useIsMobile';
+import { MobileCard, MobileCardField, MobileCardList } from '../../../components/ui/MobileCardList';
 import { aiAdminText } from '../../../i18n/aiAdmin';
 import { fetchAllPaginatedItems } from '../../../utils/pagination';
 
@@ -87,6 +89,7 @@ const HIERARCHY_ACTIVE = 'bg-accent-subtle font-medium text-accent';
 const HIERARCHY_IDLE = 'text-fg hover:bg-surface-muted';
 
 export const ProductCatalogManagementTab: React.FC = () => {
+  const isMobile = useIsMobile();
   const { language, showToast, currentUser } = useCoreApp();
   const tx = (key: string, variables?: TextVariables) => aiAdminText(key, language, variables);
   const copy = catalogCopy(language);
@@ -433,7 +436,7 @@ export const ProductCatalogManagementTab: React.FC = () => {
         </div>
         <div className="space-y-3 p-4">
           <form onSubmit={applySearch} className="flex flex-wrap gap-2">
-            <div className="relative min-w-[260px] flex-1">
+            <div className="relative w-full min-w-0 flex-1 sm:w-auto sm:min-w-[260px]">
               <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-fg-subtle" aria-hidden="true" />
               <input type="search" value={searchText} onChange={(event) => setSearchText(event.target.value)} placeholder={panel === 'models' ? tx('ai.catalog.filter.searchModels') : tx('ai.catalog.filter.searchAliases')} className={`${INPUT_CLASS} pl-9`} />
             </div>
@@ -460,9 +463,34 @@ export const ProductCatalogManagementTab: React.FC = () => {
             <div role="status" className="flex items-center justify-center gap-2 p-10 text-[13px] text-fg-muted"><Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />{tx('ai.common.loading')}</div>
           ) : total === 0 && models.length === 0 ? (
             <EmptyState icon={Database} title={copy.emptyModelsTitle} description={copy.emptyModelsBody} className="m-4" />
+          ) : isMobile ? (
+            <div className="p-3">
+              <MobileCardList>
+                {models.map((item) => (
+                  <MobileCard
+                    key={item.product_model_id}
+                    title={item.model_code}
+                    subtitle={`${item.vendor_name} · ${item.family_name} / ${item.series_name}`}
+                    badge={<StatusBadge tone={statusTone(item.status)} dot>{catalogLabel(tx, CATALOG_STATUS_LABELS, item.status)}</StatusBadge>}
+                    actions={canManageCatalog && item.mutable ? (
+                      <>
+                        <ActionIconButton icon={Pencil} size="sm" className="min-h-[40px] min-w-[40px]" label={`${tx('ai.catalog.master.edit')} ${item.display_name}`} tooltip={tx('ai.catalog.master.edit')} variant="accent" onClick={() => openEditCatalogModel(item)} />
+                        {item.status !== 'deleted' && <ActionIconButton icon={Trash2} size="sm" className="min-h-[40px] min-w-[40px]" label={`${tx('ai.catalog.master.archive')} ${item.display_name}`} tooltip={tx('ai.catalog.master.archive')} variant="danger" onClick={() => void archiveCatalogModel(item)} />}
+                      </>
+                    ) : undefined}
+                  >
+                    <MobileCardField label={tx('ai.catalog.editor.familyCode')} value={<span className="font-mono text-[11px]">{item.family_code}</span>} />
+                    <MobileCardField label={tx('ai.catalog.editor.seriesCode')} value={<span className="font-mono text-[11px]">{item.series_code}</span>} />
+                    <MobileCardField label={language === 'zh' ? 'OS 系列' : 'OS Family'} value={scopeValue(item, 'os_family', tx('ai.common.na'))} />
+                    <MobileCardField label={tx('ai.catalog.editor.softwareVersion')} value={scopeValue(item, 'primary_version', tx('ai.common.na'))} />
+                    <MobileCardField label={language === 'zh' ? '审核状态' : 'Review Status'} value={catalogLabel(tx, CATALOG_STATUS_LABELS, item.review_status)} />
+                  </MobileCard>
+                ))}
+              </MobileCardList>
+            </div>
           ) : (
-            <div className="overflow-x-auto">
-              <DataTable unstyled exportConfig={{ filename: 'product-model-catalog', language, disabled: total === 0, exportData: exportCatalogModels }} className="nx-data-table min-w-full text-left">
+            <div className="nx-scroll-hint-x overflow-x-auto">
+              <DataTable unstyled stickyFirstColumn exportConfig={{ filename: 'product-model-catalog', language, disabled: total === 0, exportData: exportCatalogModels }} className="nx-data-table min-w-full text-left">
                 <thead><tr>
                   <th>{tx('ai.catalog.filter.vendor')}</th><th>{tx('ai.catalog.editor.familyName')}</th><th>{tx('ai.catalog.editor.familyCode')}</th>
                   <th>{tx('ai.catalog.editor.seriesName')}</th><th>{tx('ai.catalog.editor.seriesCode')}</th><th>{tx('ai.catalog.editor.modelCode')}</th>
@@ -497,9 +525,30 @@ export const ProductCatalogManagementTab: React.FC = () => {
             <div role="status" className="flex items-center justify-center gap-2 p-10 text-[13px] text-fg-muted"><Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />{tx('ai.common.loading')}</div>
           ) : total === 0 && aliases.length === 0 ? (
             <EmptyState icon={Tag} title={copy.emptyAliasesTitle} description={copy.emptyAliasesBody} className="m-4" />
+          ) : isMobile ? (
+            <div className="p-3">
+              <MobileCardList>
+                {aliases.map((item) => (
+                  <MobileCard
+                    key={item.id}
+                    title={item.alias}
+                    subtitle={<span className="font-mono">{item.normalized_alias}</span>}
+                    badge={<StatusBadge tone={statusTone(item.conflict_status)} dot>{catalogLabel(tx, CATALOG_STATUS_LABELS, item.conflict_status)}</StatusBadge>}
+                    actions={(
+                      <ActionIconButton icon={Search} size="sm" className="min-h-[40px] min-w-[40px]" label={tx('ai.catalog.alias.useForResolution')} variant="accent" onClick={() => setQuery(item.alias)} />
+                    )}
+                  >
+                    <MobileCardField label={tx('ai.catalog.alias.kind')} value={<StatusBadge tone="accent">{catalogLabel(tx, KIND_LABELS, item.alias_kind)}</StatusBadge>} />
+                    <MobileCardField label={tx('ai.catalog.alias.target')} value={item.model?.model_code || tx('ai.common.na')} />
+                    <MobileCardField label={tx('ai.catalog.filter.vendor')} value={item.model?.vendor_name || tx('ai.common.na')} />
+                    <MobileCardField label={language === 'zh' ? '种子状态' : 'Seed Status'} value={catalogLabel(tx, CATALOG_STATUS_LABELS, item.seed_status)} />
+                  </MobileCard>
+                ))}
+              </MobileCardList>
+            </div>
           ) : (
-            <div className="overflow-x-auto">
-              <DataTable unstyled exportConfig={{ filename: 'product-model-aliases', language, disabled: total === 0, exportData: exportCatalogAliases }} className="nx-data-table min-w-full text-left">
+            <div className="nx-scroll-hint-x overflow-x-auto">
+              <DataTable unstyled stickyFirstColumn exportConfig={{ filename: 'product-model-aliases', language, disabled: total === 0, exportData: exportCatalogAliases }} className="nx-data-table min-w-full text-left">
                 <thead><tr>
                   <th>{tx('ai.catalog.alias.alias')}</th><th>{language === 'zh' ? '规范化别名' : 'Normalized Alias'}</th>
                   <th>{tx('ai.catalog.alias.kind')}</th><th>{tx('ai.catalog.alias.target')}</th>
@@ -529,7 +578,7 @@ export const ProductCatalogManagementTab: React.FC = () => {
         />
         <div className="p-4">
           <form onSubmit={(event) => void runResolution(event)} className="flex flex-wrap gap-2">
-            <div className="relative min-w-[240px] flex-1">
+            <div className="relative w-full min-w-0 flex-1 sm:w-auto sm:min-w-[240px]">
               <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-fg-subtle" aria-hidden="true" />
               <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={tx('ai.catalog.resolve.input')} className={`${INPUT_CLASS} pl-9`} />
             </div>
@@ -558,17 +607,17 @@ export const ProductCatalogManagementTab: React.FC = () => {
         </div>
       </Panel>
       {catalogModalOpen && (
-        <div ref={catalogDialogRef} className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" role="dialog" aria-modal="true" aria-labelledby="catalog-model-editor-title" tabIndex={-1}>
-          <div className="flex max-h-[calc(100vh-2rem)] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-line bg-surface shadow-xl">
-            <div className="flex items-start justify-between gap-3 border-b border-line px-5 py-4">
+        <div ref={catalogDialogRef} className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-2 sm:p-4" role="dialog" aria-modal="true" aria-labelledby="catalog-model-editor-title" tabIndex={-1}>
+          <div className="flex max-h-[92dvh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-line bg-surface shadow-xl">
+            <div className="flex items-start justify-between gap-3 border-b border-line px-4 py-3.5 sm:px-5 sm:py-4">
               <div className="min-w-0">
                 <div className="text-xs font-medium text-fg-muted">{tx(editingModel ? 'ai.catalog.editor.editEyebrow' : 'ai.catalog.editor.addEyebrow')}</div>
                 <h3 id="catalog-model-editor-title" className="mt-1 truncate text-lg font-semibold text-fg">{editingModel ? editingModel.display_name : tx('ai.catalog.editor.title')}</h3>
                 <p className="mt-1 text-[13px] text-fg-muted">{tx('ai.catalog.editor.body')}</p>
               </div>
-              <button type="button" onClick={() => setCatalogModalOpen(false)} aria-label={tx('ai.catalog.editor.close')} className="rounded-md p-1.5 text-fg-subtle hover:bg-surface-muted hover:text-fg"><X className="h-5 w-5" aria-hidden="true" /></button>
+              <button type="button" onClick={() => setCatalogModalOpen(false)} aria-label={tx('ai.catalog.editor.close')} className="flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center rounded-md text-fg-subtle hover:bg-surface-muted hover:text-fg sm:min-h-0 sm:min-w-0 sm:p-1.5"><X className="h-5 w-5" aria-hidden="true" /></button>
             </div>
-            <form onSubmit={submitCatalogModel} className="min-h-0 overflow-y-auto px-5 py-5">
+            <form onSubmit={submitCatalogModel} className="min-h-0 overflow-y-auto px-4 pt-4 pb-[calc(1rem+var(--safe-bottom))] sm:px-5 sm:py-5">
               <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                 {([['vendor_code', 'ai.catalog.editor.vendorCode'], ['vendor_name', 'ai.catalog.editor.vendorName'], ['family_code', 'ai.catalog.editor.familyCode'], ['family_name', 'ai.catalog.editor.familyName'], ['series_code', 'ai.catalog.editor.seriesCode'], ['series_name', 'ai.catalog.editor.seriesName'], ['model_code', 'ai.catalog.editor.modelCode'], ['display_name', 'ai.catalog.editor.displayName']] as const).map(([key, labelKey]) => (
                   <label key={key} className={FIELD_LABEL_CLASS}>
@@ -581,9 +630,9 @@ export const ProductCatalogManagementTab: React.FC = () => {
                 <label className={`${FIELD_LABEL_CLASS} sm:col-span-2 lg:col-span-3`}>{tx('ai.catalog.editor.description')}<textarea rows={2} value={catalogForm.description} onChange={(event) => setCatalogForm((current) => ({ ...current, description: event.target.value }))} className={`mt-1.5 ${INPUT_CLASS}`} /></label>
                 <label className={`${FIELD_LABEL_CLASS} sm:col-span-2 lg:col-span-3`}>{tx(editingModel ? 'ai.catalog.editor.reason' : 'ai.catalog.editor.reasonOptional')}<textarea required={Boolean(editingModel)} rows={2} value={catalogForm.change_reason} onChange={(event) => setCatalogForm((current) => ({ ...current, change_reason: event.target.value }))} placeholder={tx('ai.catalog.editor.reasonPlaceholder')} className={`mt-1.5 ${INPUT_CLASS}`} /></label>
               </div>
-              <div className="mt-5 flex justify-end gap-2 border-t border-line pt-4">
-                <button type="button" onClick={() => setCatalogModalOpen(false)} className={SECONDARY_BUTTON}>{tx('ai.catalog.editor.cancel')}</button>
-                <button type="submit" disabled={catalogSubmitting} className={PRIMARY_BUTTON}>{catalogSubmitting && <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />}{catalogSubmitting ? tx('ai.catalog.editor.saving') : editingModel ? tx('ai.catalog.editor.save') : tx('ai.catalog.editor.create')}</button>
+              <div className="mt-5 flex flex-col-reverse gap-2 border-t border-line pt-4 sm:flex-row sm:justify-end">
+                <button type="button" onClick={() => setCatalogModalOpen(false)} className={`${SECONDARY_BUTTON} min-h-[40px] justify-center sm:min-h-0`}>{tx('ai.catalog.editor.cancel')}</button>
+                <button type="submit" disabled={catalogSubmitting} className={`${PRIMARY_BUTTON} min-h-[40px] justify-center sm:min-h-0`}>{catalogSubmitting && <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />}{catalogSubmitting ? tx('ai.catalog.editor.saving') : editingModel ? tx('ai.catalog.editor.save') : tx('ai.catalog.editor.create')}</button>
               </div>
             </form>
           </div>

@@ -207,7 +207,7 @@ const GrafanaDashboardPage: React.FC<GrafanaDashboardPageProps> = ({ language })
   useEffect(() => {
     if (selectedDashboard !== 'nexora-network-outbound') return undefined;
     captureOutboundDashboardVariables();
-    const interval = window.setInterval(captureOutboundDashboardVariables, 400);
+    const interval = window.setInterval(() => { if (!document.hidden) captureOutboundDashboardVariables(); }, 400);
     return () => window.clearInterval(interval);
   }, [selectedDashboard, captureOutboundDashboardVariables]);
   // Sync theme with Nexora's top-level data-theme attribute

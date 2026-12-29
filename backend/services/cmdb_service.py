@@ -290,9 +290,7 @@ def _distinct_interface_counts(conn, *, device_ids: list[str] | set[str] | tuple
         scoped = sorted({str(d or '').strip() for d in device_ids if str(d or '').strip()})
         if not scoped: return {}
     sql = f"SELECT DISTINCT device_id, interface_name FROM interfaces WHERE device_id IN ({_ph(scoped)})" if scoped is not None else "SELECT DISTINCT device_id, interface_name FROM interfaces"
-    rows = _run_optional_query(conn, sql, tuple(scoped) if scoped is not None else (), savepoint="_nexora_cmdb_icnt")
-    if rows is None:
-        return {}
+    rows = conn.execute(sql, tuple(scoped or ())).fetchall()
     identities: dict[str, set[str]] = {}
     for row in rows:
         did = str((row['device_id'] if hasattr(row, 'keys') else row[0]) or '').strip()
@@ -312,6 +310,24 @@ def _build_device_asset_scope_sql(*, tenant_id: str | None = None, site_ids: tup
         clauses.append(f"COALESCE(NULLIF({site_alias}.tenant_id, ''), NULLIF({device_alias}.tenant_id, '')) = ?"); params.append(tenant_id)
     return clauses, params
 
+ONLINE_STATUS_SQL = "COALESCE(NULLIF(BTRIM(d.status), ''), 'pending')"
+
+
+def device_link_counts(conn, device_ids: list[str]) -> dict[str, int]:
+    if not device_ids:
+        return {}
+    # Each link contributes once per endpoint, including self-loops.
+    rows = conn.execute("""
+        SELECT endpoint, COUNT(*) AS cnt FROM (
+            SELECT source_device_id AS endpoint FROM topology_links WHERE source_device_id = ANY(?)
+            UNION ALL
+            SELECT target_device_id FROM topology_links WHERE target_device_id = ANY(?)
+                AND target_device_id IS DISTINCT FROM source_device_id
+        ) endpoints GROUP BY endpoint
+    """, (device_ids, device_ids)).fetchall()
+    return {row['endpoint']: int(row['cnt']) for row in rows}
+
+
 def list_cmdb_devices(conn, *, tenant_id: str | None = None, site_ids: tuple[str, ...] | None = None, device_group_ids: tuple[str, ...] | None = None) -> list[dict]:
     pa_cols, d_cols = _table_columns(conn, 'physical_assets'), _table_columns(conn, 'devices')
     first_ne = lambda srcs: "COALESCE(" + ", ".join([*(f"NULLIF(BTRIM({s}), '')" for s in srcs), "''"]) + ")"
@@ -322,7 +338,7 @@ def list_cmdb_devices(conn, *, tenant_id: str | None = None, site_ids: tuple[str
     scope_clauses, scope_params = _build_device_asset_scope_sql(tenant_id=tenant_id, site_ids=site_ids, device_group_ids=device_group_ids)
     where_sql = f"WHERE {' AND '.join(scope_clauses)}" if scope_clauses else ""
     rows = conn.execute(
-        f"SELECT d.id, d.hostname, d.ip_address, d.platform, d.status, d.role, d.site, d.vendor, d.lifecycle_status, d.asset_id, {asset_type_expr} AS _cmdb_asset_type, {first_ne(cat_srcs)} AS _cmdb_device_category, {first_ne(plat_srcs)} AS _cmdb_platform, {first_ne(role_srcs)} AS _cmdb_role, pa.asset_tag, pa.serial_number, COALESCE({_SITE_PA_D}, '') AS site_id, s.site_code, s.site_name, s.country AS site_country, s.state_province AS site_state_province, s.city AS site_city, s.district AS site_district, COALESCE(NULLIF(r.id, ''), NULLIF(r_legacy.id, ''), '') AS cmdb_rack_id, COALESCE(NULLIF(r.rack_code, ''), NULLIF(r_legacy.rack_code, ''), '') AS rack_code, COALESCE(NULLIF(r.rack_name, ''), NULLIF(r_legacy.rack_name, ''), NULLIF(r_legacy.name, ''), '') AS rack_name, COALESCE(NULLIF(r.floor, ''), NULLIF(r_legacy.floor, ''), '') AS rack_floor, COALESCE(NULLIF(r.room, ''), NULLIF(r_legacy.room, ''), '') AS rack_room, COALESCE(NULLIF(r.row, ''), NULLIF(r_legacy.row, ''), '') AS rack_row, pa.rack, pa.rack_unit, pa.management_ip, pa.business_ip, pa.lifecycle_status AS asset_lifecycle_status, 0 AS interface_count, (SELECT COUNT(*) FROM ip_addresses ip WHERE ip.device_id = d.id) AS ip_count, (SELECT COUNT(*) FROM topology_links tl WHERE tl.source_device_id = d.id OR tl.target_device_id = d.id) AS link_count FROM devices d LEFT JOIN physical_assets pa ON pa.id = d.asset_id LEFT JOIN sites s ON s.id = {_SITE_PA_D} LEFT JOIN rack_devices rd ON rd.id = (SELECT MIN(rd_pick.id) FROM rack_devices rd_pick WHERE rd_pick.asset_id = pa.id AND COALESCE(NULLIF(TRIM(rd_pick.stack_member_id), ''), '') = '' HAVING COUNT(*) = 1) LEFT JOIN racks r ON r.id = COALESCE(NULLIF(d.rack_id, ''), NULLIF(rd.rack_id, '')) LEFT JOIN racks r_legacy ON r_legacy.id = (SELECT MIN(legacy_rack.id) FROM racks legacy_rack WHERE NULLIF(pa.rack, '') IS NOT NULL AND legacy_rack.site_id = {_SITE_PA_D} AND (legacy_rack.rack_code = pa.rack OR legacy_rack.rack_name = pa.rack OR legacy_rack.name = pa.rack) HAVING COUNT(*) = 1) {where_sql} ORDER BY COALESCE(d.hostname, ''), COALESCE(d.ip_address, '')",
+        f"SELECT d.id, d.hostname, d.ip_address, d.platform, d.status, d.role, d.site, d.vendor, d.lifecycle_status, d.asset_id, {asset_type_expr} AS _cmdb_asset_type, {first_ne(cat_srcs)} AS _cmdb_device_category, {first_ne(plat_srcs)} AS _cmdb_platform, {first_ne(role_srcs)} AS _cmdb_role, pa.asset_tag, pa.serial_number, COALESCE({_SITE_PA_D}, '') AS site_id, s.site_code, s.site_name, s.country AS site_country, s.state_province AS site_state_province, s.city AS site_city, s.district AS site_district, COALESCE(NULLIF(r.id, ''), NULLIF(r_legacy.id, ''), '') AS cmdb_rack_id, COALESCE(NULLIF(r.rack_code, ''), NULLIF(r_legacy.rack_code, ''), '') AS rack_code, COALESCE(NULLIF(r.rack_name, ''), NULLIF(r_legacy.rack_name, ''), NULLIF(r_legacy.name, ''), '') AS rack_name, COALESCE(NULLIF(r.floor, ''), NULLIF(r_legacy.floor, ''), '') AS rack_floor, COALESCE(NULLIF(r.room, ''), NULLIF(r_legacy.room, ''), '') AS rack_room, COALESCE(NULLIF(r.row, ''), NULLIF(r_legacy.row, ''), '') AS rack_row, pa.rack, pa.rack_unit, pa.management_ip, pa.business_ip, pa.lifecycle_status AS asset_lifecycle_status, 0 AS interface_count, 0 AS ip_count, 0 AS link_count FROM devices d LEFT JOIN physical_assets pa ON pa.id = d.asset_id LEFT JOIN sites s ON s.id = {_SITE_PA_D} LEFT JOIN rack_devices rd ON rd.id = (SELECT MIN(rd_pick.id) FROM rack_devices rd_pick WHERE rd_pick.asset_id = pa.id AND COALESCE(NULLIF(TRIM(rd_pick.stack_member_id), ''), '') = '' HAVING COUNT(*) = 1) LEFT JOIN racks r ON r.id = COALESCE(NULLIF(d.rack_id, ''), NULLIF(rd.rack_id, '')) LEFT JOIN racks r_legacy ON r_legacy.id = (SELECT MIN(legacy_rack.id) FROM racks legacy_rack WHERE NULLIF(pa.rack, '') IS NOT NULL AND legacy_rack.site_id = {_SITE_PA_D} AND (legacy_rack.rack_code = pa.rack OR legacy_rack.rack_name = pa.rack OR legacy_rack.name = pa.rack) HAVING COUNT(*) = 1) {where_sql} ORDER BY COALESCE(d.hostname, ''), COALESCE(d.ip_address, '')",
         tuple(scope_params),
     ).fetchall()
     from services.device_classification_service import is_server_device
@@ -333,9 +349,16 @@ def list_cmdb_devices(conn, *, tenant_id: str | None = None, site_ids: tuple[str
             continue
         if not is_server_device({'device_category': item.pop('_cmdb_device_category', ''), 'platform': item.pop('_cmdb_platform', ''), 'role': item.pop('_cmdb_role', '')}):
             items.append(item)
-    counts = _distinct_interface_counts(conn, device_ids=[str(i['id']) for i in items if i.get('id')])
+    ids = [str(i['id']) for i in items if i.get('id')]
+    counts = _distinct_interface_counts(conn, device_ids=ids)
+    links = device_link_counts(conn, ids)
+    ips = {r['device_id']: int(r['cnt']) for r in conn.execute(
+        "SELECT device_id, COUNT(*) AS cnt FROM ip_addresses WHERE device_id = ANY(?) GROUP BY device_id",
+        (ids,),
+    ).fetchall()} if ids else {}
     for item in items:
-        item['interface_count'] = counts.get(str(item.get('id') or ''), 0)
+        did = str(item['id'])
+        item.update(interface_count=counts.get(did, 0), ip_count=ips.get(did, 0), link_count=links.get(did, 0))
     return items
 
 def list_resource_search(conn, *, q: str = '', search_field: str = 'all', search_mode: str = 'fuzzy', site_id: str = '', asset_type: str = 'all', device_category: str = '', device_role: str = '', vendor: str = '', platform: str = '', status: str = 'all', lifecycle_status: str = 'all', tag_ids: list[str] | None = None, tag_match_all: bool = True, page: int = 1, page_size: int = 50, tenant_id: str | None = None, site_ids: tuple[str, ...] | None = None, device_group_ids: tuple[str, ...] | None = None) -> dict:
@@ -348,7 +371,7 @@ def list_resource_search(conn, *, q: str = '', search_field: str = 'all', search
         'site': f"COALESCE({_SITE_PA_D}, '')", 'category': "COALESCE(NULLIF(pa.device_category, ''), NULLIF(d.device_category, ''), '')",
         'role': "COALESCE(NULLIF(BTRIM(pa.device_role), ''), NULLIF(BTRIM(d.role), ''), '')",
         'lifecycle': "COALESCE(NULLIF(pa.lifecycle_status, ''), NULLIF(d.lifecycle_status, ''), '')",
-        'online': "COALESCE(NULLIF(d.status, ''), CASE WHEN pa.status = 'active' THEN 'online' WHEN pa.status IN ('inactive', 'maintenance', 'decommissioned') THEN 'offline' ELSE 'pending' END)",
+        'online': ONLINE_STATUS_SQL,
     }
     field_map = {k: [exprs[k]] for k in ('hostname', 'asset_tag', 'serial_number', 'management_ip', 'business_ip', 'vendor', 'model', 'platform')}
     field_map['ip'] = [exprs['management_ip'], exprs['business_ip']]

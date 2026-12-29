@@ -20,6 +20,8 @@ import { fetchAssetImportJob, getAssetImportJobBatchId, type AssetImportJob } fr
 import { useSystem } from '../../hooks/useSystem';
 import { useEscapeClose } from '../../hooks/useEscapeClose';
 import { useFocusTrap } from '../../hooks/useFocusTrap';
+import { useIsMobile } from '../../hooks/useIsMobile';
+import { MobileCard, MobileCardField, MobileCardList } from '../../components/ui/MobileCardList';
 import { formatTerminalAgentError, getLocalTerminalConfig, launchTerminalAgent, TERMINAL_APP_LABELS } from '../../utils/localTerminal';
 import DeviceMfaModal from '../AccessCenterTab/components/DeviceMfaModal';
 import { useInventoryStore } from '../../store/inventoryStore';
@@ -60,6 +62,32 @@ type BatchSnmpSyncResult = {
 };
 type AssetColumnKey = Exclude<AssetExportColumnKey, 'ssh_algorithm_profile'>;
 type AssetLoadIssue = { status: number | null; message: string; permissionDenied: boolean };
+type SyncRow = {
+  device_id: string; row: number; status?: string; hostname_status: string; hostname?: string;
+  model_status: string; model?: string; rack_status?: string;
+};
+
+function ImportSyncResults({ rows, zh, live }: { rows: SyncRow[]; zh: boolean; live: boolean }) {
+  const [limit, setLimit] = useState(25);
+  const [failedOnly, setFailedOnly] = useState(false);
+  const failed = (row: SyncRow) => row.hostname_status !== 'synced' || row.model_status === 'unresolved' || row.rack_status === 'failed';
+  const visible = failedOnly ? rows.filter(failed) : rows;
+  return <details className="rounded-xl border border-slate-200 p-3 text-xs dark:border-zinc-700">
+    <summary className="cursor-pointer font-medium">{live ? (zh ? '最近的 SNMP 同步结果' : 'Recent SNMP results') : (zh ? 'SNMP 同步明细' : 'SNMP results')} ({rows.length})</summary>
+    <label className="my-2 flex items-center gap-2"><input type="checkbox" checked={failedOnly} onChange={e => setFailedOnly(e.target.checked)} />{zh ? '仅看异常' : 'Issues only'}</label>
+    <div className="max-h-60 overflow-auto">
+      {visible.slice(0, limit).map(row => <div key={row.device_id} className={failed(row) ? 'py-1 text-amber-700 dark:text-amber-300' : 'py-1'}>
+        {zh ? `第 ${row.row} 行` : `Row ${row.row}`} · {zh ? '主机名' : 'Hostname'} {row.hostname || (zh ? '未同步' : 'not updated')}
+        {' · '}{zh ? '型号' : 'Model'} {row.model || (row.model_status === 'skipped' ? '—' : (zh ? '未识别' : 'unresolved'))}
+        {row.model_status === 'kept' && (zh ? '（保留原值）' : ' (kept)')}
+        {row.rack_status === 'failed' && (zh ? ' · 机柜同步失败' : ' · rack sync failed')}
+        {row.status && row.status !== 'identified' && ` · ${row.status}`}
+      </div>)}
+      {visible.length > limit && <button type="button" onClick={() => setLimit(n => n + 50)}>{zh ? '查看更多' : 'Show more'}</button>}
+    </div>
+  </details>;
+}
+
 type ImportJobProgress = { batchId: string; status: string; processed: number; total: number };
 type AssetColumnDefinition = { key: AssetColumnKey; zh: string; en: string; width: string };
 type AssetColumnVisibility = Record<AssetColumnKey, boolean>;
@@ -379,6 +407,7 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
   const canDeleteAssets = !readOnlyAssets && (!userRole || userRole === 'Administrator');
   const refreshSharedAssetTotal = useInventoryStore(state => state.fetchAssetsTotal);
   const zh = language === 'zh';
+  const isMobile = useIsMobile();
   const [assets, setAssets] = useState<Asset[]>([]);
   const [sites, setSites] = useState<Array<{ id: string; site_name: string; site_code: string }>>([]);
   const [summary, setSummary] = useState<AssetSummary | null>(null);
@@ -434,6 +463,7 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
   const [rotatingAssetId, setRotatingAssetId] = useState<string | null>(null);
   const [batchTakeoverResults, setBatchTakeoverResults] = useState<BatchTakeoverResult[]>([]);
   const [batchSnmpSyncResults, setBatchSnmpSyncResults] = useState<BatchSnmpSyncResult[]>([]);
+  const [syncRows, setSyncRows] = useState<SyncRow[]>([]);
   const [importJobProgress, setImportJobProgress] = useState<ImportJobProgress | null>(null);
   const [allRacks, setAllRacks] = useState<any[]>([]);
   const [showValidationModal, setShowValidationModal] = useState(false);
@@ -462,7 +492,7 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
   const snmpEnrichmentRefreshActiveRef = React.useRef(false);
   const importJobPollRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const importJobPollTokenRef = React.useRef(0);
-  const importJobRefreshRef = React.useRef<() => Promise<unknown>>(async () => undefined);
+  const importJobRefreshRef = React.useRef<(listOnly?: boolean) => Promise<unknown>>(async () => undefined);
   const rotationPollRef = React.useRef<any>(null);
   const batchTakeoverPollRef = React.useRef<any>(null);
   const visibleAssetColumns = ASSET_COLUMN_DEFS.filter(c => assetColumns[c.key]);
@@ -537,9 +567,11 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
   const fetchSummary = useCallback(async () => {
     const seq = ++summaryFetchSequenceRef.current;
     try {
-      const payload = await apiRequest<AssetSummary>('/api/assets/summary');
+      const request = apiRequest<AssetSummary>('/api/assets/summary');
+      void refreshSharedAssetTotal(undefined, request);
+      const payload = await request;
       if (seq !== summaryFetchSequenceRef.current) return;
-      setSummary(payload); void refreshSharedAssetTotal(); setSummaryError(null);
+      setSummary(payload); setSummaryError(null);
     } catch (error) {
       if (seq === summaryFetchSequenceRef.current) setSummaryError(getAssetLoadIssue(error, language, zh ? '资产概览' : 'asset summary'));
     }
@@ -565,8 +597,17 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
     if (tagFilter.length > 0) params.set('tag_ids', tagFilter.join(','));
     return params;
   }, [debouncedSearch, typeFilter, statusFilter, vendorFilter, dcFilter, deptFilter, deviceCategoryFilter, lifecycleFilter, severityFilter, tagFilter]);
+  const lastAssetQuery = React.useRef('');
   const fetchAssets = useCallback(async ({ silent = false }: { silent?: boolean } = {}) => {
     const seq = ++assetFetchSequenceRef.current;
+    const query = buildAssetParams(page, pageSize).toString();
+    const clearList = () => {
+      setAssets([]);
+      setTotal(0);
+      setSelectedIds(new Set());
+      setAssetsLastLoadedAt(null);
+    };
+    if (lastAssetQuery.current !== query) clearList();
     assetFetchAbortRef.current?.abort();
     const controller = new AbortController();
     assetFetchAbortRef.current = controller;
@@ -574,7 +615,7 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
     setAssetError(null);
     try {
       const payload = await apiRequest<{ items?: unknown; total?: unknown }>(
-        `/api/assets?${buildAssetParams(page, pageSize)}`,
+        `/api/assets?${query}`,
         { signal: controller.signal },
       );
       if (controller.signal.aborted || seq !== assetFetchSequenceRef.current) return;
@@ -586,6 +627,7 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
         setPage(Math.max(1, Math.ceil(nextTotal / pageSize)));
         return;
       }
+      lastAssetQuery.current = query;
       setAssets(nextItems);
       setTotal(nextTotal);
       setAssetsLastLoadedAt(new Date());
@@ -596,13 +638,21 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
       });
     } catch (error) {
       if (controller.signal.aborted || (error instanceof Error && error.name === 'AbortError')) return;
-      if (seq === assetFetchSequenceRef.current) setAssetError(getAssetLoadIssue(error, language, zh ? '资产列表' : 'asset list'));
+      if (seq !== assetFetchSequenceRef.current) return;
+      const issue = getAssetLoadIssue(error, language, zh ? '资产列表' : 'asset list');
+      if (issue.permissionDenied) {
+        clearList();
+        setDrawerAsset(null);
+      }
+      setAssetError(issue);
     } finally {
       if (assetFetchAbortRef.current === controller) assetFetchAbortRef.current = null;
       if (seq === assetFetchSequenceRef.current) setLoading(false);
     }
   }, [buildAssetParams, language, page, pageSize, zh]);
-  useEffect(() => { importJobRefreshRef.current = () => Promise.all([fetchAssets({ silent: true }), fetchSummary()]); }, [fetchAssets, fetchSummary]);
+  useEffect(() => { importJobRefreshRef.current = listOnly => listOnly
+    ? fetchAssets({ silent: true })
+    : Promise.all([fetchAssets({ silent: true }), fetchSummary()]); }, [fetchAssets, fetchSummary]);
   const stopImportJobPolling = useCallback(() => {
     importJobPollTokenRef.current += 1;
     if (importJobPollRef.current) clearTimeout(importJobPollRef.current);
@@ -613,6 +663,8 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
     const token = importJobPollTokenRef.current;
     const startedAt = Date.now();
     let consecutiveErrors = 0;
+    let lastProcessed = 0;
+    setSyncRows([]);
     const isActive = () => token === importJobPollTokenRef.current;
     const finish = () => { importJobPollTokenRef.current += 1; if (importJobPollRef.current) clearTimeout(importJobPollRef.current); importJobPollRef.current = null; setImportJobProgress(null); };
     const refreshList = () => { void importJobRefreshRef.current().catch(() => undefined); };
@@ -641,6 +693,7 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
       }
       if (!isActive()) return;
       consecutiveErrors = 0;
+      if (Array.isArray(job.summary.sync_rows)) setSyncRows(job.summary.sync_rows as SyncRow[]);
       const summaryDetails = formatImportJobSummaryDetails(job.summary);
       if (job.status === 'completed') {
         finish(); refreshList();
@@ -652,6 +705,10 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
         const details = [...(job.error ? [job.error] : []), ...summaryDetails].slice(0, 8);
         setFeedbackMsg({ type: 'warning', text: zh ? `后台识别${job.status === 'interrupted' ? '已中断' : '失败'}：已处理 ${job.processed}/${job.total}，成功 ${job.succeeded} 台，失败 ${job.failed} 台` : `Background identification ${job.status === 'interrupted' ? 'was interrupted' : 'failed'}: ${job.processed}/${job.total} processed, ${job.succeeded} succeeded, ${job.failed} failed`, details: details.length ? details : undefined });
         return;
+      }
+      if (job.processed > lastProcessed && !assetFetchAbortRef.current) {
+        lastProcessed = job.processed;
+        void importJobRefreshRef.current(true).catch(() => undefined);
       }
       setImportJobProgress({ batchId, status: job.status, processed: job.processed, total: job.total });
       schedule();
@@ -1476,7 +1533,7 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
     const langKey = zh ? 'zh' : 'en';
     const onlineStatus = !monitoringAllowed
       ? (a.online_status === 'online' || a.online_status === 'offline' ? 'unmonitored' : (a.online_status || 'unmonitored'))
-      : (a.online_status || (a.status === 'active' ? 'online' : a.status === 'inactive' ? 'offline' : 'pending'));
+      : (a.online_status || 'pending');
     const onlineMeta = onlineStatus === 'online'
       ? { label: zh ? '在线' : 'Online', badge: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300', dot: 'bg-emerald-500' }
       : onlineStatus === 'offline'
@@ -1569,7 +1626,7 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
         title={zh ? '资产管理' : 'Asset Management'}
         subtitle={zh ? '设备台账 · 资产生命周期 · 网络设备导入时通过 SNMP 校准主机名' : 'Device inventory and lifecycle · SNMP hostname sync runs during network device import'}
       />
-      <div ref={assetScrollContainerRef} className="flex-1 overflow-auto p-5 space-y-4">
+      <div ref={assetScrollContainerRef} className="flex-1 overflow-x-hidden overflow-y-auto px-3.5 pt-3.5 pb-[calc(0.875rem+var(--safe-bottom))] space-y-3.5 sm:p-5 sm:space-y-4">
         <input ref={fileInputRef} type="file" accept=".xlsx,.xls,.csv" className="hidden" onChange={handleImport} />
         {([['summary', summaryError, fetchSummary], ['sites', sitesError, fetchSites]] as const).map(([key, issue, retry]) => issue ? (
           <div key={key} role="alert" className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs ${issue.permissionDenied ? 'border-amber-200 bg-amber-50 text-amber-800' : 'border-rose-200 bg-rose-50 text-rose-800'}`}>
@@ -1590,9 +1647,10 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
                 <div className="h-full rounded-full bg-sky-500 transition-[width] duration-300" style={{ width: `${importJobPercent}%` }} />
               </div>
             )}
-            <span className="text-[11px] opacity-80">{zh ? '完成后资产列表将自动刷新，可继续其它操作' : 'The asset list refreshes automatically when finished; you can keep working.'}</span>
+            <span className="text-[11px] opacity-80">{zh ? '有新结果时自动刷新当前页' : 'This page refreshes as results arrive.'}</span>
           </div>
         )}
+        {syncRows.length > 0 && <ImportSyncResults rows={syncRows} zh={zh} live={!!importJobProgress} />}
         {feedbackMsg && (
           <div
             role={importInProgress && feedbackMsg.type === 'info' ? 'status' : 'alert'}
@@ -1693,25 +1751,25 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
             </div>
           </section>
         )}
-        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3.5">
+        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-2.5 sm:gap-3.5">
           {bentoCards.map(c => {
             const isActive = severityFilter === c.filterVal;
             const num = typeof c.value === 'number' ? c.value : 0;
             const pct = summary && totalCount > 0 ? Math.round((num / totalCount) * 100) : 0;
             return (
-              <button key={c.key} type="button" onClick={() => { setSeverityFilter(c.filterVal === 'all' ? 'all' : isActive ? 'all' : c.filterVal); setPage(1); }} className={`group relative rounded-2xl border p-4 text-left transition-all duration-200 bg-white dark:bg-zinc-900/90 shadow-2xs cursor-pointer ${isActive ? `${c.activeBorder} shadow-sm` : 'border-gray-200/70 dark:border-zinc-800/80 hover:border-gray-300 dark:hover:border-zinc-700 hover:shadow-xs'}`}>
+              <button key={c.key} type="button" onClick={() => { setSeverityFilter(c.filterVal === 'all' ? 'all' : isActive ? 'all' : c.filterVal); setPage(1); }} className={`group relative min-w-0 rounded-2xl border p-3 sm:p-4 text-left transition-all duration-200 bg-white dark:bg-zinc-900/90 shadow-2xs cursor-pointer ${isActive ? `${c.activeBorder} shadow-sm` : 'border-gray-200/70 dark:border-zinc-800/80 hover:border-gray-300 dark:hover:border-zinc-700 hover:shadow-xs'}`}>
                 <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="flex items-center gap-1.5">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[9px] font-bold tracking-wider uppercase font-mono ${c.pill}`}>{c.sub}</span>
-                      <span className="text-xs font-semibold text-gray-500 dark:text-zinc-400">{c.label}</span>
+                      <span className="truncate text-xs font-semibold text-gray-500 dark:text-zinc-400">{c.label}</span>
                     </div>
                     <div className="mt-2.5 flex items-baseline gap-2">
-                      <span className="text-2xl font-black tabular-nums tracking-tight font-mono text-gray-900 dark:text-white">{c.value}</span>
+                      <span className="text-xl sm:text-2xl font-black tabular-nums tracking-tight font-mono text-gray-900 dark:text-white">{c.value}</span>
                       {totalCount > 0 && <span className="text-xs font-mono text-gray-400">({pct}%)</span>}
                     </div>
                   </div>
-                  <div className={`flex h-9 w-9 items-center justify-center rounded-xl transition-transform group-hover:scale-105 ${c.iconBg}`}>
+                  <div className={`flex h-8 w-8 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-xl transition-transform group-hover:scale-105 ${c.iconBg}`}>
                     <c.Icon size={18} className={summary && c.value !== 0 && c.pulse ? 'animate-pulse' : ''} />
                   </div>
                 </div>
@@ -1732,40 +1790,42 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
               <button type="button" onClick={() => { void fetchAssets(); }} className="rounded-lg border border-current/20 px-3 py-1.5 font-semibold hover:bg-black/5">{zh ? '重试' : 'Retry'}</button>
             </div>
           )}
-          <div className="border-b border-gray-100 dark:border-zinc-800 px-4 py-2.5">
+          <div className="border-b border-gray-100 dark:border-zinc-800 px-3 py-2.5 sm:px-4">
             <ListToolbar
               className="2xl:flex-nowrap"
-              leadingAction={canWriteAssets ? <button type="button" onClick={openAdd} className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 shadow-2xs transition-all cursor-pointer whitespace-nowrap" title={zh ? '新建' : 'New'}><Plus size={13} /><span>{zh ? '新建' : 'New'}</span></button> : undefined}
+              leadingAction={canWriteAssets ? <button type="button" onClick={openAdd} className="flex min-h-10 items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 shadow-2xs transition-all cursor-pointer whitespace-nowrap sm:min-h-0" title={zh ? '新建' : 'New'}><Plus size={13} /><span>{zh ? '新建' : 'New'}</span></button> : undefined}
             >
-              <ListSearchInput language={language} className="min-w-[220px] max-w-[320px]" aria-label={zh ? '搜索 IP、主机名、资产编号或序列号' : 'Search IP, hostname, asset tag, or serial'} value={search} onChange={e => setSearch(e.target.value)} placeholder={zh ? '搜索 IP / 主机名 / 资产编号 / 序列号...' : 'Search IP / hostname / tag / serial...'} onClear={() => { setSearch(''); setDebouncedSearch(''); setPage(1); }} />
+              <ListSearchInput language={language} className="w-full sm:w-auto sm:min-w-[220px] sm:max-w-[320px]" aria-label={zh ? '搜索 IP、主机名、资产编号或序列号' : 'Search IP, hostname, asset tag, or serial'} value={search} onChange={e => setSearch(e.target.value)} placeholder={zh ? '搜索 IP / 主机名 / 资产编号 / 序列号...' : 'Search IP / hostname / tag / serial...'} onClear={() => { setSearch(''); setDebouncedSearch(''); setPage(1); }} />
               {[
                 { val: typeFilter, set: withPageReset(setTypeFilter), label: zh ? '类型' : 'Type', opts: TYPES.map(t => ({ v: t.value, l: t.label[zh ? 'zh' : 'en'] })) },
                 { val: statusFilter, set: withPageReset(setStatusFilter), label: zh ? '状态' : 'Status', opts: [...STATUSES.map(s => ({ v: s.value, l: s.label[zh ? 'zh' : 'en'] })), ...(monitoringAllowed ? [{ v: 'online', l: zh ? '在线' : 'Online' }, { v: 'offline', l: zh ? '离线' : 'Offline' }, { v: 'pending', l: zh ? '待确认' : 'Pending' }] : [])] },
               ].map(f => renderFilterSelect(f, true))}
               <TagFilterDropdown allTags={allTags} selectedTagIds={tagFilter} onChange={withPageReset(setTagFilter)} language={language} />
-              <button type="button" onClick={() => setShowAdvancedFilter(p => !p)} className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold transition-all cursor-pointer ${showAdvancedFilter || advancedFilterCount > 0 ? 'bg-blue-50 border-blue-200 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300' : 'bg-gray-50 dark:bg-zinc-800 border-gray-200/80 dark:border-zinc-700 text-gray-600 dark:text-zinc-300 hover:bg-gray-100'}`} title={zh ? '高级筛选' : 'Advanced Filters'}>
+              <button type="button" onClick={() => setShowAdvancedFilter(p => !p)} className={`flex min-h-10 items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold transition-all cursor-pointer sm:min-h-0 ${showAdvancedFilter || advancedFilterCount > 0 ? 'bg-blue-50 border-blue-200 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300' : 'bg-gray-50 dark:bg-zinc-800 border-gray-200/80 dark:border-zinc-700 text-gray-600 dark:text-zinc-300 hover:bg-gray-100'}`} title={zh ? '高级筛选' : 'Advanced Filters'}>
                 <SlidersHorizontal size={12} /><span>{zh ? '高级筛选' : 'Filters'}</span>
                 {advancedFilterCount > 0 && <span className="h-4 min-w-[16px] inline-flex items-center justify-center rounded-full bg-blue-600 text-white text-[9px] font-bold font-mono">{advancedFilterCount}</span>}
               </button>
-              {(hasFilters || severityFilter !== 'all') && <button type="button" onClick={clearAllFilters} className="text-xs font-semibold text-blue-600 hover:underline ml-1 cursor-pointer whitespace-nowrap">{zh ? '重置筛选' : 'Reset'}</button>}
-              <ColumnSettingsButton
-                columns={[...ASSET_COLUMN_DEFS.map(c => ({ key: c.key, label: zh ? c.zh : c.en })), { key: 'actions', label: zh ? '操作' : 'Actions', required: true, isAction: true }]}
-                visibleKeys={[...visibleAssetColumns.map(c => c.key), 'actions']}
-                defaultVisibleKeys={[...ASSET_COLUMN_DEFS.filter(c => DEFAULT_ASSET_COLUMNS[c.key]).map(c => c.key), 'actions']}
-                onApply={(keys) => setAssetColumns(Object.fromEntries(ASSET_COLUMN_DEFS.map(({ key }) => [key, keys.includes(key)])) as AssetColumnVisibility)}
-                language={language} label={zh ? '列设置' : 'Columns'}
-              />
+              {(hasFilters || severityFilter !== 'all') && <button type="button" onClick={clearAllFilters} className="min-h-10 text-xs font-semibold text-blue-600 hover:underline ml-1 cursor-pointer whitespace-nowrap sm:min-h-0">{zh ? '重置筛选' : 'Reset'}</button>}
+              {!isMobile && (
+                <ColumnSettingsButton
+                  columns={[...ASSET_COLUMN_DEFS.map(c => ({ key: c.key, label: zh ? c.zh : c.en })), { key: 'actions', label: zh ? '操作' : 'Actions', required: true, isAction: true }]}
+                  visibleKeys={[...visibleAssetColumns.map(c => c.key), 'actions']}
+                  defaultVisibleKeys={[...ASSET_COLUMN_DEFS.filter(c => DEFAULT_ASSET_COLUMNS[c.key]).map(c => c.key), 'actions']}
+                  onApply={(keys) => setAssetColumns(Object.fromEntries(ASSET_COLUMN_DEFS.map(({ key }) => [key, keys.includes(key)])) as AssetColumnVisibility)}
+                  language={language} label={zh ? '列设置' : 'Columns'}
+                />
+              )}
               {selectedIds.size > 0 && (canWriteAssets || canDeleteAssets) && (
-                <div className="flex shrink-0 items-center gap-1.5 pl-2 border-l border-gray-200 dark:border-zinc-700">
+                <div className="flex w-full flex-wrap items-center gap-1.5 sm:w-auto sm:shrink-0 sm:pl-2 sm:border-l sm:border-gray-200 dark:sm:border-zinc-700">
                   <span className="text-xs font-bold text-blue-600 dark:text-blue-400 font-mono px-2 py-0.5 rounded-full bg-blue-50 dark:bg-blue-950/40">{selectedIds.size} {zh ? '已选' : 'selected'}</span>
                   {canWriteAssets && monitoringAllowed && (
-                    <button type="button" onClick={() => { void handleBatchSnmpSync(); }} disabled={batchSnmpSyncing || batchDeleting} className="flex items-center gap-1 px-2.5 py-1 rounded-xl bg-sky-50 text-sky-700 hover:bg-sky-100 text-xs font-semibold transition-all cursor-pointer whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-55 dark:bg-sky-950/40 dark:text-sky-300 dark:hover:bg-sky-900/60" title={zh ? '重新读取所选设备的 SNMP 主机名和型号' : 'Read SNMP hostnames and models again for selected devices'}>
+                    <button type="button" onClick={() => { void handleBatchSnmpSync(); }} disabled={batchSnmpSyncing || batchDeleting} className="flex min-h-10 items-center gap-1 px-2.5 py-1 rounded-xl bg-sky-50 text-sky-700 hover:bg-sky-100 text-xs font-semibold transition-all cursor-pointer whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-55 sm:min-h-0 dark:bg-sky-950/40 dark:text-sky-300 dark:hover:bg-sky-900/60" title={zh ? '重新读取所选设备的 SNMP 主机名和型号' : 'Read SNMP hostnames and models again for selected devices'}>
                       {batchSnmpSyncing ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />}
                       {batchSnmpSyncing ? (zh ? '同步中…' : 'Syncing…') : (zh ? '手动同步名称/型号' : 'Retry name/model sync')}
                     </button>
                   )}
                   {canDeleteAssets && pamAllowed && (
-                    <button type="button" onClick={() => { if (selectedIds.size > 0) setShowBatchTakeoverConfirm(true); }} disabled={batchSnmpSyncing || batchDeleting} className="flex items-center gap-1 px-2.5 py-1 rounded-xl bg-blue-50 text-blue-600 hover:bg-blue-100 text-xs font-semibold transition-all cursor-pointer whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-55">
+                    <button type="button" onClick={() => { if (selectedIds.size > 0) setShowBatchTakeoverConfirm(true); }} disabled={batchSnmpSyncing || batchDeleting} className="flex min-h-10 items-center gap-1 px-2.5 py-1 rounded-xl bg-blue-50 text-blue-600 hover:bg-blue-100 text-xs font-semibold transition-all cursor-pointer whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-55 sm:min-h-0">
                       <Shield size={12} />{zh ? '批量上收' : 'Takeover'}
                     </button>
                   )}
@@ -1774,13 +1834,13 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
                       {batchDeleting ? (zh ? '删除中…' : 'Deleting…') : (zh ? '批量删除' : 'Delete selected')}
                     </ActionButton>
                   )}
-                  <button type="button" onClick={clearSel} className="p-1 text-gray-400 hover:text-gray-600 rounded-lg hover:bg-gray-100 cursor-pointer" title={zh ? '清除选择' : 'Clear selection'} aria-label={zh ? '清除选择' : 'Clear selection'} disabled={batchSnmpSyncing}><X size={12} /></button>
+                  <button type="button" onClick={clearSel} className="flex min-h-10 min-w-10 items-center justify-center p-1 text-gray-400 hover:text-gray-600 rounded-lg hover:bg-gray-100 cursor-pointer sm:min-h-0 sm:min-w-0" title={zh ? '清除选择' : 'Clear selection'} aria-label={zh ? '清除选择' : 'Clear selection'} disabled={batchSnmpSyncing}><X size={12} /></button>
                 </div>
               )}
               <div className="flex shrink-0 items-center gap-2">
-                <div className="flex items-center gap-1 border-l border-gray-200 dark:border-zinc-700 pl-2">
+                <div className="flex items-center gap-1 sm:border-l sm:border-gray-200 dark:sm:border-zinc-700 sm:pl-2">
                   {toolbarIconActions.map(({ key, icon: Icon, title, aria, onClick }) => (
-                    <button key={key} type="button" onClick={onClick} className="p-1.5 rounded-xl border border-gray-200/80 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-gray-600 dark:text-zinc-300 hover:bg-gray-50 hover:text-blue-600 transition-all cursor-pointer" title={title} aria-label={aria}><Icon size={13} /></button>
+                    <button key={key} type="button" onClick={onClick} className="flex min-h-10 min-w-10 items-center justify-center p-1.5 rounded-xl border border-gray-200/80 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-gray-600 dark:text-zinc-300 hover:bg-gray-50 hover:text-blue-600 transition-all cursor-pointer sm:min-h-0 sm:min-w-0" title={title} aria-label={aria}><Icon size={13} /></button>
                   ))}
                 </div>
               </div>
@@ -1800,6 +1860,94 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
               </div>
             )}
           </div>
+          {isMobile ? (
+            <div className="p-3 space-y-2.5">
+              {loading && assets.length === 0 ? (
+                <div className="py-16 text-center text-gray-400">
+                  <RefreshCw size={18} className="mx-auto mb-2 animate-spin text-blue-500" />
+                  <p className="text-xs font-medium">{zh ? '加载资产中...' : 'Loading...'}</p>
+                </div>
+              ) : assetError && displayAssets.length === 0 ? (
+                <div className="py-16 text-center text-sm text-rose-600">
+                  {assetError.permissionDenied ? (zh ? '无权查看资产列表。' : 'You do not have permission to view the asset list.') : (zh ? '资产列表加载失败，请使用上方按钮重试。' : 'The asset list could not be loaded. Use the retry button above.')}
+                </div>
+              ) : displayAssets.length === 0 ? (
+                <div className="py-14 text-center">
+                  <div className="relative mx-auto mb-3 h-16 w-16"><div className="absolute inset-0 flex items-center justify-center rounded-2xl bg-blue-50 dark:bg-blue-950/40"><Package size={28} className="text-blue-500" /></div></div>
+                  <p className="mb-1 text-sm font-bold text-gray-800 dark:text-zinc-200">{hasFilters || severityFilter !== 'all' ? (zh ? '暂无匹配当前筛选条件的资产' : 'No assets match the filters') : (zh ? '暂无资产数据' : 'No asset records')}</p>
+                  <p className="mx-auto mb-4 max-w-xs text-xs leading-relaxed text-gray-400">{hasFilters || severityFilter !== 'all' ? (zh ? '请尝试重置筛选或切换严重级别分类' : 'Try resetting the filters or switching the severity category') : (zh ? '添加网络设备和服务器，自动发现拓扑，连接监控系统' : 'Add devices, discover topology, connect monitoring')}</p>
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    {hasFilters || severityFilter !== 'all' ? (
+                      <button type="button" onClick={clearAllFilters} className="flex min-h-10 items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-bold text-white hover:bg-blue-700"><RefreshCw size={13} />{zh ? '重置所有筛选' : 'Reset All Filters'}</button>
+                    ) : canWriteAssets ? (
+                      <>
+                        <button type="button" onClick={openAdd} className="flex min-h-10 items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-bold text-white hover:bg-blue-700"><Plus size={13} />{zh ? '新建' : 'New'}</button>
+                        <button type="button" onClick={() => fileInputRef.current?.click()} className="flex min-h-10 items-center gap-1.5 rounded-xl border border-gray-200 px-4 py-2 text-xs font-semibold text-gray-600 hover:bg-gray-50 dark:border-zinc-700 dark:text-zinc-300"><Upload size={12} />{zh ? '导入 Excel' : 'Import Excel'}</button>
+                      </>
+                    ) : null}
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <div className="flex items-center justify-between px-1 text-xs text-gray-500 dark:text-zinc-400">
+                    <label className="flex min-h-9 cursor-pointer items-center gap-2">
+                      <input type="checkbox" checked={displayAssets.length > 0 && displayAssets.every(a => selectedIds.has(a.id))} onChange={toggleAll} disabled={batchSnmpSyncing} className="h-4 w-4 rounded border-gray-300 accent-blue-600" />
+                      <span>{zh ? '全选本页' : 'Select page'}</span>
+                    </label>
+                    <span className="font-mono tabular-nums">{displayAssets.length} / {total}</span>
+                  </div>
+                  <MobileCardList>
+                    {displayAssets.map(a => {
+                      const sel = selectedIds.has(a.id);
+                      const rackLoc = [a.rack, formatAssetRackUnit(a.rack_unit) !== '—' ? formatAssetRackUnit(a.rack_unit) : ''].filter(Boolean).join(' · ') || '—';
+                      const vendorModel = [a.vendor, a.model].filter(Boolean).join(' ') || '—';
+                      return (
+                        <MobileCard
+                          key={a.id}
+                          onClick={() => setDrawerAsset(a)}
+                          className={sel ? 'ring-2 ring-blue-500/30 border-blue-300 dark:border-blue-700' : ''}
+                          title={
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="checkbox"
+                                checked={sel}
+                                disabled={batchSnmpSyncing}
+                                aria-label={zh ? `选择 ${a.hostname || a.asset_tag}` : `Select ${a.hostname || a.asset_tag}`}
+                                onClick={e => e.stopPropagation()}
+                                onChange={() => toggle(a.id)}
+                                className="h-4 w-4 shrink-0 rounded border-gray-300 accent-blue-600"
+                              />
+                              <span className="min-w-0 truncate">{a.hostname || a.asset_tag || '—'}</span>
+                            </div>
+                          }
+                          subtitle={<span className="font-mono">{a.management_ip || a.asset_tag || '—'}</span>}
+                          badge={renderAssetCell('status', a)}
+                          actions={
+                            <ActionIconGroup label={zh ? '资产操作' : 'Asset actions'}>
+                              {terminalAllowed && !readOnlyAssets && a.management_ip && a.connection_method?.toLowerCase() === 'ssh' && (currentUser?.role === 'Operator' || currentUser?.role === 'Administrator') && (
+                                <ActionIconButton icon={Terminal} label={zh ? '特权本地 SSH' : 'Privileged local SSH'} onClick={() => void launchAssetTerminal({ accessLevel: 'admin', device: { hostname: a.hostname, ip_address: a.management_ip, management_port: Number(a.management_port || 22) || 22 } })} />
+                              )}
+                              {a.asset_type === 'network_device' && canWriteAssets && <ActionIconButton icon={Layers} label={zh ? '堆叠成员' : 'Stack members'} onClick={() => setStackModal({ mode: 'members', asset: a })} />}
+                              {canWriteAssets && <ActionIconButton icon={Copy} label={zh ? '复制' : 'Copy'} variant="accent" onClick={() => openCopy(a)} />}
+                              {canWriteAssets && <ActionIconButton icon={Pencil} label={zh ? '编辑' : 'Edit'} onClick={() => openEdit(a)} />}
+                              {canDeleteAssets && <ActionIconButton icon={Trash2} label={zh ? '删除' : 'Delete'} variant="danger" onClick={() => { setDeleteError(null); setDeleteTarget(a); }} />}
+                            </ActionIconGroup>
+                          }
+                        >
+                          <MobileCardField label={zh ? '资产编号' : 'Asset Tag'} value={renderAssetCell('asset_tag', a)} />
+                          <MobileCardField label={zh ? '类型' : 'Type'} value={renderAssetCell('asset_type', a)} />
+                          <MobileCardField label={zh ? '厂商 / 型号' : 'Vendor / Model'} value={vendorModel} />
+                          <MobileCardField label={zh ? '站点 / 机柜' : 'Site / Rack'} value={`${a.site_name || a.site_code || '—'} · ${rackLoc}`} />
+                          <MobileCardField label={zh ? '生命周期' : 'Lifecycle'} value={renderAssetCell('lifecycle', a)} />
+                          {a.tags?.length ? <MobileCardField label={zh ? '标签' : 'Tags'} value={renderAssetCell('tags', a)} /> : null}
+                        </MobileCard>
+                      );
+                    })}
+                  </MobileCardList>
+                </>
+              )}
+            </div>
+          ) : (
           <DataTableFrame className="rounded-none border-0 shadow-none">
             <DataTable className="text-xs" exportConfig={{ filename: 'assets', language: zh ? 'zh' : 'en', disabled: loading || displayAssets.length === 0, exportData: exportAssetData }}>
               <thead>
@@ -1869,25 +2017,26 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
               </tbody>
             </DataTable>
           </DataTableFrame>
+          )}
           <Pagination currentPage={page} totalItems={total} onPageChange={setPage} itemsPerPage={pageSize} onItemsPerPageChange={withPageReset(setPageSize)} language={language} alwaysVisible />
         </div>
         {terminalSession && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 backdrop-blur-sm" onClick={() => setTerminalSession(null)}>
-            <div className="bg-[#0b1220] rounded-2xl w-[900px] max-w-[95vw] h-[560px] border border-white/10 shadow-2xl flex flex-col overflow-hidden" onClick={e => e.stopPropagation()}>
-              <div className="h-10 border-b border-white/10 px-3 flex items-center justify-between text-white/80 text-xs">
-                <div className="font-semibold">{terminalSession.title}</div>
-                <div className="flex items-center gap-2">
-                  <button onClick={() => void launchAssetTerminal(terminalSession)} className="text-[10px] bg-emerald-500/20 text-emerald-400 px-2 py-0.5 rounded-lg hover:bg-emerald-500/30 transition-all flex items-center gap-1 cursor-pointer">
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-2 backdrop-blur-sm sm:p-4" onClick={() => setTerminalSession(null)}>
+            <div className="bg-[#0b1220] rounded-2xl w-full max-w-[900px] h-[min(560px,92dvh)] max-h-[92dvh] border border-white/10 shadow-2xl flex flex-col overflow-hidden" onClick={e => e.stopPropagation()}>
+              <div className="min-h-10 shrink-0 border-b border-white/10 px-3 py-1.5 flex items-center justify-between gap-2 text-white/80 text-xs">
+                <div className="min-w-0 truncate font-semibold">{terminalSession.title}</div>
+                <div className="flex shrink-0 items-center gap-2">
+                  <button onClick={() => void launchAssetTerminal(terminalSession)} className="text-[10px] bg-emerald-500/20 text-emerald-400 px-2 py-1 rounded-lg hover:bg-emerald-500/30 transition-all flex items-center gap-1 cursor-pointer">
                     <MonitorSpeaker size={10} />
                     {(() => { const appName = TERMINAL_APP_LABELS[getLocalTerminalConfig().app] || 'Terminal'; return zh ? `${appName} 调起` : `Launch ${appName}`; })()}
                   </button>
-                  <button onClick={() => setTerminalSession(null)} className="text-white/50 hover:text-white ml-2 cursor-pointer"><X size={14} /></button>
+                  <button onClick={() => setTerminalSession(null)} aria-label={zh ? '关闭终端' : 'Close terminal'} className="flex min-h-9 min-w-9 items-center justify-center text-white/50 hover:text-white cursor-pointer sm:min-h-0 sm:min-w-0"><X size={14} /></button>
                 </div>
               </div>
-              <div className="flex-1 bg-black/20 relative overflow-hidden"><div ref={el => el && initTerminal(el, 'asset-terminal')} className="absolute inset-0 p-2" /></div>
-              <div className="h-12 border-t border-white/10 px-3 flex items-center gap-2">
-                <input value={terminalInput} onChange={e => setTerminalInput(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') sendTerminalInput(); }} placeholder={zh ? '输入命令并回车' : 'Type command and press Enter'} className="flex-1 h-8 bg-black/30 border border-white/15 rounded-lg px-2 text-xs text-white outline-none" />
-                <button onClick={sendTerminalInput} className="h-8 px-3 rounded-lg bg-blue-600 text-white text-xs font-bold hover:bg-blue-700 cursor-pointer">{zh ? '发送' : 'Send'}</button>
+              <div className="flex-1 min-h-0 bg-black/20 relative overflow-hidden"><div ref={el => el && initTerminal(el, 'asset-terminal')} className="absolute inset-0 p-2" /></div>
+              <div className="shrink-0 border-t border-white/10 px-3 pt-2 pb-[calc(0.5rem+var(--safe-bottom))] sm:py-2 flex items-center gap-2">
+                <input value={terminalInput} onChange={e => setTerminalInput(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') sendTerminalInput(); }} placeholder={zh ? '输入命令并回车' : 'Type command and press Enter'} className="min-w-0 flex-1 h-10 sm:h-8 bg-black/30 border border-white/15 rounded-lg px-2 text-xs text-white outline-none" />
+                <button onClick={sendTerminalInput} className="h-10 sm:h-8 shrink-0 px-3 rounded-lg bg-blue-600 text-white text-xs font-bold hover:bg-blue-700 cursor-pointer">{zh ? '发送' : 'Send'}</button>
               </div>
             </div>
           </div>
@@ -1895,9 +2044,9 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
       </div>
       <AssetDetailDrawer isOpen={!!drawerAsset} onClose={() => setDrawerAsset(null)} drawerAsset={drawerAsset} language={language} refreshKey={detailRefreshKey} />
       {showBatchTakeoverConfirm && (
-        <div className="fixed inset-0 z-[230] flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[230] flex items-center justify-center p-2 sm:p-4">
           <div className="absolute inset-0 bg-slate-950/45 backdrop-blur-sm" onClick={() => setShowBatchTakeoverConfirm(false)} />
-          <div ref={batchTakeoverDialogRef} role="alertdialog" aria-modal="true" aria-labelledby={batchTakeoverDialogTitleId} aria-describedby={batchTakeoverDialogDescriptionId} className="nx-form-dialog-surface relative w-full max-w-md p-5 shadow-2xl">
+          <div ref={batchTakeoverDialogRef} role="alertdialog" aria-modal="true" aria-labelledby={batchTakeoverDialogTitleId} aria-describedby={batchTakeoverDialogDescriptionId} className="nx-form-dialog-surface relative max-h-[92dvh] w-full max-w-md overflow-y-auto p-5 shadow-2xl">
             <div className="flex items-start gap-3">
               <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-cyan-50 text-cyan-600"><Shield size={18} /></div>
               <div>
@@ -1906,9 +2055,9 @@ const AssetManagementTab: React.FC<AssetManagementTabProps> = ({ language, curre
               </div>
             </div>
             <div className="mt-4 rounded-xl border border-[var(--ui-border)] bg-[var(--ui-accent-subtle)] px-3 py-2 text-[11px] leading-5 text-[var(--ui-fg)]">{zh ? '未绑定凭据的设备才会进入后台上收，并在下方显示逐设备结果。' : 'Only unbound devices enter the background takeover task; per-device results will appear below.'}</div>
-            <div className="nx-form-dialog-footer -mx-5 -mb-5 mt-5 flex justify-end gap-2 px-5 py-3">
-              <button type="button" data-batch-takeover-cancel onClick={() => setShowBatchTakeoverConfirm(false)} className="nx-dialog-action-secondary rounded-xl border px-4 py-2 text-sm font-semibold">{zh ? '取消' : 'Cancel'}</button>
-              <button type="button" onClick={() => { setShowBatchTakeoverConfirm(false); void handleBatchTakeover(); }} className="nx-dialog-action-primary inline-flex items-center gap-1.5 rounded-xl border px-4 py-2 text-sm font-semibold"><Shield size={14} />{zh ? '确认上收' : 'Start takeover'}</button>
+            <div className="nx-form-dialog-footer -mx-5 -mb-5 mt-5 flex justify-end gap-2 px-5 pt-3 pb-[calc(0.75rem+var(--safe-bottom))] sm:py-3">
+              <button type="button" data-batch-takeover-cancel onClick={() => setShowBatchTakeoverConfirm(false)} className="nx-dialog-action-secondary min-h-10 rounded-xl border px-4 py-2 text-sm font-semibold sm:min-h-0">{zh ? '取消' : 'Cancel'}</button>
+              <button type="button" onClick={() => { setShowBatchTakeoverConfirm(false); void handleBatchTakeover(); }} className="nx-dialog-action-primary inline-flex min-h-10 items-center gap-1.5 rounded-xl border px-4 py-2 text-sm font-semibold sm:min-h-0"><Shield size={14} />{zh ? '确认上收' : 'Start takeover'}</button>
             </div>
           </div>
         </div>

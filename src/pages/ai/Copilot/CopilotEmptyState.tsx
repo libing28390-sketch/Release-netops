@@ -13,13 +13,13 @@ export const CopilotEmptyState: React.FC<CopilotEmptyStateProps> = ({ onSelectPr
     {icon: <BookOpen className="w-4 h-4 text-blue-500" />, title: '本地 RAG 知识库', desc: '检索内部网络 SOP 与标准规范', prompt: '查找本地知识库中关于网络变更及巡检的标准 SOP',},
   ];
   return (
-    <div className="flex min-h-[260px] flex-1 flex-col items-center justify-center max-w-3xl mx-auto w-full px-4 text-center select-none space-y-7 py-10">
+    <div className="flex min-h-[260px] flex-1 flex-col items-center justify-center max-w-3xl mx-auto w-full min-w-0 px-3 sm:px-4 text-center select-none space-y-6 sm:space-y-7 py-8 sm:py-10">
       {/* Gemini-style Gradient Greeting */}
       <div className="space-y-2.5">
         <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-full bg-gradient-to-tr from-blue-500 via-indigo-500 to-purple-500 text-white shadow-md shadow-indigo-500/20">
           <Sparkles className="w-5 h-5" />
         </div>
-        <h1 className="text-3xl sm:text-4xl font-semibold tracking-tight bg-gradient-to-r from-blue-600 via-indigo-500 to-purple-500 bg-clip-text text-transparent">
+        <h1 className="text-2xl sm:text-4xl font-semibold tracking-tight bg-gradient-to-r from-blue-600 via-indigo-500 to-purple-500 bg-clip-text text-transparent">
           你好，有什么我可以帮你的？
         </h1>
         <p className="text-sm text-gray-500 dark:text-gray-400"> Nexora AI · 查资产、定位端口、生成厂商配置与排查网络故障 </p>

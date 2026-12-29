@@ -536,12 +536,12 @@ const LiveWalkInspector: React.FC<LiveWalkInspectorProps> = ({
                     <span className={'rounded-full border px-2.5 py-1 text-[10px] font-medium ' + statusToneClass(lldpTone)} title={systemResult.lldp.status}> {lldpLabel} </span>
                   </div>
                   {neighbors.length > 0 ? (
-                    <div className="mt-3 max-h-[28rem] overflow-auto rounded-md border border-black/8 dark:border-white/10">
+                    <div className="nx-scroll-hint-x mt-3 max-h-[28rem] overflow-auto rounded-md border border-black/8 dark:border-white/10">
                       <table className="min-w-[680px] w-full text-left text-[10px]">
                         <caption className="sr-only">{zh ? 'LLDP 邻居列表' : 'LLDP neighbor list'}</caption>
                         <thead className="sticky top-0 z-[1] bg-slate-50 text-black/55 dark:bg-slate-900 dark:text-white/55">
                           <tr>
-                            {[zh ? '本端端口' : 'Local interface', zh ? '邻居名称' : 'Neighbor name', zh ? '对端端口' : 'Neighbor port', zh ? '管理地址' : 'Management address'].map(label => <th key={label} className="px-2.5 py-2 font-medium">{label}</th>)}
+                            {[zh ? '本端端口' : 'Local interface', zh ? '邻居名称' : 'Neighbor name', zh ? '对端端口' : 'Neighbor port', zh ? '管理地址' : 'Management address'].map((label, colIdx) => <th key={label} className={`${colIdx === 0 ? 'nx-mobile-sticky-col ' : ''}px-2.5 py-2 font-medium`}>{label}</th>)}
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-black/[.05] dark:divide-white/[.06]">
@@ -551,7 +551,7 @@ const LiveWalkInspector: React.FC<LiveWalkInspectorProps> = ({
                             const hasDetails = platform !== '—' || description !== '—';
                             return (
                               <tr key={formatValue(neighbor.local_interface) + '-' + formatValue(neighbor.neighbor_name) + '-' + String(index)} className="align-top">
-                                <td className="px-2.5 py-2 font-mono">{formatValue(neighbor.local_interface)}</td>
+                                <td className="nx-mobile-sticky-col px-2.5 py-2 font-mono">{formatValue(neighbor.local_interface)}</td>
                                 <td className="px-2.5 py-2 font-medium">
                                   <div>{formatValue(neighbor.neighbor_name)}</div>
                                   {hasDetails && (
@@ -613,15 +613,15 @@ const LiveWalkInspector: React.FC<LiveWalkInspectorProps> = ({
                 </div>
                 <div role="status" className="mt-2 rounded-md border border-sky-500/15 bg-sky-500/[.04] px-2.5 py-2 text-[10px]">{probeResult.message}</div>
               </div>
-              <div className="overflow-x-auto rounded-lg border border-black/8 dark:border-white/10">
+              <div className="nx-scroll-hint-x overflow-x-auto rounded-lg border border-black/8 dark:border-white/10">
                 <table className="min-w-[900px] w-full text-left text-[10px]">
                   <thead className="bg-black/[.025] text-black/50 dark:bg-white/[.035] dark:text-white/50">
-                    <tr>{[zh ? '部件' : 'Component', zh ? '读数' : 'Value', 'OID', zh ? 'LibreNMS 规则来源' : 'LibreNMS rule source', zh ? '质量' : 'Quality'].map(label => <th key={label} className="px-2.5 py-2 font-medium">{label}</th>)}</tr>
+                    <tr>{[zh ? '部件' : 'Component', zh ? '读数' : 'Value', 'OID', zh ? 'LibreNMS 规则来源' : 'LibreNMS rule source', zh ? '质量' : 'Quality'].map((label, colIdx) => <th key={label} className={`${colIdx === 0 ? 'nx-mobile-sticky-col ' : ''}px-2.5 py-2 font-medium`}>{label}</th>)}</tr>
                   </thead>
                   <tbody className="divide-y divide-black/[.05] dark:divide-white/[.06]">
                     {probeResult.sensors.map((sensor, index) => (
                       <tr key={`${sensor.source_id}-${sensor.oid}-${index}`}>
-                        <td className="px-2.5 py-2"><div className="font-medium">{sensor.sensor_name || sensor.component_class}</div><div className="text-black/45 dark:text-white/45">{sensor.measurement_type} · {sensor.group_name || sensor.component_class}</div></td>
+                        <td className="nx-mobile-sticky-col px-2.5 py-2"><div className="font-medium">{sensor.sensor_name || sensor.component_class}</div><div className="text-black/45 dark:text-white/45">{sensor.measurement_type} · {sensor.group_name || sensor.component_class}</div></td>
                         <td className="px-2.5 py-2 font-mono">{sensor.value ?? sensor.raw_value ?? '—'} {sensor.unit}</td>
                         <td className="px-2.5 py-2 font-mono">{sensor.oid}{Array.isArray(sensor.index) && sensor.index.length ? `.${sensor.index.join('.')}` : ''}</td>
                         <td className="px-2.5 py-2"><div className="break-all">{sensor.source_path}</div><div className="mt-0.5 break-all text-black/40 dark:text-white/40">{sensor.source_commit}</div></td>

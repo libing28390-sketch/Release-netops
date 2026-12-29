@@ -1,7 +1,7 @@
 import logging
 import os
+import re
 import uuid
-import shutil
 from typing import Optional
 from fastapi import APIRouter, HTTPException, File, Form, UploadFile
 from database import get_db_connection, PROJECT_ROOT
@@ -178,22 +178,32 @@ async def api_upload_attachment(order_id: str, file: UploadFile = File(...), use
             raise HTTPException(status_code=409, detail='终态工单不能更改附件')
         if str(existing.get('status') or '') in {'implementing', 'executing'} and str((existing.get('result_detail') or {}).get('execution_started_at') or '').strip():
             raise HTTPException(status_code=409, detail='设备操作已经开始，不能更改附件')
+        raw_filename = os.path.basename((file.filename or '').replace('\\', '/').strip())
+        if not raw_filename:
+            raise HTTPException(status_code=400, detail='文件名不能为空')
+        content = await file.read(_CONTROL_SHEET_MAX_BYTES + 1)
+        if len(content) > _CONTROL_SHEET_MAX_BYTES:
+            raise HTTPException(status_code=400, detail='文件大小超过限制（最大 20 MiB）')
+        if len(content) == 0:
+            raise HTTPException(status_code=400, detail='上传的文件不能为空')
         attachment_id = f"att-{uuid.uuid4().hex[:12]}"
-        file_ext = os.path.splitext(file.filename)[1]
-        stored_filename = f"{attachment_id}{file_ext}"
+        file_ext = os.path.splitext(raw_filename)[1].lower()
+        safe_ext = file_ext if re.fullmatch(r'\.[a-z0-9]{1,16}', file_ext) else '.bin'
+        stored_filename = f"{attachment_id}{safe_ext}"
         attachments_dir = os.path.join(PROJECT_ROOT, 'data', 'change_order_attachments')
+        os.makedirs(attachments_dir, exist_ok=True)
         file_path = os.path.join(attachments_dir, stored_filename)
         with open(file_path, "wb") as buffer:
-            shutil.copyfileobj(file.file, buffer)
-        file_size = os.path.getsize(file_path)
+            buffer.write(content)
+        file_size = len(content)
         from datetime import datetime, timezone
-        now = datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z')
+        now = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace('+00:00', 'Z')
         conn.execute('''
             INSERT INTO change_order_control_sheet_attachments (id, order_id, file_path, file_name, file_size, created_at)
             VALUES (?, ?, ?, ?, ?, ?)
-        ''', (attachment_id, order_id, file_path, file.filename, file_size, now))
+        ''', (attachment_id, order_id, file_path, raw_filename, file_size, now))
         _record_attachment_scope_change( conn,  existing,  user,  reason=f'工单附件已变更: {attachment_id}',  occurred_at=now,)
         conn.commit()
-        return {'success': True, 'data': {'id': attachment_id, 'file_name': file.filename, 'file_size': file_size}}
+        return {'success': True, 'data': {'id': attachment_id, 'file_name': raw_filename, 'file_size': file_size}}
     finally:
         conn.close()

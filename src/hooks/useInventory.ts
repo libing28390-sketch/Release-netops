@@ -70,7 +70,7 @@ export const useInventory = (deviceFetchMode: DeviceFetchMode = 'full') => {
       hostname,
       ip_address: typeof raw?.ip_address === 'string' ? raw.ip_address : '',
       platform: typeof raw?.platform === 'string' ? raw.platform : 'unknown',
-      status: (raw?.status === 'online' || raw?.status === 'offline' || raw?.status === 'pending') ? raw.status : 'offline',
+      status: (raw?.status === 'online' || raw?.status === 'offline' || raw?.status === 'pending') ? raw.status : 'pending',
       compliance: (raw?.compliance === 'compliant' || raw?.compliance === 'non-compliant' || raw?.compliance === 'unknown') ? raw.compliance : 'unknown',
       role: typeof raw?.role === 'string' ? raw.role : '',
       site: displaySiteLabel(raw),
@@ -152,6 +152,7 @@ export const useInventory = (deviceFetchMode: DeviceFetchMode = 'full') => {
         params.set('page_size', '30');
       }
       if (isAllPagesMode) {
+        params.set('include_counts', 'false');
         params.set('page', '1');
         params.set('page_size', String(ALL_DEVICE_PAGE_SIZE));
       }

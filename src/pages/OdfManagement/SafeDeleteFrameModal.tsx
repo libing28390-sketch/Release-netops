@@ -59,7 +59,8 @@ export const SafeDeleteFrameModal: React.FC<SafeDeleteFrameModalProps> = ({frame
       aria-modal="true"
       aria-label={zh ? '删除 ODF 配线架确认' : 'Delete ODF Frame Confirmation'}
     >
-      <div className="w-full max-w-md space-y-3 rounded-2xl border p-5 shadow-2xl" style={ODF_STYLES.card}>
+      <div className="flex max-h-[92dvh] w-full max-w-md flex-col overflow-hidden rounded-2xl border shadow-2xl" style={ODF_STYLES.card}>
+        <div className="flex-1 space-y-3 overflow-y-auto p-5">
         <div className="flex items-start justify-between gap-2">
           <div className="flex items-center gap-2">
             <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-rose-500/15 text-rose-500"> <AlertTriangle size={16} /> </div>
@@ -72,7 +73,7 @@ export const SafeDeleteFrameModal: React.FC<SafeDeleteFrameModalProps> = ({frame
           </div>
           <button type="button" disabled={deleting} onClick={onClose} aria-label={zh ? '关闭删除确认' : 'Close delete confirmation'} className="rounded p-1 hover:bg-slate-500/15 disabled:opacity-40"> <X size={15} /> </button>
         </div>
-        <div className="grid grid-cols-3 gap-2 rounded-xl border p-2.5 text-center text-xs" style={ODF_STYLES.hover}>
+        <div className="grid grid-cols-1 gap-2 rounded-xl border p-2.5 text-center text-xs sm:grid-cols-3" style={ODF_STYLES.hover}>
           {summaryCells.map(([label, val, cls]) => (
             <div key={label}>
               <div className="text-[10px]" style={ODF_STYLES.muted}>{label}</div>
@@ -120,13 +121,14 @@ export const SafeDeleteFrameModal: React.FC<SafeDeleteFrameModalProps> = ({frame
             )}
           </div>
         )}
-        <div className="flex justify-end gap-2 pt-1">
-          <button type="button" onClick={onClose} className="rounded-lg border px-3 py-1.5 text-xs" style={ODF_STYLES.borderedMuted}> {zh ? '取消' : 'Cancel'} </button>
+        </div>
+        <div className="flex shrink-0 justify-end gap-2 border-t px-5 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))]" style={ODF_STYLES.border}>
+          <button type="button" onClick={onClose} className="min-h-[44px] rounded-lg border px-3 py-1.5 text-xs sm:min-h-0" style={ODF_STYLES.borderedMuted}> {zh ? '取消' : 'Cancel'} </button>
           <button
             type="button"
             disabled={deleting}
             onClick={() => void onConfirm()}
-            className="flex items-center gap-1.5 rounded-lg bg-rose-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+            className="flex min-h-[44px] items-center gap-1.5 rounded-lg bg-rose-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50 sm:min-h-0"
           >
             <Trash2 size={12} />
             {deleting ? (zh ? '删除中…' : 'Deleting…') : (zh ? '确认删除' : 'Confirm Delete')}

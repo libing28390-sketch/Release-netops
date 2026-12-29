@@ -657,12 +657,12 @@ const PlatformRegistryTab: React.FC<Props> = ({ language, currentUser }) => {
         accent="#0891b2"
         className="!px-4 !pt-3 !pb-3"
         actions={(
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {canWrite && (
               <button
                 type="button"
                 onClick={openCreateWizard}
-                className="inline-flex items-center gap-2 rounded-xl bg-cyan-600 px-3 py-2 text-xs font-semibold text-white transition hover:bg-cyan-700"
+                className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-cyan-600 px-3 py-2 text-xs font-semibold text-white transition hover:bg-cyan-700 sm:min-h-0"
               >
                 <Plus size={14} />
                 {zh ? '新建自定义平台' : 'Create custom platform'}
@@ -672,7 +672,7 @@ const PlatformRegistryTab: React.FC<Props> = ({ language, currentUser }) => {
               type="button"
               onClick={() => void refreshProfiles()}
               disabled={loading || capabilitiesLoading}
-              className="inline-flex items-center gap-2 rounded-xl border border-black/10 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+              className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-black/10 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-0"
             >
               <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
               {zh ? '刷新' : 'Refresh'}
@@ -681,21 +681,21 @@ const PlatformRegistryTab: React.FC<Props> = ({ language, currentUser }) => {
         )}
       />
       {wizardOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4" role="dialog" aria-modal="true">
-          <div className="w-full max-w-2xl rounded-2xl bg-white shadow-2xl">
-            <div className="flex items-start justify-between border-b border-slate-100 px-5 py-4">
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/40 p-0 sm:items-center sm:p-4" role="dialog" aria-modal="true">
+          <div className="flex max-h-[92dvh] w-full max-w-full flex-col overflow-hidden rounded-t-2xl bg-white shadow-2xl sm:max-w-2xl sm:rounded-2xl">
+            <div className="flex shrink-0 items-start justify-between border-b border-slate-100 px-5 py-4">
               <div>
                 <h2 className="text-base font-bold text-slate-800">{wizardMode === 'edit' ? (zh ? '编辑自定义平台' : 'Edit custom platform') : (zh ? '新建自定义平台' : 'Create custom platform')}</h2>
                 <p className="mt-1 text-[11px] text-slate-500">{wizardMode === 'edit' ? (zh ? '仅自定义平台可编辑；系统内置平台保持只读。' : 'Only custom profiles can be edited; system profiles remain read-only.') : (zh ? '创建平台档案并自动生成一个只读 Draft Release。' : 'Create the profile and automatically seed a read-only draft release.')}</p>
               </div>
-              <button type="button" onClick={() => setWizardOpen(false)} className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700" aria-label="Close"><X size={16} /></button>
+              <button type="button" onClick={() => setWizardOpen(false)} className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 sm:min-h-0 sm:min-w-0" aria-label="Close"><X size={16} /></button>
             </div>
-            <div className="grid grid-cols-2 gap-2 px-5 pt-4 text-[10px] font-semibold">
+            <div className="grid shrink-0 grid-cols-2 gap-2 px-5 pt-4 text-[10px] font-semibold">
               {[zh ? '平台身份' : 'Identity', zh ? '确认' : 'Review'].map((label, index) => (
                 <div key={label} className={`rounded-lg px-2 py-2 text-center ${wizardStep === index + 1 ? 'bg-cyan-50 text-cyan-700' : 'bg-slate-50 text-slate-400'}`}>{index + 1}. {label}</div>
               ))}
             </div>
-            <div className="space-y-4 px-5 py-5">
+            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-5">
               {wizardError && <div className="rounded-xl border border-rose-100 bg-rose-50 px-3 py-2 text-xs text-rose-700">{wizardError}</div>}
               {wizardStep === 1 && (
                 <div className="grid gap-3 sm:grid-cols-2">
@@ -727,14 +727,14 @@ const PlatformRegistryTab: React.FC<Props> = ({ language, currentUser }) => {
                 </div>
               )}
             </div>
-            <div className="flex items-center justify-between border-t border-slate-100 px-5 py-4">
-              <button type="button" onClick={() => setWizardOpen(false)} className="rounded-xl px-3 py-2 text-xs font-semibold text-slate-500 hover:bg-slate-100">{zh ? '取消' : 'Cancel'}</button>
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-slate-100 px-5 pt-4 pb-[calc(1rem+var(--safe-bottom))] sm:pb-4">
+              <button type="button" onClick={() => setWizardOpen(false)} className="min-h-[40px] rounded-xl px-3 py-2 text-xs font-semibold text-slate-500 hover:bg-slate-100 sm:min-h-0">{zh ? '取消' : 'Cancel'}</button>
               <div className="flex items-center gap-2">
-                {wizardStep > 1 && <button type="button" onClick={() => { setWizardError(''); setWizardStep((step) => (step - 1) as 1 | 2); }} className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50">{zh ? '上一步' : 'Back'}</button>}
+                {wizardStep > 1 && <button type="button" onClick={() => { setWizardError(''); setWizardStep((step) => (step - 1) as 1 | 2); }} className="min-h-[40px] rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50 sm:min-h-0">{zh ? '上一步' : 'Back'}</button>}
                 {wizardStep < 2 ? (
-                  <button type="button" onClick={() => { setWizardError(''); setWizardStep((step) => (step + 1) as 1 | 2); }} className="rounded-xl bg-cyan-600 px-3 py-2 text-xs font-semibold text-white hover:bg-cyan-700">{zh ? '下一步' : 'Next'}</button>
+                  <button type="button" onClick={() => { setWizardError(''); setWizardStep((step) => (step + 1) as 1 | 2); }} className="min-h-[40px] rounded-xl bg-cyan-600 px-3 py-2 text-xs font-semibold text-white hover:bg-cyan-700 sm:min-h-0">{zh ? '下一步' : 'Next'}</button>
                 ) : (
-                  <button type="button" onClick={() => void createPlatformProfile()} disabled={wizardSaving} className="inline-flex items-center gap-2 rounded-xl bg-cyan-600 px-3 py-2 text-xs font-semibold text-white hover:bg-cyan-700 disabled:opacity-50">{wizardSaving ? <Loader2 size={14} className="animate-spin" /> : wizardMode === 'edit' ? <Save size={14} /> : <Plus size={14} />}{wizardMode === 'edit' ? (zh ? '保存修改' : 'Save changes') : (zh ? '创建平台' : 'Create platform')}</button>
+                  <button type="button" onClick={() => void createPlatformProfile()} disabled={wizardSaving} className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-cyan-600 px-3 py-2 text-xs font-semibold text-white hover:bg-cyan-700 disabled:opacity-50 sm:min-h-0">{wizardSaving ? <Loader2 size={14} className="animate-spin" /> : wizardMode === 'edit' ? <Save size={14} /> : <Plus size={14} />}{wizardMode === 'edit' ? (zh ? '保存修改' : 'Save changes') : (zh ? '创建平台' : 'Create platform')}</button>
                 )}
               </div>
             </div>
@@ -804,7 +804,7 @@ const PlatformRegistryTab: React.FC<Props> = ({ language, currentUser }) => {
           ))}
         </div>
         <div className={`${panelClass} flex flex-wrap items-center gap-2 p-2.5`}>
-          <div className="relative min-w-[220px] flex-1">
+          <div className="relative min-w-0 w-full sm:min-w-[220px] sm:flex-1">
             <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
             <input type="text"
               value={search}
@@ -876,10 +876,10 @@ const PlatformRegistryTab: React.FC<Props> = ({ language, currentUser }) => {
                       </div>
                       {ready ? <ShieldCheck size={16} className="shrink-0 text-emerald-500" /> : <ShieldAlert size={16} className="shrink-0 text-amber-500" />}
                     </div>
-                    <div className="mt-3 grid grid-cols-3 gap-2 text-[10px] text-slate-500">
+                    <div className="mt-3 grid grid-cols-1 gap-1 text-[10px] text-slate-500 sm:grid-cols-3 sm:gap-2">
                       <span>{profile.vendor || '—'}</span>
                       <span>{zh ? '设备' : 'Devices'} {Number(profile.bound_device_count || 0)}</span>
-                      <span className="text-right">{zh ? '动作' : 'Actions'} {Number(profile.current_action_count || 0)}</span>
+                      <span className="sm:text-right">{zh ? '动作' : 'Actions'} {Number(profile.current_action_count || 0)}</span>
                     </div>
                   </button>
                 );
@@ -1086,7 +1086,7 @@ const PlatformRegistryTab: React.FC<Props> = ({ language, currentUser }) => {
                         {actionsError && <div className="mb-3 rounded-xl border border-amber-100 bg-amber-50 px-3 py-2 text-xs text-amber-700">{actionsError}</div>}
                         <div className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/80 px-3 py-2 text-[10px] leading-4 text-slate-600">
                           <span>{zh ? 'Playbook 只保存 action_code；Release 发布的是平台映射快照，未修改的命令会从已发布版本带入。未绑定时不会改写命令或回退到其他模板。' : 'Playbooks store only action_code. A release publishes the platform mapping snapshot; unchanged commands are carried forward. Unbound actions never rewrite commands or fall back to another template.'}</span>
-                          <label className="relative min-w-[220px] flex-1 sm:max-w-xs">
+                          <label className="relative min-w-0 w-full sm:min-w-[220px] sm:flex-1 sm:max-w-xs">
                             <Search size={12} className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-slate-400" />
                             <input type="search" value={actionSearch} onChange={(event) => setActionSearch(event.target.value)} placeholder={zh ? '筛选 action_code / 命令' : 'Filter action_code / command'} className="w-full rounded-lg border border-slate-200 bg-white px-7 py-1.5 text-[10px] text-slate-700 outline-none focus:border-cyan-400 focus:ring-2 focus:ring-cyan-100" />
                           </label>
@@ -1131,7 +1131,7 @@ const PlatformRegistryTab: React.FC<Props> = ({ language, currentUser }) => {
                                   )}
                                   {editingActionCode === action.action_code ? (
                                     <div className="mt-3 flex flex-wrap items-center gap-2">
-                                      <input value={editingCommand} onChange={(event) => setEditingCommand(event.target.value)} className="min-w-[240px] flex-1 rounded-lg border border-cyan-200 bg-white px-2.5 py-2 font-mono text-[10px] outline-none focus:ring-2 focus:ring-cyan-100" aria-label={zh ? '动作命令' : 'Action command'} />
+                                      <input value={editingCommand} onChange={(event) => setEditingCommand(event.target.value)} className="min-w-0 w-full rounded-lg border border-cyan-200 bg-white px-2.5 py-2 font-mono text-[10px] outline-none focus:ring-2 focus:ring-cyan-100 sm:min-w-[240px] sm:flex-1" aria-label={zh ? '动作命令' : 'Action command'} />
                                       <button type="button" onClick={() => void saveActionMapping(action)} disabled={actionSaving} className="inline-flex items-center gap-1 rounded-lg bg-cyan-600 px-2.5 py-2 text-[10px] font-semibold text-white hover:bg-cyan-700 disabled:opacity-50"><Save size={12} />{actionSaving ? (zh ? '保存中' : 'Saving') : (zh ? '保存命令' : 'Save command')}</button>
                                       <button type="button" onClick={() => setEditingActionCode('')} className="rounded-lg px-2.5 py-2 text-[10px] font-semibold text-slate-500 hover:bg-slate-100">{zh ? '取消' : 'Cancel'}</button>
                                     </div>
@@ -1192,8 +1192,8 @@ const PlatformRegistryTab: React.FC<Props> = ({ language, currentUser }) => {
         icon={ShieldAlert}
         iconClassName="bg-rose-100 text-rose-700"
         headerClassName="border-b border-rose-100 bg-rose-50/70"
-        panelClassName="w-full max-w-lg rounded-2xl border border-rose-100 bg-white shadow-2xl"
-        bodyClassName="p-5"
+        panelClassName="max-h-[92dvh] w-full max-w-full overflow-y-auto rounded-t-2xl border border-rose-100 bg-white shadow-2xl sm:max-w-lg sm:rounded-2xl"
+        bodyClassName="px-5 pt-5 pb-[calc(1.25rem+var(--safe-bottom))] sm:pb-5"
       >
         <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); if (rejectReleaseId) void transitionRelease(rejectReleaseId, 'reject', rejectReleaseReason.trim()); }}>
           <p className="text-xs leading-5 text-slate-600">{zh ? '驳回后 Release 会退回草稿，提交人可以修改动作映射后再次提交。原因会记录在审计日志中。' : 'The release returns to DRAFT so its submitter can correct the mappings. The reason is stored in the audit log.'}</p>

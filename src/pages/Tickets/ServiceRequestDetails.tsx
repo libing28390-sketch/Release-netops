@@ -143,7 +143,7 @@ const ServiceRequestDetails: React.FC<ServiceRequestDetailsProps> = ({ detail, l
       closeDisabled={actionLoading || linkLoading}
       language={language}
       widthClassName="max-w-5xl"
-      className="!max-h-[94vh]"
+      className="!max-h-[92dvh] max-w-full !pb-[var(--safe-bottom)]"
       actions={null}
       bodyClassName="space-y-4"
     >
@@ -165,7 +165,7 @@ const ServiceRequestDetails: React.FC<ServiceRequestDetailsProps> = ({ detail, l
             {linkedChangeOrders.length ? <ul className="divide-y divide-[var(--ui-border)]">{linkedChangeOrders.map((order) => <li key={order.id} className="flex min-w-0 items-center justify-between gap-3 py-2 first:pt-0 text-[var(--ui-text-body)]"><span className="min-w-0 break-words font-semibold text-[var(--ui-fg)]">{order.order_number || order.id}{order.title ? ` · ${order.title}` : ''}</span><span className="shrink-0 text-[var(--ui-text-caption)] text-[var(--ui-fg-muted)]">{order.status || '—'}</span></li>)}</ul> : <p className="text-[var(--ui-text-caption)] text-[var(--ui-fg-muted)]">{zh ? '暂无关联变更单。' : 'No linked change orders.'}</p>}
             {allowedActions.includes('link_change_order') && <form onSubmit={submitChangeOrderLink} className="mt-3 border-t border-[var(--ui-border)] pt-3">
               <div className="flex flex-wrap items-end gap-2">
-                <label className="min-w-[220px] flex-1 text-[var(--ui-text-label)] font-medium text-[var(--ui-fg-muted)]">{zh ? '关联已创建的变更单编号' : 'Link an existing change order'}<input value={changeOrderNumber} onChange={(event) => setChangeOrderNumber(event.target.value)} maxLength={120} placeholder={zh ? '例如：CO-2026-001' : 'e.g. CO-2026-001'} disabled={linkLoading} className={ticketInputClass} /></label>
+                <label className="min-w-0 w-full flex-1 text-[var(--ui-text-label)] font-medium text-[var(--ui-fg-muted)] sm:min-w-[220px]">{zh ? '关联已创建的变更单编号' : 'Link an existing change order'}<input value={changeOrderNumber} onChange={(event) => setChangeOrderNumber(event.target.value)} maxLength={120} placeholder={zh ? '例如：CO-2026-001' : 'e.g. CO-2026-001'} disabled={linkLoading} className={ticketInputClass} /></label>
                 <ActionButton type="submit" disabled={!changeOrderNumber.trim() || linkLoading} icon={linkLoading ? LoaderCircle : Link2} iconClassName={linkLoading ? 'animate-spin' : undefined}>{zh ? '关联' : 'Link'}</ActionButton>
               </div>
               <p className="mt-2 flex items-start gap-1.5 text-[var(--ui-text-caption)] leading-4 text-[var(--ui-fg-muted)]"><ArrowUpRight size={12} className="mt-0.5 shrink-0" aria-hidden="true" />{zh ? '配置修改仍需在变更管理中创建并完成审批。这里仅关联已有变更单。' : 'Configuration changes must use the existing change approval flow. This only links an existing change order.'}</p>

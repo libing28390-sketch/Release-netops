@@ -6,7 +6,7 @@ import { ActionButton } from '../../components/ui/ActionIconButton';
 import { SelectField, TextField } from '../../components/ui/FormField';
 import { TicketDialog } from '../../components/tickets/TicketUI';
 import { businessApi, errorCode, newIdempotencyKey, type Customer } from './api';
-import { InlineError } from './components';
+import { BUSINESS_DIALOG_CLASS, InlineError } from './components';
 import { BUSINESS_TYPES, businessTypeLabel } from './labels';
 
 const MBPS = 1_000_000;
@@ -78,7 +78,7 @@ export function validateCheckForm(form: CheckFormState, zh: boolean): Record<str
   return errors;
 }
 
-const chipClass = (active: boolean) => `rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors ${active
+const chipClass = (active: boolean) => `rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors sm:py-0.5 ${active
   ? 'border-[var(--ui-accent)] bg-[var(--ui-accent-subtle)] text-[var(--ui-accent)]'
   : 'border-[var(--ui-border)] bg-[var(--ui-surface)] text-[var(--ui-fg-muted)] hover:border-[var(--ui-accent)]/50 hover:text-[var(--ui-fg)]'}`;
 
@@ -186,6 +186,7 @@ export const ResourceCheckDialog: React.FC<{ language: string; onClose: () => vo
       closeDisabled={busy}
       language={language}
       widthClassName="max-w-3xl"
+      className={BUSINESS_DIALOG_CLASS}
       bodyClassName="space-y-4"
       actions={(
         <>
@@ -208,7 +209,7 @@ export const ResourceCheckDialog: React.FC<{ language: string; onClose: () => vo
             </div>
             <span className="text-[11px] text-[var(--ui-fg-muted)]">{zh ? '带 * 为必填项' : '* Required'}</span>
           </div>
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <SelectField label={zh ? '业务类型 *' : 'Service type (required)'} {...validation('business_type')} value={form.business_type} onChange={set('business_type')} language={zh ? 'zh' : 'en'}
               options={Object.keys(BUSINESS_TYPES).map((key) => ({ value: key, label: businessTypeLabel(key, zh) }))} disabled={busy} />
             <div>
@@ -235,7 +236,7 @@ export const ResourceCheckDialog: React.FC<{ language: string; onClose: () => vo
                 </p>
               )}
             </div>
-            <div className="md:col-span-2">
+            <div className="sm:col-span-2">
               <div className="relative flex items-start gap-1.5">
                 <div className="min-w-0 flex-1">
                   <TextField label={zh ? '期望开通日期 *' : 'Expected date (required)'} value={form.date} onChange={set('date')} disabled={busy}
@@ -257,7 +258,7 @@ export const ResourceCheckDialog: React.FC<{ language: string; onClose: () => vo
                     title={zh ? '打开日历选择日期' : 'Open calendar'}
                     aria-label={zh ? '选择日期' : 'Pick date'}
                     onClick={openCalendar}
-                    className="flex h-[38px] w-[38px] items-center justify-center rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] text-[var(--ui-fg-muted)] transition-colors hover:border-[var(--ui-accent)] hover:text-[var(--ui-accent)]"
+                    className="flex h-[44px] w-[44px] items-center justify-center rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] text-[var(--ui-fg-muted)] transition-colors hover:border-[var(--ui-accent)] hover:text-[var(--ui-accent)] sm:h-[38px] sm:w-[38px]"
                   >
                     <Calendar size={15} aria-hidden="true" />
                   </button>
@@ -326,7 +327,7 @@ export const ResourceCheckDialog: React.FC<{ language: string; onClose: () => vo
               ))}
             </div>
           </div>
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <TextField label={zh ? '下行带宽 Mbps *' : 'Down Mbps (required)'} type="number" min={0} max={400000} step="any" value={form.down} onChange={set('down')} disabled={busy} {...validation('down')} />
             <TextField label={zh ? '上行带宽 Mbps *' : 'Up Mbps (required)'} type="number" min={0} max={400000} step="any" value={form.up} onChange={set('up')} disabled={busy} {...validation('up')} />
           </div>
@@ -350,7 +351,7 @@ export const ResourceCheckDialog: React.FC<{ language: string; onClose: () => vo
             <ChevronDown size={14} className={`transition-transform ${showOptional ? 'rotate-180' : ''}`} aria-hidden="true" />
           </button>
           {showOptional && (
-            <div className="grid grid-cols-1 gap-4 border-t border-[var(--ui-border)] p-4 md:grid-cols-2">
+            <div className="grid grid-cols-1 gap-4 border-t border-[var(--ui-border)] p-4 sm:grid-cols-2">
               <div>
                 <TextField label={zh ? '接入方式（选填）' : 'Access type (optional)'} value={form.access_type} onChange={set('access_type')} disabled={busy} placeholder={zh ? '例如：光纤 / MSTP' : 'e.g. Fiber'} />
                 <div className="mt-1.5 flex flex-wrap gap-1.5">
@@ -371,7 +372,7 @@ export const ResourceCheckDialog: React.FC<{ language: string; onClose: () => vo
                   ))}
                 </div>
               </div>
-              <TextField className="md:col-span-2" label={zh ? '其他需求（选填）' : 'Requirements (optional)'} value={form.requirements} onChange={set('requirements')} multiline rows={3} disabled={busy}
+              <TextField className="sm:col-span-2" label={zh ? '其他需求（选填）' : 'Requirements (optional)'} value={form.requirements} onChange={set('requirements')} multiline rows={3} disabled={busy}
                 placeholder={zh ? '如：双路由保护、BGP 对接、静态公网 IP 段需求等' : 'Dual-path protection, BGP peering, static IP block, etc.'} />
             </div>
           )}

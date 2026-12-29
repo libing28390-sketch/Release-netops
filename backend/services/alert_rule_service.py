@@ -317,7 +317,7 @@ def list_rules(tenant_id: str | None = 'tenant-default') -> list[dict[str, Any]]
         if tenant_id is None:
             rows = conn.execute(
                 '''SELECT * FROM alert_rules
-                   ORDER BY metric_type ASC, enabled DESC, scope_type DESC, updated_at DESC, name ASC'''
+                   ORDER BY metric_type ASC, enabled DESC, scope_type DESC, updated_at DESC, name ASC, id ASC'''
             ).fetchall()
         else:
             tenant_id = _tenant_id(tenant_id)
@@ -407,8 +407,11 @@ def list_rules_paginated(
             filtered_conditions.append('metric_type = ?')
             filtered_params.append(metric_filter)
         filtered_where_sql = f"WHERE {' AND '.join(filtered_conditions)}" if filtered_conditions else ''
-        total_row = conn.execute( f'SELECT COUNT(*) AS count FROM alert_rules {filtered_where_sql}',  tuple(filtered_params),).fetchone()
-        total = int(total_row['count'] or 0) if total_row else 0
+        if metric_filter and metric_filter != 'all':
+            total = int(conn.execute(f'SELECT COUNT(*) AS count FROM alert_rules {filtered_where_sql}',
+                                     tuple(filtered_params)).fetchone()['count'])
+        else:
+            total = category_counts.get(cat_filter, 0)
         offset = (current_page - 1) * current_page_size
         rows = conn.execute(
             f'''

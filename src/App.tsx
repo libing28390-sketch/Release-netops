@@ -19,13 +19,12 @@ import {
 } from './domain/licenseModules';
 import AppMainContent from './components/AppMainContent';
 import { AppRuntimeBoundary } from './components/AppRuntimeBoundary';
-import type { ToastState } from './components/ToastNotification';
 import { buildConnectionTestMessage, buildConnectionTestHint, buildConnectionCheckStatus, connectionCheckBadgeMeta, formatConnectionCheckTime } from './utils/connectionHelpers';
 import { useConfigDiff } from './hooks/useConfigDiff';
-import { useTheme } from './hooks/useTheme';
 import { useNotifications } from './hooks/useNotifications';
-import { useAuth } from './hooks/useAuth';
-import { useSystem, LICENSE_CHANGED_EVENT } from './hooks/useSystem';
+import type { ConsoleProps } from './AppEntry';
+import { StartupScreen } from './components/StartupScreen';
+import { LICENSE_CHANGED_EVENT } from './hooks/useSystem';
 import { useInventory, resetInventoryDeviceCache } from './hooks/useInventory';
 import { useInventoryStore } from './store/inventoryStore';
 import { useMonitoringStore } from './store/monitoringStore';
@@ -76,7 +75,6 @@ const CustomCommandModal = lazy(() => import('./components/CustomCommandModal'))
 const AddScenarioModal = lazy(() => import('./components/AddScenarioModal'));
 const CommandPreviewModal = lazy(() => import('./components/CommandPreviewModal'));
 const SetupWizard = lazy(() => import('./components/SetupWizard'));
-const LoginScreen = lazy(() => import('./components/LoginScreen'));
 const LicenseManagementPage = lazy(() => import('./pages/LicenseManagementPage'));
 
 // Types imported from ./types — re-export User as UserType to avoid clash with lucide-react User icon
@@ -293,7 +291,7 @@ export const useAppSharedDataRefreshLifecycle = ({
 
 // Sparkline imported from ./components/Sparkline
 
-const App: React.FC = () => {
+const App: React.FC<ConsoleProps> = ({ auth, system, theme, toast, setToast, showToast }) => {
   const {
     sidebarCollapsed, setSidebarCollapsed,
     showSetupWizard, setShowSetupWizard,
@@ -383,46 +381,14 @@ const App: React.FC = () => {
     scenarioDraftOrigin: s.scenarioDraftOrigin, setScenarioDraftOrigin: s.setScenarioDraftOrigin,
     isSavingScenario: s.isSavingScenario, setIsSavingScenario: s.setIsSavingScenario,
   })));
-  const { t, language, setLanguage } = useI18n();
+  const { t, language } = useI18n();
   const location = useLocation();
   const navigate = useNavigate();
-  const { themeMode, setThemeMode, resolvedTheme } = useTheme();
-  const [toast, setToast] = useState<ToastState | null>(null);
-  const showToast = useCallback((message: string, type: 'success' | 'error' | 'info' = 'info') => {
-    setToast({ message, type });
-    // 自动清除
-    setTimeout(() => { setToast(null); }, 5000);
-  }, []);
+  const { themeMode, setThemeMode, resolvedTheme } = theme;
   const userMenuRef = React.useRef<HTMLDivElement | null>(null);
   const {
-    isAuthenticated,
-    setIsAuthenticated,
-    authChecking,
-    currentUser,
-    setCurrentUser,
-    isAuthenticating,
-    loginError,
-    setLoginError,
-    loginForm,
-    setLoginForm,
-    handleLogin,
-    handleLogout,
-    handleLanguagePreferenceChange,
-    handleSwitchUser,
-    rememberMe,
-    setRememberMe,
-    showLoginPwd,
-    setShowLoginPwd,
-    mfaRequired,
-    setMfaRequired,
-    handleMfaVerify,
-    captchaRequired,
-    captchaImage,
-    captchaCode,
-    setCaptchaCode,
-    loadingCaptcha,
-    refreshCaptcha,
-  } = useAuth({ language, setLanguage, showToast, setShowSetupWizard, setShowUserMenu, setShowNotifications, });
+    isAuthenticated, currentUser, setCurrentUser, handleLogout, handleLanguagePreferenceChange, handleSwitchUser,
+  } = auth;
   const {
     systemInfo,
     loading: systemInfoLoading,
@@ -432,7 +398,7 @@ const App: React.FC = () => {
     isReadOnlyModule,
     isMinimalRecovery,
     isExpiredReadonly,
-  } = useSystem();
+  } = system;
   const entitlementsReady = isAuthenticated && Boolean(systemInfo?.license) && !systemInfoLoading;
   const monitoringAllowed = entitlementsReady && hasModule('monitoring');
   const cmdbAllowed = entitlementsReady && (hasModule('cmdb') || isReadOnlyModule('cmdb'));
@@ -474,12 +440,6 @@ const App: React.FC = () => {
   const sessionIdentity = isAuthenticated
     ? `${currentUser.id || currentUser.username}:${fingerprintSessionToken(localStorage.getItem('netops_token') || '')}`
     : '';
-  // Refresh entitlements immediately on same-tab login or account switch (storage events do not fire in the same tab).
-  useEffect(() => {
-    if (isAuthenticated && sessionIdentity) {
-      void fetchSystemInfo(false);
-    }
-  }, [isAuthenticated, sessionIdentity, fetchSystemInfo]);
   // Preload active route chunk only after entitlements resolve and route is permitted
   useEffect(() => {
     if (localStorage.getItem('netops_token') && entitlementsReady && !isMinimalRecovery && canAccessCommandPath(location.pathname)) {
@@ -501,7 +461,7 @@ const App: React.FC = () => {
     if (activeTab === 'access' || activeTab === 'access-favorites' || activeTab === 'access-history') return 'all-light';
     return 'light';
   }, [activeTab, automationPage]);
-  const { devices, setDevices, selectedDevice, setSelectedDevice, devicesLastUpdatedAt, fetchDevicesData, normalizeDeviceRecord } = useInventory(deviceFetchMode);
+  const { devices, setDevices, selectedDevice, setSelectedDevice, devicesLastUpdatedAt, devicesError, fetchDevicesData, normalizeDeviceRecord } = useInventory(deviceFetchMode);
   const {
     notifications,
     setNotifications,
@@ -669,8 +629,15 @@ const App: React.FC = () => {
     topologyDiscoveryRunning,
     topologyDiscoveryProgress,
     topologyDiscoveryDevices,
+    topologyDiscoveryDevicePagination,
+    topologyDiscoveryHasMoreDevices,
+    topologyDiscoveryLoadingMore,
+    topologyDiscoveryLoadMoreError,
+    loadMoreTopologyDiscoveryDevices,
     topologySites,
     topologyDataError,
+    topologyDataTruncated,
+    topologyTruncationInfo,
     topologyRef,
     hideStaleLinks,
     setHideStaleLinks,
@@ -1530,13 +1497,13 @@ const App: React.FC = () => {
   const coreAppValue = useMemo(() => ({
     activeTab, inventorySubPage, configPage, automationPage, changeOrderPage, ipamPage, cmdbPage, dcimPage, dcimRoute, language, t, navigate, navTo, showToast, setActiveTab, isAuthenticated,
     currentUser, users,
-    devices, fetchDevicesData, devicesLastUpdatedAt,
+    devices, fetchDevicesData, devicesLastUpdatedAt, devicesError,
     outboundHealth, outboundLoading, outboundTargetHistory, outboundTargetHistoryLoading, outboundHistoryHours, setOutboundHistoryHours,
     fetchOutboundHealth, fetchOutboundTargetHistory, triggerOutboundProbe, saveOutboundTarget, deleteOutboundTarget,
   }), [
     activeTab, inventorySubPage, configPage, automationPage, changeOrderPage, ipamPage, cmdbPage, dcimPage, dcimRoute, language, t, navigate, navTo, showToast, setActiveTab, isAuthenticated,
     currentUser, users,
-    devices, fetchDevicesData, devicesLastUpdatedAt,
+    devices, fetchDevicesData, devicesLastUpdatedAt, devicesError,
     outboundHealth, outboundLoading, outboundTargetHistory, outboundTargetHistoryLoading, outboundHistoryHours, setOutboundHistoryHours,
     fetchOutboundHealth, fetchOutboundTargetHistory, triggerOutboundProbe, saveOutboundTarget, deleteOutboundTarget,
   ]);
@@ -1679,7 +1646,10 @@ const App: React.FC = () => {
   ]);
   const topologyValue = useMemo(() => ({
     setSelectedTopologyDeviceId, setSelectedTopologyLinkKey, topologyDiscoveryRunning,
-    topologyDiscoveryProgress, topologyDiscoveryDevices, topologySites, topologyDataError,
+    topologyDiscoveryProgress, topologyDiscoveryDevices,
+    topologyDiscoveryDevicePagination, topologyDiscoveryHasMoreDevices, topologyDiscoveryLoadingMore,
+    topologyDiscoveryLoadMoreError, loadMoreTopologyDiscoveryDevices,
+    topologySites, topologyDataError, topologyDataTruncated, topologyTruncationInfo,
     topologyStats, topologyLinkStats,
     topologySearch, topologySiteFilter, topologyGraphView, topologyTagFilter, topologyRoleFilter, topologyStatusFilter,
     topologyLinkStatusFilter, topologyProtocolFilter,
@@ -1695,7 +1665,10 @@ const App: React.FC = () => {
     getTopologyOperationalTone,
   }), [
     setSelectedTopologyDeviceId, setSelectedTopologyLinkKey, topologyDiscoveryRunning,
-    topologyDiscoveryProgress, topologyDiscoveryDevices, topologySites, topologyDataError,
+    topologyDiscoveryProgress, topologyDiscoveryDevices,
+    topologyDiscoveryDevicePagination, topologyDiscoveryHasMoreDevices, topologyDiscoveryLoadingMore,
+    topologyDiscoveryLoadMoreError, loadMoreTopologyDiscoveryDevices,
+    topologySites, topologyDataError, topologyDataTruncated, topologyTruncationInfo,
     topologyStats, topologyLinkStats,
     topologySearch, topologySiteFilter, topologyGraphView, topologyTagFilter, topologyRoleFilter, topologyStatusFilter,
     topologyLinkStatusFilter, topologyProtocolFilter,
@@ -1709,67 +1682,7 @@ const App: React.FC = () => {
     setTopologyLinkStatusFilter, setTopologyProtocolFilter,
     formatTopologyPort, formatTopologyInterfaceTelemetry, formatTopologyLastSeen, formatTopologyOperationalState, formatTopologyEvidenceLabel,
   ]);
-  if (authChecking) {
-    return (
-      <div role="status" className="min-h-screen bg-[#00172D] flex flex-col items-center justify-center gap-4 text-sm text-white">
-        <div aria-hidden="true" className="w-8 h-8 border-2 border-[#00bceb] border-t-transparent rounded-full animate-spin" />
-        <p>{language === 'zh' ? '正在验证登录状态。连接中断时会自动重试。' : 'Verifying your session. We’ll retry if the connection is interrupted.'}</p>
-      </div>
-    );
-  }
-  if (!isAuthenticated) {
-    const isDark = resolvedTheme === 'dark';
-    return (
-      <Suspense fallback={<div className="min-h-screen bg-[#00172D] flex items-center justify-center"><div className="w-8 h-8 border-2 border-[#00bceb] border-t-transparent rounded-full animate-spin" /></div>}>
-      <LoginScreen
-        isDark={isDark}
-        t={t}
-        loginForm={loginForm}
-        loginError={loginError}
-        showLoginPwd={showLoginPwd}
-        rememberMe={rememberMe}
-        isAuthenticating={isAuthenticating}
-        mfaRequired={mfaRequired}
-        onMfaSubmit={handleMfaVerify}
-        onCancelMfa={() => {
-          setMfaRequired(false);
-          setLoginError(null);
-        }}
-        onUsernameChange={(value) => {
-          setLoginForm({ ...loginForm, username: value });
-          setLoginError(null);
-        }}
-        onPasswordChange={(value) => {
-          setLoginForm({ ...loginForm, password: value });
-          setLoginError(null);
-        }}
-        onTogglePassword={() => setShowLoginPwd((value) => !value)}
-        onRememberMeChange={setRememberMe}
-        captchaRequired={captchaRequired}
-        captchaImage={captchaImage}
-        captchaCode={captchaCode}
-        onCaptchaChange={setCaptchaCode}
-        loadingCaptcha={loadingCaptcha}
-        onRefreshCaptcha={refreshCaptcha}
-        onSubmit={handleLogin}
-      />
-      </Suspense>
-    );
-  }
-  if (!systemInfo && !systemInfoError) {
-    return (
-      <div role="status" className="min-h-screen bg-[var(--app-bg)] flex flex-col items-center justify-center gap-3 p-6">
-        <div className="w-full max-w-md space-y-3 rounded-2xl border border-[var(--header-border)] bg-[var(--card-bg)] p-6 shadow-sm">
-          <div className="h-5 w-40 rounded bg-slate-200 dark:bg-white/10 animate-pulse" />
-          <div className="h-3 w-full rounded bg-slate-200/80 dark:bg-white/10 animate-pulse" />
-          <div className="h-3 w-3/4 rounded bg-slate-200/80 dark:bg-white/10 animate-pulse" />
-        </div>
-        <p className="text-xs text-[var(--muted-text)]">
-          {language === 'zh' ? '正在加载系统授权与模块配置…' : 'Loading license and module entitlements…'}
-        </p>
-      </div>
-    );
-  }
+  if (!systemInfo && !systemInfoError) return <StartupScreen language={language} />;
   if (!systemInfo && systemInfoError) {
     if (showRecoveryLicensePage || isLicenseRecoveryPath(location.pathname)) {
       return (

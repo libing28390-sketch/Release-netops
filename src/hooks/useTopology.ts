@@ -6,6 +6,9 @@ import { authHeaders } from '../api/http';
 import { parseJsonObject } from '../components/shared';
 import { normalizeTopologyPort, type TopologyOperationalState } from '../utils/topologyCore';
 import { TOPOLOGY_LINK_LOAD_TIERS } from '../utils/topologyLinkLoad';
+import { clearApiQueryCache } from './useApiQuery';
+import { LICENSE_CHANGED_EVENT } from './useSystem';
+import { clearTopologyIconsCache } from './useTopologyIcons';
 import { useTopologyVisibleDevices } from './useTopologyVisibleDevices';
 import { useTopologySelectionSync } from './useTopologySelectionSync';
 
@@ -109,11 +112,36 @@ export type TopologyDiscoveryProgress = {
   success_devices: number;
   partial_devices?: number;
   failed_devices: number;
+  cancelled_devices?: number;
+  skipped_devices?: number;
   running_devices: number;
   pending_devices: number;
   progress_percent: number;
   started_at?: string;
   completed_at?: string | null;
+  last_error_code?: string;
+  summary?: Record<string, unknown>;
+};
+
+export type TopologyTruncationInfo = {
+  linksTruncated: boolean;
+  linksLimit: number | null;
+  graphTruncated: boolean;
+  graphLimit: number | null;
+};
+
+export type TopologyDiscoveryDevicePagination = {
+  limit: number;
+  offset: number;
+  total: number;
+  has_more: boolean;
+  loaded: number;
+};
+
+export type TopologyRefreshOptions = {
+  signal?: AbortSignal;
+  refreshSites?: boolean;
+  allowEmptyDeviceRefresh?: boolean;
 };
 
 export type TopologyLinkStatusFilter = 'all' | 'up' | 'degraded' | 'down' | 'stale' | 'unknown';
@@ -203,13 +231,46 @@ const normalizeUnmanagedLink = (link: any) => ({
   evidence_count: Number(link?.evidence_count || 1), operational_state: 'unknown',
 });
 
+const discoveryDeviceKey = (item: any): string => (
+  String(item?.device_id || item?.id || `${item?.hostname || ''}:${item?.ip_address || ''}`).trim()
+);
+
+export const mergeTopologyDiscoveryDevices = (existing: any[], incoming: any[]): any[] => {
+  const merged = new Map<string, any>();
+  existing.forEach((item) => {
+    const key = discoveryDeviceKey(item);
+    if (key) merged.set(key, item);
+  });
+  incoming.forEach((item) => {
+    const key = discoveryDeviceKey(item);
+    if (key) merged.set(key, item);
+  });
+  return Array.from(merged.values());
+};
+
+const normalizeDiscoveryProgress = (run: any): TopologyDiscoveryProgress => {
+  if (!run || typeof run !== 'object') return run;
+  const summary = run.summary && typeof run.summary === 'object' ? run.summary : undefined;
+  const skippedFromSummary = summary && typeof summary.skipped_devices === 'number' ? summary.skipped_devices : undefined;
+  const cancelledFromSummary = summary && typeof summary.cancelled_devices === 'number' ? summary.cancelled_devices : undefined;
+  return {
+    ...run,
+    ...(run.skipped_devices === undefined && skippedFromSummary !== undefined ? { skipped_devices: skippedFromSummary } : {}),
+    ...(run.cancelled_devices === undefined && cancelledFromSummary !== undefined ? { cancelled_devices: cancelledFromSummary } : {}),
+  } as TopologyDiscoveryProgress;
+};
+
+const isUnmanagedDeviceId = (id: string, unmanagedNodeIds: ReadonlySet<string>): boolean => (
+  !id || id.startsWith('unmanaged::') || unmanagedNodeIds.has(id)
+);
+
 interface UseTopologyArgs {
   devices: Device[];
   language: Language;
   showToast: (message: string, type?: 'success' | 'error' | 'info') => void;
   isAuthenticated: boolean;
   enabled: boolean;
-  refreshDevices?: () => Promise<unknown>;
+  refreshDevices?: (assetType?: string, options?: { force?: boolean }) => Promise<unknown>;
 }
 
 export const useTopology = ({ devices, language, showToast, isAuthenticated, enabled, refreshDevices }: UseTopologyArgs) => {
@@ -234,22 +295,100 @@ export const useTopology = ({ devices, language, showToast, isAuthenticated, ena
   const [topologyDiscoveryRunId, setTopologyDiscoveryRunId] = useState<string | null>(null);
   const [topologyDiscoveryProgress, setTopologyDiscoveryProgress] = useState<TopologyDiscoveryProgress | null>(null);
   const [topologyDiscoveryDevices, setTopologyDiscoveryDevices] = useState<any[]>([]);
+  const [topologyDiscoveryDevicePagination, setTopologyDiscoveryDevicePagination] = useState<TopologyDiscoveryDevicePagination | null>(null);
+  const [topologyDiscoveryLoadingMore, setTopologyDiscoveryLoadingMore] = useState(false);
+  const [topologyDiscoveryLoadMoreError, setTopologyDiscoveryLoadMoreError] = useState('');
   const [topologySites, setTopologySites] = useState<TopologySiteSummary[]>([]);
   const [topologyNodeMetadata, setTopologyNodeMetadata] = useState<Record<string, Partial<Device>>>({});
   const [topologyCollectionStatuses, setTopologyCollectionStatuses] = useState<Record<string, Partial<Device>>>({});
   const [topologyDataError, setTopologyDataError] = useState('');
+  const [topologyDataTruncated, setTopologyDataTruncated] = useState(false);
+  const [topologyTruncationInfo, setTopologyTruncationInfo] = useState<TopologyTruncationInfo | null>(null);
   const [hideStaleLinks, setHideStaleLinks] = useState(true);
   const [hideOrphanDevices, setHideOrphanDevices] = useState(false);
   const topologyRef = useRef<HTMLDivElement>(null);
   const authExpiredSignaledRef = useRef(false);
   const lastUnknownEndpointRefreshRef = useRef('');
+  const unknownRefreshInFlightRef = useRef<string | null>(null);
   const topologyFetchAbortRef = useRef<AbortController | null>(null);
   const topologyFetchSeqRef = useRef(0);
+  const sitesLoadedAuthRef = useRef<string | null>(null);
+  const sessionAuthRef = useRef<string | null>(null);
+  const wasEnabledRef = useRef(false);
+  const discoverySessionSeqRef = useRef(0);
+  const discoveryPaginationAbortRef = useRef<AbortController | null>(null);
+  const discoveryLoadMoreInFlightRef = useRef(false);
+  const nextDeviceOffsetRef = useRef(0);
+  const topologyDiscoveryDevicesRef = useRef<any[]>(topologyDiscoveryDevices);
+  topologyDiscoveryDevicesRef.current = topologyDiscoveryDevices;
+  const topologyDiscoveryProgressRef = useRef<TopologyDiscoveryProgress | null>(topologyDiscoveryProgress);
+  topologyDiscoveryProgressRef.current = topologyDiscoveryProgress;
+  const topologyDiscoveryDevicePaginationRef = useRef<TopologyDiscoveryDevicePagination | null>(topologyDiscoveryDevicePagination);
+  topologyDiscoveryDevicePaginationRef.current = topologyDiscoveryDevicePagination;
   const devicesRef = useRef(devices);
   devicesRef.current = devices;
-  const refreshTopologyData = useCallback(async (signal?: AbortSignal) => {
+  const refreshDevicesRef = useRef(refreshDevices);
+  refreshDevicesRef.current = refreshDevices;
+  const showToastRef = useRef(showToast);
+  showToastRef.current = showToast;
+  const LRef = useRef(L);
+  LRef.current = L;
+  const currentAuthHeader = (authHeaders() as Record<string, string>).Authorization || '';
+
+  const resetTopologySessionState = useCallback((clearSharedCaches: boolean) => {
+    topologyFetchAbortRef.current?.abort();
+    topologyFetchAbortRef.current = null;
+    topologyFetchSeqRef.current += 1;
+    discoveryPaginationAbortRef.current?.abort();
+    discoveryPaginationAbortRef.current = null;
+    discoverySessionSeqRef.current += 1;
+    discoveryLoadMoreInFlightRef.current = false;
+    nextDeviceOffsetRef.current = 0;
+    lastUnknownEndpointRefreshRef.current = '';
+    unknownRefreshInFlightRef.current = null;
+    sitesLoadedAuthRef.current = null;
+    setTopologyLinks([]);
+    setTopologyUnmanagedNodes([]);
+    setTopologySites([]);
+    setTopologyNodeMetadata({});
+    setTopologyCollectionStatuses({});
+    setTopologyDataError('');
+    setTopologyDataTruncated(false);
+    setTopologyTruncationInfo(null);
+    setTopologyDiscoveryRunning(false);
+    setTopologyDiscoveryRunId(null);
+    setTopologyDiscoveryProgress(null);
+    setTopologyDiscoveryDevices([]);
+    setTopologyDiscoveryDevicePagination(null);
+    setTopologyDiscoveryLoadingMore(false);
+    setTopologyDiscoveryLoadMoreError('');
+    if (clearSharedCaches) {
+      clearTopologyIconsCache();
+      clearApiQueryCache();
+    }
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleSessionInvalidated = () => {
+      resetTopologySessionState(true);
+    };
+    window.addEventListener('netops:auth-expired', handleSessionInvalidated);
+    window.addEventListener(LICENSE_CHANGED_EVENT, handleSessionInvalidated);
+    return () => {
+      window.removeEventListener('netops:auth-expired', handleSessionInvalidated);
+      window.removeEventListener(LICENSE_CHANGED_EVENT, handleSessionInvalidated);
+    };
+  }, [resetTopologySessionState]);
+
+  const refreshTopologyData = useCallback(async (signalOrOptions?: AbortSignal | TopologyRefreshOptions) => {
+    const options: TopologyRefreshOptions = signalOrOptions instanceof AbortSignal
+      ? { signal: signalOrOptions }
+      : (signalOrOptions ?? {});
+    const { signal, refreshSites = false, allowEmptyDeviceRefresh = true } = options;
     const headers = authHeaders() as Record<string, string>;
-    if (!enabled || !isAuthenticated || !headers.Authorization) return;
+    const authTokenHeader = headers.Authorization || '';
+    if (!enabled || !isAuthenticated || !authTokenHeader) return;
     topologyFetchAbortRef.current?.abort();
     const controller = new AbortController();
     topologyFetchAbortRef.current = controller;
@@ -262,21 +401,27 @@ export const useTopology = ({ devices, language, showToast, isAuthenticated, ena
       }
       signal.addEventListener('abort', onExternalAbort, { once: true });
     }
-    const isStale = () => controller.signal.aborted || reqSeq !== topologyFetchSeqRef.current;
+    const isStale = () => (
+      controller.signal.aborted
+      || reqSeq !== topologyFetchSeqRef.current
+      || ((authHeaders() as Record<string, string>).Authorization || '') !== authTokenHeader
+    );
     const params = new URLSearchParams({ include_stale: hideStaleLinks ? 'false' : 'true' });
     if (topologySiteFilter !== 'all') params.set('site_id', topologySiteFilter);
     const graphParams = new URLSearchParams({ view: topologyGraphView, include_stale: hideStaleLinks ? 'false' : 'true' });
     if (topologySiteFilter !== 'all') graphParams.set('site_id', topologySiteFilter);
     const needsGraph = topologySiteFilter !== 'all' || topologyGraphView !== 'physical';
+    const shouldFetchSites = refreshSites || sitesLoadedAuthRef.current !== authTokenHeader;
     try {
       const init: RequestInit = { headers, signal: controller.signal };
       const [linksResponse, sitesResponse, graphResponse] = await Promise.all([
         fetch(`/api/topology/links?${params.toString()}`, init),
-        fetch('/api/topology/sites', init),
+        shouldFetchSites ? fetch('/api/topology/sites', init) : Promise.resolve(null),
         needsGraph ? fetch(`/api/topology/graph?${graphParams.toString()}`, init) : Promise.resolve(null),
       ]);
       if (isStale()) return;
       if ([linksResponse, sitesResponse, graphResponse].some((r) => r?.status === 401)) {
+        resetTopologySessionState(true);
         if (!authExpiredSignaledRef.current) {
           authExpiredSignaledRef.current = true;
           window.dispatchEvent(new Event('netops:auth-expired'));
@@ -287,10 +432,13 @@ export const useTopology = ({ devices, language, showToast, isAuthenticated, ena
       if (!linksResponse.ok) throw new Error(`topology_links_${linksResponse.status}`);
       const linksPayload = await linksResponse.json();
       if (isStale()) return;
+      const linksTruncated = Boolean(linksPayload?.truncated);
+      const linksLimit = typeof linksPayload?.limit === 'number' && Number.isFinite(linksPayload.limit) ? linksPayload.limit : null;
       const cs = linksPayload?.device_collection_status;
       setTopologyCollectionStatuses(cs && typeof cs === 'object' && !Array.isArray(cs) ? cs : {});
       const legacyLinks = Array.isArray(linksPayload?.links) ? linksPayload.links : [];
-      const unmanagedNodes = (Array.isArray(linksPayload?.unmanaged_nodes) ? linksPayload.unmanaged_nodes : []) .map(toUnmanagedDevice).filter((n: Device) => Boolean(n.id));
+      const unmanagedNodes: Device[] = (Array.isArray(linksPayload?.unmanaged_nodes) ? linksPayload.unmanaged_nodes : []).map(toUnmanagedDevice).filter((n: Device) => Boolean(n.id));
+      const unmanagedNodeIds = new Set<string>(unmanagedNodes.map((n) => String(n.id)));
       const unmanagedLinks = (Array.isArray(linksPayload?.unmanaged_links) ? linksPayload.unmanaged_links : [])
         .map(normalizeUnmanagedLink).filter((l: any) => Boolean(l.source_device_id && l.target_device_id));
       setTopologyUnmanagedNodes(unmanagedNodes);
@@ -298,9 +446,13 @@ export const useTopology = ({ devices, language, showToast, isAuthenticated, ena
       const physicalLinks = legacyLinks.filter((l: any) => { const r = String(l.relation_type || '').toUpperCase(); return !r || r === 'PHYSICAL'; });
       let nextLinks = [...legacyLinks, ...externalForView];
       const graphNodeMetadata: Record<string, Partial<Device>> = {};
+      let graphTruncated = false;
+      let graphLimit: number | null = null;
       if (graphResponse?.ok) {
         const gp = await graphResponse.json();
         if (isStale()) return;
+        graphTruncated = Boolean(gp?.truncated);
+        graphLimit = typeof gp?.limit === 'number' && Number.isFinite(gp.limit) ? gp.limit : null;
         const graphNodes = Array.isArray(gp?.nodes) ? gp.nodes : [];
         const graphEdges = Array.isArray(gp?.edges) ? gp.edges : [];
         const nodeMap = new Map<string, any>(graphNodes.map((n: any) => [String(n.id), n]));
@@ -351,28 +503,50 @@ export const useTopology = ({ devices, language, showToast, isAuthenticated, ena
       } else if (topologyGraphView === 'physical') {
         nextLinks = [...physicalLinks, ...externalForView];
       }
-      const nextNodeMetadata = { ...(linksPayload?.node_metadata && typeof linksPayload.node_metadata === 'object' ? linksPayload.node_metadata : {}), ...graphNodeMetadata, };
-      if (refreshDevices) {
+      const nextNodeMetadata = { ...(linksPayload?.node_metadata && typeof linksPayload.node_metadata === 'object' ? linksPayload.node_metadata : {}), ...graphNodeMetadata };
+      if (refreshDevices && (devicesRef.current.length > 0 || allowEmptyDeviceRefresh)) {
         const currentIds = new Set(devicesRef.current.map((d) => String(d.id)));
-        const unknownSig = [...new Set(nextLinks.flatMap((l: any) => [String(l.source_device_id || ''), String(l.target_device_id || '')]).filter((id) => id && !currentIds.has(id)))].sort().join('|');
-        if (unknownSig && unknownSig !== lastUnknownEndpointRefreshRef.current) {
+        const unknownSig = [...new Set(
+          nextLinks
+            .filter((l: any) => !l?.is_unmanaged)
+            .flatMap((l: any) => [String(l.source_device_id || ''), String(l.target_device_id || '')])
+            .filter((id) => !isUnmanagedDeviceId(id, unmanagedNodeIds) && !currentIds.has(id)),
+        )].sort().join('|');
+        if (
+          unknownSig
+          && unknownSig !== lastUnknownEndpointRefreshRef.current
+          && unknownRefreshInFlightRef.current !== unknownSig
+        ) {
           lastUnknownEndpointRefreshRef.current = unknownSig;
-          await refreshDevices();
+          unknownRefreshInFlightRef.current = unknownSig;
+          try {
+            await refreshDevices();
+          } finally {
+            if (unknownRefreshInFlightRef.current === unknownSig) {
+              unknownRefreshInFlightRef.current = null;
+            }
+          }
           if (isStale()) return;
         } else if (!unknownSig) {
           lastUnknownEndpointRefreshRef.current = '';
         }
       }
       if (isStale()) return;
+      const anyTruncated = linksTruncated || graphTruncated;
+      setTopologyDataTruncated(anyTruncated);
+      setTopologyTruncationInfo(anyTruncated ? { linksTruncated, linksLimit, graphTruncated, graphLimit } : null);
       setTopologyLinks(nextLinks);
       setTopologyNodeMetadata(nextNodeMetadata);
-      if (sitesResponse.ok) {
+      if (sitesResponse?.ok) {
         const sp = await sitesResponse.json();
         if (isStale()) return;
+        sitesLoadedAuthRef.current = authTokenHeader;
         setTopologySites(Array.isArray(sp?.items) ? sp.items : []);
       }
       if (isStale()) return;
-      setTopologyDataError(sitesResponse.ok && (!needsGraph || graphResponse?.ok) ? '' : `topology_${!sitesResponse.ok ? 'sites' : 'graph'}_fetch_failed`);
+      const sitesOk = !shouldFetchSites || Boolean(sitesResponse?.ok);
+      const graphOk = !needsGraph || Boolean(graphResponse?.ok);
+      setTopologyDataError(sitesOk && graphOk ? '' : `topology_${!sitesOk ? 'sites' : 'graph'}_fetch_failed`);
     } catch (err) {
       if (isStale()) return;
       throw err;
@@ -382,22 +556,31 @@ export const useTopology = ({ devices, language, showToast, isAuthenticated, ena
         topologyFetchAbortRef.current = null;
       }
     }
-  }, [enabled, hideStaleLinks, isAuthenticated, refreshDevices, topologyGraphView, topologySiteFilter]);
+  }, [enabled, hideStaleLinks, isAuthenticated, refreshDevices, resetTopologySessionState, topologyGraphView, topologySiteFilter]);
+  const refreshTopologyDataRef = useRef(refreshTopologyData);
+  refreshTopologyDataRef.current = refreshTopologyData;
   useEffect(() => {
-    if (!enabled || !isAuthenticated || !(authHeaders() as Record<string, string>).Authorization) {
-      topologyFetchAbortRef.current?.abort();
-      topologyFetchAbortRef.current = null;
-      topologyFetchSeqRef.current += 1;
-      setTopologyLinks([]); setTopologyUnmanagedNodes([]); setTopologySites([]);
-      setTopologyNodeMetadata({}); setTopologyCollectionStatuses({}); setTopologyDataError('');
+    if (!enabled || !isAuthenticated || !currentAuthHeader) {
+      const shouldClearCaches = wasEnabledRef.current
+        || !isAuthenticated
+        || !currentAuthHeader
+        || (sessionAuthRef.current !== null && sessionAuthRef.current !== currentAuthHeader);
+      resetTopologySessionState(shouldClearCaches);
+      wasEnabledRef.current = false;
+      sessionAuthRef.current = currentAuthHeader || null;
       return;
     }
+    if (sessionAuthRef.current !== null && sessionAuthRef.current !== currentAuthHeader) {
+      resetTopologySessionState(true);
+    }
+    wasEnabledRef.current = true;
+    sessionAuthRef.current = currentAuthHeader;
     const controller = new AbortController();
-    void refreshTopologyData(controller.signal).catch((err) => {
+    void refreshTopologyData({ signal: controller.signal, refreshSites: false, allowEmptyDeviceRefresh: false }).catch((err) => {
       if (!controller.signal.aborted) setTopologyDataError(err instanceof Error ? err.message : 'topology_fetch_failed');
     });
     return () => { controller.abort(); topologyFetchAbortRef.current?.abort(); topologyFetchAbortRef.current = null; topologyFetchSeqRef.current += 1; };
-  }, [enabled, isAuthenticated, refreshTopologyData]);
+  }, [currentAuthHeader, enabled, isAuthenticated, refreshTopologyData, resetTopologySessionState]);
   const evaluateInterfaceSnapshot = useCallback((device: Device | null | undefined, port?: string): TopologyInterfaceSnapshot | null => {
     if (!device || !port) return null;
     const norm = normalizeTopologyPort(port);
@@ -508,7 +691,7 @@ export const useTopology = ({ devices, language, showToast, isAuthenticated, ena
     return [...devices, ...topologyUnmanagedNodes.filter((n) => !ids.has(String(n.id)))] .map((d) => ({ ...d, ...(topologyCollectionStatuses[String(d.id)] || {}) }));
   }, [devices, enabled, topologyCollectionStatuses, topologyUnmanagedNodes]);
   const { topologySiteOptions, topologyRoleOptions, topologyTagOptions, topologyTagCandidateDevices, topologyVisibleDevices } = useTopologyVisibleDevices({
-    devices: graphInventory, topologySearch, topologyStatusFilter, topologyRoleFilter, topologySiteFilter, topologyTagFilter,
+    devices: graphInventory, topologySearch, topologyStatusFilter, topologyRoleFilter, topologySiteFilter, topologyTagFilter, enabled, isAuthenticated,
   });
   const topologyAllDecoratedLinks = useMemo<TopologyDecoratedLink[]>(() => {
     if (!enabled || !topologyLinks.length) return [];
@@ -569,127 +752,192 @@ export const useTopology = ({ devices, language, showToast, isAuthenticated, ena
   useTopologySelectionSync({
     selectedTopologyDeviceId, setSelectedTopologyDeviceId,
     selectedTopologyLinkKey, setSelectedTopologyLinkKey,
-    topologyVisibleDevices, topologyDeviceLinks,
+    topologyVisibleDevices: filteredDevices, topologyDeviceLinks,
   });
   const handleExportMap = useCallback(async () => {
     const svg = topologyRef.current?.querySelector('svg.topology-graph-svg') as SVGSVGElement | null;
-    if (!svg) { showToast('Topology canvas is not ready for export', 'error'); return; }
-    showToast('Preparing topology map for export...', 'info');
-    let graphRoot: SVGGElement | undefined;
-    let exportOverlay: SVGGElement | null = null;
+    if (!svg) {
+      showToast(L('请先进入站点拓扑视图后再导出拓扑图', 'Please open a site topology view before exporting the map'), 'error');
+      return;
+    }
+    const hasWorld = Boolean(svg.querySelector('.topology-world'));
+    const hasDimensions = Math.max(Number(svg.clientWidth) || 0, Number(svg.getAttribute('width')) || 0) > 0
+      && Math.max(Number(svg.clientHeight) || 0, Number(svg.getAttribute('height')) || 0) > 0;
+    if (!hasWorld && !hasDimensions) {
+      showToast(L('拓扑画布尚未就绪，请稍后重试', 'Topology canvas is not ready for export'), 'error');
+      return;
+    }
+    showToast(L('正在准备导出拓扑图...', 'Preparing topology map for export...'), 'info');
     let cleanupExportEdges: (() => void) | undefined;
-    let origTransform: string | null = null;
-    const origViewBox = svg.getAttribute('viewBox');
     try {
-      await new Promise((r) => setTimeout(r, 500));
       cleanupExportEdges = (svg as SVGSVGElement & { __injectTopologyExportEdges?: () => () => void }).__injectTopologyExportEdges?.();
-      const vb = svg.viewBox.baseVal;
-      let ex = 0, ey = 0, w = Math.max(1, Math.round(vb.width || svg.clientWidth || 1)), h = Math.max(1, Math.round(vb.height || svg.clientHeight || 1));
-      graphRoot = Array.from(svg.children).find((c) => c.tagName.toLowerCase() === 'g') as SVGGElement | undefined;
-      origTransform = graphRoot?.getAttribute('transform') || null;
-      graphRoot?.removeAttribute('transform');
-      try {
-        const b = graphRoot?.getBBox?.();
-        if (b && b.width > 0 && b.height > 0) {
-          ex = Math.floor(b.x - 36); ey = Math.floor(b.y - 36); w = Math.ceil(b.width + 72); h = Math.ceil(b.height + 72);
-          svg.setAttribute('viewBox', `${ex} ${ey} ${w} ${h}`);
-        }
-      } catch { /* fallback */ }
-      if (!svg.querySelector('.topology-link-color-legend')) {
-        const loadMode = svg.dataset.linkColorMode === 'load';
-        const tiers = loadMode ? TOPOLOGY_LINK_LOAD_TIERS : EXPORT_BANDWIDTH_TIERS;
-        const makeSvg = (tag: string, attrs: Record<string, string>, text?: string) => {
-          const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
-          Object.entries(attrs).forEach(([k, v]) => el.setAttribute(k, v));
-          if (text != null) el.textContent = text;
-          return el;
-        };
-        exportOverlay = makeSvg('g', { class: 'topology-export-overlay', 'pointer-events': 'none' }) as SVGGElement;
-        const lg = makeSvg('g', { transform: `translate(${ex + 16}, ${ey + Math.max(16, h - 50)})` });
-        lg.appendChild(makeSvg('rect', { x: '0', y: '0', width: String(Math.min(Math.max(390, 76 + tiers.length * 61), w - 32)), height: '34', rx: '10', fill: '#ffffff', 'fill-opacity': '0.94', stroke: '#cbd5e1', 'stroke-opacity': '0.9' }));
-        lg.appendChild(makeSvg('text', { x: '12', y: '21', fill: '#475569', 'font-family': 'Segoe UI, Microsoft YaHei, sans-serif', 'font-size': '10', 'font-weight': '700' }, loadMode ? 'Load' : 'Bandwidth'));
-        tiers.forEach((tier, i) => {
-          const x = 76 + i * 61;
-          if (x > w - 50) return;
-          lg.appendChild(makeSvg('line', { x1: String(x), y1: '17', x2: String(x + 18), y2: '17', stroke: tier.color, 'stroke-width': tier.label === 'Unknown' ? '2' : '3', 'stroke-linecap': 'round' }));
-          lg.appendChild(makeSvg('text', { x: String(x + 23), y: '21', fill: '#475569', 'font-family': 'Segoe UI, Microsoft YaHei, sans-serif', 'font-size': '9', 'font-weight': '600' }, tier.label));
-        });
-        exportOverlay.appendChild(lg);
-        svg.appendChild(exportOverlay);
+      const loadMode = svg.dataset.linkColorMode === 'load';
+      const {
+        buildTopologyExportFilename,
+        prepareTopologySvgExport,
+        renderTopologySvgToPngDataUrl,
+        triggerTopologyFileDownload,
+      } = await import('../utils/topologyExport');
+      const prepared = await prepareTopologySvgExport(svg, {
+        legend: {
+          title: loadMode ? L('负载', 'Load') : L('带宽', 'Bandwidth'),
+          tiers: loadMode
+            ? TOPOLOGY_LINK_LOAD_TIERS.map((tier) => ({ label: L(tier.labelZh, tier.label), color: tier.color }))
+            : EXPORT_BANDWIDTH_TIERS.map((tier) => ({ label: tier.label === 'Unknown' ? L('未知', 'Unknown') : tier.label, color: tier.color })),
+        },
+      });
+      if (!prepared) {
+        throw new Error('topology_export_prepare_failed');
       }
-      const [{ buildTopologyExportFilename, getTopologyExportPixelRatio }, { toPng }] = await Promise.all([ import('../utils/topologyExport'), import('html-to-image'), ]);
-      const dataUrl = await toPng(svg as unknown as HTMLElement, {
-        backgroundColor: '#ffffff', cacheBust: true, width: w, height: h, canvasWidth: w, canvasHeight: h,
-        pixelRatio: getTopologyExportPixelRatio(w, h),
-        style: { backgroundColor: '#ffffff', transform: 'scale(1)', transformOrigin: 'top left' },
+      const dataUrl = await renderTopologySvgToPngDataUrl(prepared.source, prepared.width, prepared.height, {
+        backgroundColor: '#ffffff',
       });
       const selSite = topologySites.find((s) => s.site_id === topologySiteFilter);
       const siteLabel = topologySiteFilter === 'all' ? (topologySites.length === 1 ? topologySites[0].site_name : 'all-sites') : (selSite?.site_name || topologySiteFilter);
-      const a = document.createElement('a');
-      a.download = buildTopologyExportFilename(siteLabel, 'png');
-      a.href = dataUrl;
-      a.click();
-      showToast('Topology map exported successfully', 'success');
+      triggerTopologyFileDownload(dataUrl, buildTopologyExportFilename(siteLabel, 'png'));
+      showToast(L('拓扑图导出成功', 'Topology map exported successfully'), 'success');
     } catch (error) {
       console.error('Export error:', error);
-      showToast('Failed to export map. Please try again.', 'error');
+      showToast(L('导出拓扑图失败，请重试', 'Failed to export map. Please try again.'), 'error');
     } finally {
-      exportOverlay?.remove();
       cleanupExportEdges?.();
-      if (graphRoot) { origTransform ? graphRoot.setAttribute('transform', origTransform) : graphRoot.removeAttribute('transform'); }
-      if (origViewBox) svg.setAttribute('viewBox', origViewBox);
     }
-  }, [showToast, topologySiteFilter, topologySites]);
+  }, [L, showToast, topologySiteFilter, topologySites]);
   const handleTriggerDiscovery = useCallback(async () => {
-    if (topologyDiscoveryRunning) return;
+    const headers = authHeaders(true) as Record<string, string>;
+    if (topologyDiscoveryRunning || !enabled || !isAuthenticated || !headers.Authorization) return;
+    const sessionSeq = discoverySessionSeqRef.current;
+    discoveryPaginationAbortRef.current?.abort();
+    discoveryPaginationAbortRef.current = null;
+    discoveryLoadMoreInFlightRef.current = false;
+    nextDeviceOffsetRef.current = 0;
     setTopologyDiscoveryRunning(true);
     setTopologyDiscoveryDevices([]);
+    setTopologyDiscoveryDevicePagination(null);
+    setTopologyDiscoveryLoadingMore(false);
+    setTopologyDiscoveryLoadMoreError('');
     try {
       const body = topologySiteFilter === 'all' ? { scope: 'full', site_id: '', device_ids: [] } : { scope: 'site', site_id: topologySiteFilter, device_ids: [] };
       const res = await fetch('/api/topology/discover', {
         method: 'POST',
-        headers: { ...(authHeaders(true) as Record<string, string>), 'Idempotency-Key': `topology-discovery-${createIdempotencyKey()}` },
+        headers: { ...headers, 'Idempotency-Key': `topology-discovery-${createIdempotencyKey()}` },
         body: JSON.stringify(body),
       });
+      if (sessionSeq !== discoverySessionSeqRef.current) return;
+      if (res.status === 401) {
+        resetTopologySessionState(true);
+        if (!authExpiredSignaledRef.current) {
+          authExpiredSignaledRef.current = true;
+          window.dispatchEvent(new Event('netops:auth-expired'));
+        }
+        return;
+      }
       const payload = await res.json().catch(() => ({}));
+      if (sessionSeq !== discoverySessionSeqRef.current) return;
       if (!res.ok || !payload?.run_id) throw new Error(apiErrorMessage(payload, 'topology_discovery_start_failed'));
       const count = Number(payload.device_count || 0);
       setTopologyDiscoveryRunId(String(payload.run_id));
       setTopologyDiscoveryProgress({
         id: String(payload.run_id), status: 'pending', total_devices: count, processed_devices: 0,
-        success_devices: 0, failed_devices: 0, running_devices: 0, pending_devices: count, progress_percent: 0,
+        success_devices: 0, partial_devices: 0, failed_devices: 0, cancelled_devices: 0, skipped_devices: 0,
+        running_devices: 0, pending_devices: count, progress_percent: 0,
       });
       showToast(L('拓扑发现任务已启动，将优先按管理 IP 匹配邻居，再使用序列号或主机名。', 'Topology discovery started; neighbors are matched by management IP first, then serial number or hostname.'), 'success');
     } catch (error) {
+      if (sessionSeq !== discoverySessionSeqRef.current) return;
       setTopologyDiscoveryRunning(false);
       showToast(`${L('拓扑发现启动失败：', 'Failed to start topology discovery: ')}${error instanceof Error ? error.message : L('连接错误', 'connection error')}`, 'error');
     }
-  }, [L, showToast, topologyDiscoveryRunning, topologySiteFilter]);
-  // Visibility-aware discovery progress polling (pauses when tab is hidden, aborts on unmount)
+  }, [L, enabled, isAuthenticated, resetTopologySessionState, showToast, topologyDiscoveryRunning, topologySiteFilter]);
+  // Visibility-aware discovery progress polling (pauses when tab is hidden, stops on disable/logout/auth revocation)
   useEffect(() => {
-    if (!topologyDiscoveryRunId) return;
+    if (!enabled || !isAuthenticated || !currentAuthHeader || !topologyDiscoveryRunId) return;
     let active = true;
     let timer: number | null = null;
     const controller = new AbortController();
+    const sessionSeq = discoverySessionSeqRef.current;
+    const runId = topologyDiscoveryRunId;
     const terminal = new Set(['completed', 'partial', 'failed', 'cancelled']);
-    const scheduleNext = () => { if (!active || (typeof document !== 'undefined' && document.hidden)) return; timer = window.setTimeout(poll, 1500); };
+    const isStale = () => (
+      !active
+      || controller.signal.aborted
+      || sessionSeq !== discoverySessionSeqRef.current
+      || ((authHeaders() as Record<string, string>).Authorization || '') !== currentAuthHeader
+    );
+    const scheduleNext = () => { if (isStale() || (typeof document !== 'undefined' && document.hidden)) return; timer = window.setTimeout(poll, 1500); };
     const poll = async () => {
+      if (isStale()) return;
       try {
-        const res = await fetch(`/api/topology/discovery-runs/${topologyDiscoveryRunId}?device_limit=500`, { headers: authHeaders(), signal: controller.signal });
+        const res = await fetch(
+          `/api/topology/discovery-runs/${encodeURIComponent(runId)}?device_limit=500&device_offset=0`,
+          { headers: authHeaders(), signal: controller.signal },
+        );
+        if (isStale()) return;
+        if (res.status === 401) {
+          resetTopologySessionState(true);
+          if (!authExpiredSignaledRef.current) {
+            authExpiredSignaledRef.current = true;
+            window.dispatchEvent(new Event('netops:auth-expired'));
+          }
+          return;
+        }
+        if (res.status === 403) {
+          setTopologyDiscoveryRunning(false);
+          setTopologyDiscoveryRunId(null);
+          setTopologyDiscoveryDevices([]);
+          setTopologyDiscoveryDevicePagination(null);
+          setTopologyDataError('discovery_progress_403');
+          return;
+        }
         if (!res.ok) throw new Error(`discovery_progress_${res.status}`);
         const payload = await res.json();
-        if (!active) return;
-        const run = payload?.run as TopologyDiscoveryProgress;
+        if (isStale()) return;
+        const run = normalizeDiscoveryProgress(payload?.run);
+        const pageDevices = Array.isArray(payload?.devices) ? payload.devices : [];
+        const dedupedPage0 = mergeTopologyDiscoveryDevices([], pageDevices);
+        const rawPage = payload?.device_pagination;
+        const pageLimit = Math.max(1, Number(rawPage?.limit || 500));
+        const pageOffset = Math.max(0, Number(rawPage?.offset || 0));
+        const page0End = pageOffset + pageDevices.length;
+        const existingRunId = topologyDiscoveryProgressRef.current?.id;
+        const hasLoadedExtraPages = existingRunId === runId && nextDeviceOffsetRef.current > page0End;
+        const nextDevices = hasLoadedExtraPages
+          ? mergeTopologyDiscoveryDevices(
+            dedupedPage0,
+            topologyDiscoveryDevicesRef.current.filter((item) => {
+              const key = discoveryDeviceKey(item);
+              return !dedupedPage0.some((p) => discoveryDeviceKey(p) === key);
+            }),
+          )
+          : dedupedPage0;
+        const effectiveOffsetEnd = hasLoadedExtraPages ? nextDeviceOffsetRef.current : page0End;
+        if (!hasLoadedExtraPages) {
+          nextDeviceOffsetRef.current = page0End;
+        }
+        const pageTotal = Math.max(nextDevices.length, Number(rawPage?.total ?? pageDevices.length));
+        const pageHasMore = hasLoadedExtraPages
+          ? effectiveOffsetEnd < pageTotal
+          : (typeof rawPage?.has_more === 'boolean' ? rawPage.has_more : (page0End < pageTotal));
         setTopologyDataError('');
+        setTopologyDiscoveryLoadMoreError('');
         setTopologyDiscoveryProgress(run);
-        setTopologyDiscoveryDevices(Array.isArray(payload?.devices) ? payload.devices : []);
+        setTopologyDiscoveryDevices(nextDevices);
+        setTopologyDiscoveryDevicePagination({
+          limit: pageLimit,
+          offset: hasLoadedExtraPages ? Math.max(0, effectiveOffsetEnd - pageLimit) : pageOffset,
+          total: pageTotal,
+          has_more: pageHasMore,
+          loaded: nextDevices.length,
+        });
         if (run && terminal.has(run.status)) {
           setTopologyDiscoveryRunning(false);
           setTopologyDiscoveryRunId(null);
-          await refreshDevices?.();
-          await refreshTopologyData();
-          showToast(
-            L(
+          await refreshDevicesRef.current?.('all', { force: true });
+          if (isStale()) return;
+          await refreshTopologyDataRef.current({ refreshSites: true, allowEmptyDeviceRefresh: true });
+          if (isStale()) return;
+          showToastRef.current(
+            LRef.current(
               `拓扑发现${run.status === 'completed' ? '完成' : '结束'}：成功 ${run.success_devices || 0}，部分 ${run.partial_devices || 0}，失败 ${run.failed_devices || 0}`,
               `Topology discovery ${run.status}: ${run.success_devices || 0} succeeded, ${run.partial_devices || 0} partial, ${run.failed_devices || 0} failed`,
             ),
@@ -698,23 +946,107 @@ export const useTopology = ({ devices, language, showToast, isAuthenticated, ena
           return;
         }
       } catch (err) {
-        if (active && !controller.signal.aborted) setTopologyDataError(err instanceof Error ? err.message : 'discovery_progress_failed');
+        if (!isStale()) setTopologyDataError(err instanceof Error ? err.message : 'discovery_progress_failed');
       }
       scheduleNext();
     };
-    const onVisibility = () => { if (document.hidden) { if (timer != null) { window.clearTimeout(timer); timer = null; } } else if (active && timer === null) void poll(); };
+    const onVisibility = () => { if (document.hidden) { if (timer != null) { window.clearTimeout(timer); timer = null; } } else if (!isStale() && timer === null) void poll(); };
     document.addEventListener('visibilitychange', onVisibility);
     void poll();
     return () => { active = false; controller.abort(); if (timer != null) window.clearTimeout(timer); document.removeEventListener('visibilitychange', onVisibility); };
-  }, [L, refreshDevices, refreshTopologyData, showToast, topologyDiscoveryRunId]);
+  }, [currentAuthHeader, enabled, isAuthenticated, resetTopologySessionState, topologyDiscoveryRunId]);
+  const loadMoreTopologyDiscoveryDevices = useCallback(async (): Promise<boolean> => {
+    const headers = authHeaders() as Record<string, string>;
+    const authTokenHeader = headers.Authorization || '';
+    const runId = topologyDiscoveryProgressRef.current?.id || topologyDiscoveryRunId;
+    const pagination = topologyDiscoveryDevicePaginationRef.current;
+    if (!enabled || !isAuthenticated || !authTokenHeader || !runId || !pagination?.has_more || discoveryLoadMoreInFlightRef.current) {
+      return false;
+    }
+    const offset = nextDeviceOffsetRef.current > 0
+      ? nextDeviceOffsetRef.current
+      : (pagination.offset + pagination.loaded);
+    const limit = Math.max(1, Math.min(500, pagination.limit || 500));
+    const sessionSeq = discoverySessionSeqRef.current;
+    discoveryPaginationAbortRef.current?.abort();
+    const controller = new AbortController();
+    discoveryPaginationAbortRef.current = controller;
+    discoveryLoadMoreInFlightRef.current = true;
+    setTopologyDiscoveryLoadingMore(true);
+    setTopologyDiscoveryLoadMoreError('');
+    const isStale = () => (
+      controller.signal.aborted
+      || sessionSeq !== discoverySessionSeqRef.current
+      || ((authHeaders() as Record<string, string>).Authorization || '') !== authTokenHeader
+      || (topologyDiscoveryProgressRef.current?.id || topologyDiscoveryRunId) !== runId
+    );
+    try {
+      const res = await fetch(
+        `/api/topology/discovery-runs/${encodeURIComponent(runId)}?device_limit=${limit}&device_offset=${offset}`,
+        { headers, signal: controller.signal },
+      );
+      if (isStale()) return false;
+      if (res.status === 401) {
+        resetTopologySessionState(true);
+        if (!authExpiredSignaledRef.current) {
+          authExpiredSignaledRef.current = true;
+          window.dispatchEvent(new Event('netops:auth-expired'));
+        }
+        return false;
+      }
+      const payload = await res.json().catch(() => ({}));
+      if (isStale()) return false;
+      if (!res.ok) {
+        throw new Error(apiErrorMessage(payload, `discovery_devices_${res.status}`));
+      }
+      const incoming = Array.isArray(payload?.devices) ? payload.devices : [];
+      const merged = mergeTopologyDiscoveryDevices(topologyDiscoveryDevicesRef.current, incoming);
+      const rawPage = payload?.device_pagination;
+      const respLimit = Math.max(1, Number(rawPage?.limit || limit));
+      const respOffset = Math.max(0, Number(rawPage?.offset ?? offset));
+      const respTotal = Math.max(merged.length, Number(rawPage?.total ?? pagination.total));
+      const respHasMore = incoming.length > 0 && (
+        typeof rawPage?.has_more === 'boolean'
+          ? rawPage.has_more
+          : (respOffset + incoming.length < respTotal)
+      );
+      nextDeviceOffsetRef.current = respOffset + incoming.length;
+      if (payload?.run) {
+        setTopologyDiscoveryProgress(normalizeDiscoveryProgress(payload.run));
+      }
+      setTopologyDiscoveryDevices(merged);
+      setTopologyDiscoveryDevicePagination({
+        limit: respLimit,
+        offset: respOffset,
+        total: respTotal,
+        has_more: respHasMore,
+        loaded: merged.length,
+      });
+      setTopologyDiscoveryLoadMoreError('');
+      return true;
+    } catch (error) {
+      if (isStale()) return false;
+      setTopologyDiscoveryLoadMoreError(error instanceof Error ? error.message : 'discovery_devices_load_failed');
+      return false;
+    } finally {
+      if (discoveryPaginationAbortRef.current === controller) {
+        discoveryPaginationAbortRef.current = null;
+      }
+      discoveryLoadMoreInFlightRef.current = false;
+      if (sessionSeq === discoverySessionSeqRef.current) {
+        setTopologyDiscoveryLoadingMore(false);
+      }
+    }
+  }, [enabled, isAuthenticated, resetTopologySessionState, topologyDiscoveryRunId]);
   const handleCancelDiscovery = useCallback(async () => {
     const runId = topologyDiscoveryRunId || topologyDiscoveryProgress?.id;
     if (!runId || !topologyDiscoveryRunning) return;
+    discoveryPaginationAbortRef.current?.abort();
     const res = await fetch(`/api/topology/discovery-runs/${runId}/cancel`, { method: 'POST', headers: authHeaders() });
     if (!res.ok) showToast(L('取消拓扑发现失败', 'Failed to cancel topology discovery'), 'error');
   }, [L, showToast, topologyDiscoveryProgress?.id, topologyDiscoveryRunId, topologyDiscoveryRunning]);
   const handleRefreshTopologyData = useCallback(async () => {
-    try { await refreshTopologyData(); } catch (err) {
+    try { await refreshTopologyData({ refreshSites: true, allowEmptyDeviceRefresh: true }); } catch (err) {
       setTopologyDataError(err instanceof Error ? err.message : 'topology_fetch_failed');
       showToast(L('刷新拓扑数据失败', 'Failed to refresh topology data'), 'error');
     }
@@ -740,7 +1072,13 @@ export const useTopology = ({ devices, language, showToast, isAuthenticated, ena
     topologyGraphView, setTopologyGraphView, topologyTagFilter, setTopologyTagFilter,
     topologyLinkStatusFilter, setTopologyLinkStatusFilter, topologyProtocolFilter, setTopologyProtocolFilter,
     selectedTopologyDeviceId, setSelectedTopologyDeviceId, selectedTopologyLinkKey, setSelectedTopologyLinkKey,
-    topologyDiscoveryRunning, topologyDiscoveryProgress, topologyDiscoveryDevices, topologySites, topologyDataError, topologyRef,
+    topologyDiscoveryRunning, topologyDiscoveryProgress, topologyDiscoveryDevices,
+    topologyDiscoveryDevicePagination,
+    topologyDiscoveryHasMoreDevices: Boolean(topologyDiscoveryDevicePagination?.has_more),
+    topologyDiscoveryLoadingMore,
+    topologyDiscoveryLoadMoreError,
+    loadMoreTopologyDiscoveryDevices,
+    topologySites, topologyDataError, topologyDataTruncated, topologyTruncationInfo, topologyRef,
     hideStaleLinks, setHideStaleLinks, hideOrphanDevices, setHideOrphanDevices,
     topologySiteOptions, topologyRoleOptions, topologyTagOptions, topologyTagCandidateDevices,
     topologyVisibleDevices: topologyDisplayDevices, topologyVisibleLinks, topologyDeviceLinks,

@@ -162,15 +162,16 @@ const SetupWizard: React.FC<SetupWizardProps> = ({ language, onComplete, onLangu
       ];
   const canProceedStep0 = pwdDone;
   return (
-    <div className="fixed inset-0 z-[200] flex items-center justify-center bg-gradient-to-br from-[#0c1e30] via-[#0a2a40] to-[#071a2b]">
+    <div className="fixed inset-0 z-[200] flex flex-col overflow-hidden bg-gradient-to-br from-[#0c1e30] via-[#0a2a40] to-[#071a2b] pt-safe pb-safe">
       {/* Decorative background */}
       <div className="pointer-events-none absolute inset-0 overflow-hidden">
         <div className="absolute -left-32 -top-32 h-[500px] w-[500px] rounded-full bg-[#06b6d4]/[0.06] blur-[120px]" />
         <div className="absolute -bottom-40 -right-40 h-[600px] w-[600px] rounded-full bg-[#0891b2]/[0.05] blur-[150px]" />
-        <div className="absolute left-1/2 top-1/4 h-px w-[400px] -translate-x-1/2 bg-gradient-to-r from-transparent via-[#06b6d4]/20 to-transparent" />
+        <div className="absolute left-1/2 top-1/4 h-px w-full max-w-[400px] -translate-x-1/2 bg-gradient-to-r from-transparent via-[#06b6d4]/20 to-transparent" />
       </div>
+      <div className="relative z-10 flex flex-1 items-center justify-center overflow-y-auto p-2 sm:p-4">
       <motion.div
-        className="relative mx-4 flex w-full max-w-[680px] flex-col overflow-hidden rounded-3xl bg-white shadow-2xl shadow-black/40"
+        className="relative flex max-h-[92dvh] w-full max-w-[680px] flex-col overflow-hidden rounded-2xl sm:rounded-3xl bg-white shadow-2xl shadow-black/40"
         initial={{ y: 40, opacity: 0, scale: 0.96 }}
         animate={{ y: 0, opacity: 1, scale: 1 }}
         transition={{ duration: 0.4, ease: [0.22, 1, 0.36, 1] }}
@@ -187,7 +188,7 @@ const SetupWizard: React.FC<SetupWizardProps> = ({ language, onComplete, onLangu
           ))}
         </div>
         {/* Step indicator circles */}
-        <div className="flex items-center justify-center gap-6 px-6 pt-6 pb-2">
+        <div className="flex shrink-0 items-center justify-center gap-3 sm:gap-6 px-4 sm:px-6 pt-5 sm:pt-6 pb-2">
           {STEPS.map((s, i) => {
             const Icon = s.icon;
             const active = i === step;
@@ -213,12 +214,12 @@ const SetupWizard: React.FC<SetupWizardProps> = ({ language, onComplete, onLangu
           })}
         </div>
         {/* Title */}
-        <div className="px-8 pt-3 pb-1 text-center">
+        <div className="shrink-0 px-5 sm:px-8 pt-3 pb-1 text-center">
           <h2 className="text-xl font-bold text-[#164e63]">{stepTitles[step]}</h2>
           <p className="mt-1.5 text-sm text-black/45">{stepDescs[step]}</p>
         </div>
         {/* Step content */}
-        <div className="px-8 pb-6 pt-4" style={{ minHeight: 280 }}>
+        <div className="min-h-[240px] sm:min-h-[280px] flex-1 overflow-y-auto px-5 sm:px-8 pb-6 pt-4">
           <AnimatePresence mode="wait">
             <motion.div key={step} initial={{ x: 30, opacity: 0 }} animate={{ x: 0, opacity: 1 }} exit={{ x: -30, opacity: 0 }} transition={{ duration: 0.22 }} >
               {/* ── Step 0: Password ── */}
@@ -383,12 +384,12 @@ const SetupWizard: React.FC<SetupWizardProps> = ({ language, onComplete, onLangu
                         value={feishuUrl}
                         onChange={e => setFeishuUrl(e.target.value)}
                         placeholder="Webhook URL"
-                        className="flex-1 rounded-lg border border-black/10 bg-white py-2 px-3 text-xs outline-none focus:border-[#06b6d4]/40"
+                        className="min-h-[44px] sm:min-h-0 min-w-0 flex-1 rounded-lg border border-black/10 bg-white py-2 px-3 text-xs outline-none focus:border-[#06b6d4]/40"
                       />
                       <button
                         onClick={() => void handleTestNotification('feishu', feishuUrl)}
                         disabled={!feishuUrl.trim() || testingPlatform === 'feishu'}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#06b6d4]/10 px-3 py-2 text-xs font-semibold text-[#0891b2] hover:bg-[#06b6d4]/15 disabled:opacity-40"
+                        className="min-h-[44px] sm:min-h-0 shrink-0 inline-flex items-center gap-1.5 rounded-lg bg-[#06b6d4]/10 px-3 py-2 text-xs font-semibold text-[#0891b2] hover:bg-[#06b6d4]/15 disabled:opacity-40"
                       >
                         {testingPlatform === 'feishu' ? <Loader2 size={12} className="animate-spin" /> : <Send size={12} />}
                         {zh ? '测试' : 'Test'}
@@ -403,12 +404,12 @@ const SetupWizard: React.FC<SetupWizardProps> = ({ language, onComplete, onLangu
                         value={dingtalkUrl}
                         onChange={e => setDingtalkUrl(e.target.value)}
                         placeholder="Webhook URL"
-                        className="flex-1 rounded-lg border border-black/10 bg-white py-2 px-3 text-xs outline-none focus:border-[#06b6d4]/40"
+                        className="min-h-[44px] sm:min-h-0 min-w-0 flex-1 rounded-lg border border-black/10 bg-white py-2 px-3 text-xs outline-none focus:border-[#06b6d4]/40"
                       />
                       <button
                         onClick={() => void handleTestNotification('dingtalk', dingtalkUrl, dingtalkSecret)}
                         disabled={!dingtalkUrl.trim() || testingPlatform === 'dingtalk'}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#06b6d4]/10 px-3 py-2 text-xs font-semibold text-[#0891b2] hover:bg-[#06b6d4]/15 disabled:opacity-40"
+                        className="min-h-[44px] sm:min-h-0 shrink-0 inline-flex items-center gap-1.5 rounded-lg bg-[#06b6d4]/10 px-3 py-2 text-xs font-semibold text-[#0891b2] hover:bg-[#06b6d4]/15 disabled:opacity-40"
                       >
                         {testingPlatform === 'dingtalk' ? <Loader2 size={12} className="animate-spin" /> : <Send size={12} />}
                         {zh ? '测试' : 'Test'}
@@ -432,12 +433,12 @@ const SetupWizard: React.FC<SetupWizardProps> = ({ language, onComplete, onLangu
                         value={wechatUrl}
                         onChange={e => setWechatUrl(e.target.value)}
                         placeholder="Webhook URL"
-                        className="flex-1 rounded-lg border border-black/10 bg-white py-2 px-3 text-xs outline-none focus:border-[#06b6d4]/40"
+                        className="min-h-[44px] sm:min-h-0 min-w-0 flex-1 rounded-lg border border-black/10 bg-white py-2 px-3 text-xs outline-none focus:border-[#06b6d4]/40"
                       />
                       <button
                         onClick={() => void handleTestNotification('wechat', wechatUrl)}
                         disabled={!wechatUrl.trim() || testingPlatform === 'wechat'}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#06b6d4]/10 px-3 py-2 text-xs font-semibold text-[#0891b2] hover:bg-[#06b6d4]/15 disabled:opacity-40"
+                        className="min-h-[44px] sm:min-h-0 shrink-0 inline-flex items-center gap-1.5 rounded-lg bg-[#06b6d4]/10 px-3 py-2 text-xs font-semibold text-[#0891b2] hover:bg-[#06b6d4]/15 disabled:opacity-40"
                       >
                         {testingPlatform === 'wechat' ? <Loader2 size={12} className="animate-spin" /> : <Send size={12} />}
                         {zh ? '测试' : 'Test'}
@@ -479,18 +480,18 @@ const SetupWizard: React.FC<SetupWizardProps> = ({ language, onComplete, onLangu
         </div>
         {/* Footer navigation (not on last step) */}
         {step < 3 && (
-          <div className="flex items-center justify-between border-t border-black/5 px-8 py-4">
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-black/5 px-5 sm:px-8 py-3 sm:py-4">
             <div>
               {step === 0 && !pwdDone && (
                 <span className="text-[10px] font-semibold text-black/30 uppercase tracking-wider"> {zh ? '步骤 1 / 3' : 'Step 1 / 3'} </span>
               )}
             </div>
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-2 sm:gap-3">
               {/* Skip button for optional steps (notification = step 2) */}
               {step === 2 && (
                 <button
                   onClick={() => setStep(3)}
-                  className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-semibold text-black/40 hover:bg-black/5 hover:text-black/60 transition-all"
+                  className="min-h-[44px] sm:min-h-0 inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-semibold text-black/40 hover:bg-black/5 hover:text-black/60 transition-all"
                 >
                   <SkipForward size={13} />
                   {zh ? '跳过此步骤' : 'Skip'}
@@ -501,7 +502,7 @@ const SetupWizard: React.FC<SetupWizardProps> = ({ language, onComplete, onLangu
                 <button
                   onClick={() => setStep(1)}
                   disabled={!canProceedStep0}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#06b6d4] px-5 py-2.5 text-xs font-semibold text-white shadow-md shadow-[#06b6d4]/15 transition-all hover:-translate-y-0.5 hover:bg-[#0891b2] disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:translate-y-0"
+                  className="min-h-[44px] sm:min-h-0 inline-flex items-center gap-1.5 rounded-xl bg-[#06b6d4] px-5 py-2.5 text-xs font-semibold text-white shadow-md shadow-[#06b6d4]/15 transition-all hover:-translate-y-0.5 hover:bg-[#0891b2] disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:translate-y-0"
                 >
                   {zh ? '下一步' : 'Next'}
                   <ChevronRight size={14} />
@@ -510,7 +511,7 @@ const SetupWizard: React.FC<SetupWizardProps> = ({ language, onComplete, onLangu
               {step === 1 && (
                 <button
                   onClick={() => void handleSavePlatform()}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#06b6d4] px-5 py-2.5 text-xs font-semibold text-white shadow-md shadow-[#06b6d4]/15 transition-all hover:-translate-y-0.5 hover:bg-[#0891b2]"
+                  className="min-h-[44px] sm:min-h-0 inline-flex items-center gap-1.5 rounded-xl bg-[#06b6d4] px-5 py-2.5 text-xs font-semibold text-white shadow-md shadow-[#06b6d4]/15 transition-all hover:-translate-y-0.5 hover:bg-[#0891b2]"
                 >
                   {zh ? '保存并继续' : 'Save & Continue'}
                   <ChevronRight size={14} />
@@ -519,7 +520,7 @@ const SetupWizard: React.FC<SetupWizardProps> = ({ language, onComplete, onLangu
               {step === 2 && (
                 <button
                   onClick={() => setStep(3)}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#06b6d4] px-5 py-2.5 text-xs font-semibold text-white shadow-md shadow-[#06b6d4]/15 transition-all hover:-translate-y-0.5 hover:bg-[#0891b2]"
+                  className="min-h-[44px] sm:min-h-0 inline-flex items-center gap-1.5 rounded-xl bg-[#06b6d4] px-5 py-2.5 text-xs font-semibold text-white shadow-md shadow-[#06b6d4]/15 transition-all hover:-translate-y-0.5 hover:bg-[#0891b2]"
                 >
                   {zh ? '完成配置' : 'Finish'}
                   <ChevronRight size={14} />
@@ -529,6 +530,7 @@ const SetupWizard: React.FC<SetupWizardProps> = ({ language, onComplete, onLangu
           </div>
         )}
       </motion.div>
+      </div>
     </div>
   );
 };

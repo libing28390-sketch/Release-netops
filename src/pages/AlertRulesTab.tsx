@@ -8,10 +8,13 @@ import type {
 import PageHero from '../components/PageHero';
 import { ActionButton, ActionIconButton, ActionIconGroup } from '../components/ui/ActionIconButton';
 import { CrudModal } from '../components/ui/CrudModal';
+import { MobileCard, MobileCardField, MobileCardList } from '../components/ui/MobileCardList';
 import { TableExportMenu, type TableExportData } from '../components/ui/TableExportMenu';
 import { VirtualDataTable, type VirtualColumnDef } from '../components/ui/VirtualDataTable';
+import Pagination from '../components/Pagination';
 import { severityBadgeClass } from '../components/shared';
 import { authHeaders } from '../api/http';
+import { useIsMobile } from '../hooks/useIsMobile';
 import { copyTextWithFallback } from '../utils/clipboard';
 import { fetchAllPaginatedItems } from '../utils/pagination';
 import { buildAlertRulesExportData, getAlertRulesExportHeaders } from './alertRulesExport';
@@ -226,8 +229,8 @@ const ApprovalPanel: React.FC<{
         </label>
         <label className="block text-slate-600">
           <span className="font-bold text-slate-700 block mb-1">{L('选择授权审批人', 'Select Approver')}</span>
-          <div className="flex items-center gap-2">
-            <select value={flow.approver} onChange={(e) => flow.setApprover(e.target.value)} disabled={flow.status === 'sent' || flow.status === 'sending'} className="flex-1 rounded-xl border border-black/10 bg-white px-3 py-2 outline-none disabled:bg-slate-50">
+          <div className="flex flex-wrap items-center gap-2">
+            <select value={flow.approver} onChange={(e) => flow.setApprover(e.target.value)} disabled={flow.status === 'sent' || flow.status === 'sending'} className="min-w-0 flex-1 rounded-xl border border-black/10 bg-white px-3 py-2 outline-none disabled:bg-slate-50">
               <option value="">{L('选择审批人...', 'Select approver...')}</option>
               {approvers.map((u) => <option key={u.id} value={u.username}>{u.username}</option>)}
             </select>
@@ -359,6 +362,7 @@ const ScopeCatalogCombobox: React.FC<{
 
 const AlertRulesTab: React.FC<AlertPageCommonProps> = ({ language, currentUsername, currentRole, showToast }) => {
   const zh = language === 'zh';
+  const isMobile = useIsMobile();
   const L = <T,>(z: T, e: T): T => (zh ? z : e);
   const isAdmin = String(currentRole || '').trim().toLowerCase() === 'administrator';
   const [tenantChannels, setTenantChannels] = useState<TenantChannelInfo[]>([]);
@@ -369,6 +373,14 @@ const AlertRulesTab: React.FC<AlertPageCommonProps> = ({ language, currentUserna
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
   const [search, setSearch] = useState('');
+  const [draftSearch, setDraftSearch] = useState('');
+  const listRequest = useRef<AbortController | null>(null);
+  useEffect(() => {
+    if (draftSearch === search) return;
+    const timer = window.setTimeout(() => { setPage(1); setSearch(draftSearch); }, 250);
+    return () => window.clearTimeout(timer);
+  }, [draftSearch, search]);
+  useEffect(() => () => listRequest.current?.abort(), []);
   const [enabledFilter, setEnabledFilter] = useState('all');
   const [metricFilter, setMetricFilter] = useState('all');
   const [categoryFilter, setCategoryFilter] = useState<'all' | 'network' | 'host' | 'server'>('all');
@@ -458,15 +470,25 @@ const AlertRulesTab: React.FC<AlertPageCommonProps> = ({ language, currentUserna
     finally { setScopeCatalogLoading(false); }
   };
   const loadAlertRules = async () => {
+    listRequest.current?.abort();
+    const controller = new AbortController();
+    listRequest.current = controller;
     setLoading(true); setRulesLoadError(null);
     try {
       const params = new URLSearchParams({ page: String(page), page_size: String(pageSize), search, enabled: enabledFilter, category: categoryFilter });
       if (metricFilter !== 'all') params.set('metric_type', metricFilter);
-      const resp = await fetch(`/api/alerts/rules?${params.toString()}`, { headers: authHeaders() });
+      const resp = await fetch(`/api/alerts/rules?${params.toString()}`, { headers: authHeaders(), signal: controller.signal });
+      if (controller.signal.aborted) return;
       if (resp.status === 403) { setRulesLoadError('forbidden'); throw new Error('Forbidden'); }
       if (!resp.ok) throw new Error('Failed');
       const data: AlertRuleListResponse & { category_counts?: Record<string, number> } = await resp.json();
-      const items = data.items || [];
+      if (controller.signal.aborted) return;
+      if (!Array.isArray(data.items)) throw new Error('Invalid list');
+      const items = data.items;
+      if (page > 1 && !items.length && Number(data.total) <= (page - 1) * pageSize) {
+        setPage(Math.max(1, Math.ceil(Number(data.total) / pageSize)));
+        return;
+      }
       setAlertRules(items);
       setTotal(data.total && data.total > 0 ? data.total : items.length);
       if (data.category_counts) setCategoryCounts(data.category_counts);
@@ -474,9 +496,11 @@ const AlertRulesTab: React.FC<AlertPageCommonProps> = ({ language, currentUserna
       setSelectedIds([]);
       if (editingRuleId && !items.some((i) => i.id === editingRuleId)) { setEditingRuleId(null); setRuleDraft(null); }
     } catch {
+      if (controller.signal.aborted) return;
+      setAlertRules([]); setTotal(0); setSelectedIds([]); setCategoryCounts({});
       setRulesLoadError((c) => c || 'error');
       showToast(L('加载告警规则失败', 'Failed to load alert rules'), 'error');
-    } finally { setLoading(false); }
+    } finally { if (!controller.signal.aborted) setLoading(false); }
   };
   useEffect(() => { void loadAlertRules(); }, [page, pageSize, search, enabledFilter, metricFilter, categoryFilter]);
   useEffect(() => {
@@ -489,7 +513,6 @@ const AlertRulesTab: React.FC<AlertPageCommonProps> = ({ language, currentUserna
       .then((j) => { if (Array.isArray(j?.channels)) setTenantChannels(j.channels); })
       .catch(() => {});
   }, []);
-  useEffect(() => { setPage(1); setMetricFilter('all'); }, [categoryFilter]);
   const fetchHistory = useCallback(async (ruleId: string) => {
     try {
       const r = await fetch(`/api/alerts/rules/history?rule_id=${encodeURIComponent(ruleId)}`, { headers: authHeaders() });
@@ -752,27 +775,27 @@ const AlertRulesTab: React.FC<AlertPageCommonProps> = ({ language, currentUserna
             <button onClick={() => openEditor(null)} className={alertPrimaryButtonClass}><Plus size={14} />{L('新增规则', 'New Rule')}</button>
           }
         />
-        <div className="flex-1 flex flex-col overflow-hidden px-6 py-5 min-h-0">
+        <div className="flex-1 flex flex-col overflow-hidden px-3 py-3 sm:px-6 sm:py-5 min-h-0">
           <div className={`${alertPanelClass} flex-1 min-h-0 flex flex-col overflow-hidden`}>
-            <div className="flex min-w-0 flex-wrap items-center gap-2 border-b border-[var(--ui-border)] px-4 py-3">
-              <label className="alert-management-search relative min-w-[200px] flex-1 sm:max-w-[260px]">
+            <div className="flex min-w-0 flex-wrap items-center gap-2 border-b border-[var(--ui-border)] px-3 py-3 sm:px-4">
+              <label className="alert-management-search relative min-w-0 w-full flex-1 sm:min-w-[200px] sm:max-w-[260px]">
                 <Search size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--ui-fg-muted)]" />
-                <input type="search" value={search} onChange={(e) => { setPage(1); setSearch(e.target.value); }} placeholder={L('搜索规则名称、类型、范围', 'Search rule name, metric, scope')} className={`${alertInputClass} h-9 rounded-lg py-0 pl-9 pr-3 text-xs`} />
+                <input type="search" value={draftSearch} onChange={(e) => setDraftSearch(e.target.value)} placeholder={L('搜索规则名称、类型、范围', 'Search rule name, metric, scope')} className={`${alertInputClass} h-9 rounded-lg py-0 pl-9 pr-3 text-xs`} />
               </label>
-              <div className="flex shrink-0 flex-wrap items-center gap-1">
+              <div className="flex min-w-0 flex-wrap items-center gap-1">
                 {([
                   { value: 'all', zh: '全部规则', en: 'All Rules' },
                   { value: 'network', zh: '网络设备', en: 'Network Device' },
                   { value: 'host', zh: '宿主机', en: 'Host' },
                   { value: 'server', zh: '服务器', en: 'Server' },
                 ] as const).map((opt) => (
-                  <button key={opt.value} type="button" aria-pressed={categoryFilter === opt.value} onClick={() => setCategoryFilter(opt.value)} className={`h-9 shrink-0 whitespace-nowrap rounded-lg border px-2.5 text-xs font-semibold transition-colors ${categoryFilter === opt.value ? 'border-cyan-700 bg-cyan-700 text-white shadow-sm' : 'border-[var(--ui-border)] bg-[var(--ui-surface)] text-[var(--ui-fg-muted)] hover:bg-[var(--ui-surface-muted)]'}`}>
+                  <button key={opt.value} type="button" aria-pressed={categoryFilter === opt.value} onClick={() => { setPage(1); setMetricFilter('all'); setCategoryFilter(opt.value); }} className={`h-9 shrink-0 whitespace-nowrap rounded-lg border px-2.5 text-xs font-semibold transition-colors ${categoryFilter === opt.value ? 'border-cyan-700 bg-cyan-700 text-white shadow-sm' : 'border-[var(--ui-border)] bg-[var(--ui-surface)] text-[var(--ui-fg-muted)] hover:bg-[var(--ui-surface-muted)]'}`}>
                     {L(opt.zh, opt.en)}
                     <span className={`ml-1.5 rounded px-1 py-0.5 text-[10px] ${categoryFilter === opt.value ? 'bg-white/20' : 'bg-[var(--ui-surface-muted)]'}`}>{categoryCounts[opt.value] || 0}</span>
                   </button>
                 ))}
               </div>
-              <select title={L('按监控类型筛选', 'Filter by metric type')} value={metricFilter} onChange={(e) => { setPage(1); setMetricFilter(e.target.value); }} className="h-9 shrink-0 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-2.5 text-xs text-[var(--ui-fg)] outline-none">
+              <select title={L('按监控类型筛选', 'Filter by metric type')} value={metricFilter} onChange={(e) => { setPage(1); setMetricFilter(e.target.value); }} className="h-9 min-w-0 flex-1 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-2.5 text-xs text-[var(--ui-fg)] outline-none sm:flex-none">
                 <option value="all">{L('全部类型', 'All Metrics')}</option>
                 {(['network', 'host', 'server'] as const).filter((c) => categoryFilter === 'all' || categoryFilter === c).map((cat) => (
                   <optgroup key={cat} label={cat === 'network' ? L('网络设备', 'Network Device') : cat === 'host' ? L('宿主机', 'Host') : L('服务器', 'Server')}>
@@ -780,7 +803,7 @@ const AlertRulesTab: React.FC<AlertPageCommonProps> = ({ language, currentUserna
                   </optgroup>
                 ))}
               </select>
-              <select title={L('按启用状态筛选规则', 'Filter rules by enabled state')} value={enabledFilter} onChange={(e) => { setPage(1); setEnabledFilter(e.target.value); }} className="h-9 shrink-0 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-2.5 text-xs text-[var(--ui-fg)] outline-none">
+              <select title={L('按启用状态筛选规则', 'Filter rules by enabled state')} value={enabledFilter} onChange={(e) => { setPage(1); setEnabledFilter(e.target.value); }} className="h-9 min-w-0 flex-1 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-2.5 text-xs text-[var(--ui-fg)] outline-none sm:flex-none">
                 <option value="all">{L('全部状态', 'All Status')}</option>
                 <option value="enabled">{L('已启用', 'Enabled')}</option>
                 <option value="disabled">{L('已停用', 'Disabled')}</option>
@@ -790,6 +813,83 @@ const AlertRulesTab: React.FC<AlertPageCommonProps> = ({ language, currentUserna
                 <ActionIconButton icon={RefreshCw} label={L('刷新告警规则', 'Refresh alert rules')} size="sm" iconClassName={loading ? 'animate-spin' : ''} className="h-9 w-9 shrink-0 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)]" onClick={() => void loadAlertRules()} />
               </div>
             </div>
+            {isMobile ? (
+              <div className="flex flex-1 min-h-0 flex-col">
+                <div className="flex-1 min-h-0 overflow-y-auto px-3 py-3">
+                  {loading && alertRules.length === 0 ? (
+                    <div className="px-4 py-12 text-center text-sm text-[var(--ui-fg-muted)]">{L('正在加载规则...', 'Loading rules...')}</div>
+                  ) : errorText ? (
+                    <div role="alert" className="flex flex-col items-center gap-2 px-4 py-10 text-center text-sm text-rose-700">
+                      <span className="font-semibold">{errorText}</span>
+                      {rulesLoadError === 'error' && <button type="button" onClick={() => void loadAlertRules()} className="min-h-10 rounded-lg border border-rose-300 px-3 py-1.5 text-xs font-semibold hover:bg-rose-50">{L('重试', 'Retry')}</button>}
+                    </div>
+                  ) : alertRules.length > 0 ? (
+                    <MobileCardList>
+                      {alertRules.map((r, i) => (
+                        <MobileCard
+                          key={r.id || `rule-${i}`}
+                          title={r.name}
+                          subtitle={metricTypeLabel(r.metric_type, language)}
+                          badge={<span className={`inline-flex whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11px] font-bold uppercase ${severityBadgeClass(r.severity)}`}>{severityLabel(r.severity, language)}</span>}
+                          actions={
+                            <>
+                              {!isServerMetric(r.metric_type) && r.rule_supported !== false && (
+                                <button type="button" onClick={() => openEditor(r)} className="inline-flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-3 text-xs font-semibold text-[var(--ui-fg)]">
+                                  <Pencil size={14} />{L('编辑', 'Edit')}
+                                </button>
+                              )}
+                              {!isServerMetric(r.metric_type) && r.rule_supported !== false && (
+                                <button type="button" onClick={() => openEditor(r, true)} className="inline-flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-lg border border-cyan-200 bg-cyan-50 px-3 text-xs font-semibold text-cyan-800">
+                                  <Copy size={14} />{L('复制', 'Clone')}
+                                </button>
+                              )}
+                              <button type="button" onClick={() => r.id && openDeleteModal([r.id], r.name)} className="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 text-xs font-semibold text-rose-700">
+                                <Trash2 size={14} />{L('删除', 'Delete')}
+                              </button>
+                            </>
+                          }
+                        >
+                          <MobileCardField label={alertRuleHeaders[5]} value={alertRuleScopeSummary(r.scope_type, r.scope_value || '', r.scope_match_mode || 'exact', language)} />
+                          <MobileCardField
+                            label={alertRuleHeaders[6]}
+                            value={r.threshold != null ? <span className="font-mono">&gt;&nbsp;{r.threshold}%</span> : L('状态型', 'State')}
+                          />
+                          <MobileCardField
+                            label={alertRuleHeaders[9]}
+                            value={isHostMetric(r.metric_type) ? L('仅健康状态', 'Health only') : normalizeAlertRuleNotificationChannels(r.notification_channels).map((ch) => notificationChannelLabel(ch, language)).join(' / ')}
+                          />
+                          <MobileCardField
+                            label={alertRuleHeaders[11]}
+                            value={
+                              <button
+                                type="button"
+                                disabled={!r.id || saving}
+                                onClick={() => {
+                                  if (!r.id) return;
+                                  if ((r.rule_supported === false || isServerMetric(r.metric_type)) && !r.enabled) {
+                                    showToast(L('该历史规则未接入告警执行器，只能保持停用或删除。', 'This historical rule has no executor and can only remain disabled or be deleted.'), 'info'); return;
+                                  }
+                                  showToast(L('规则状态变更需要审批，已为您打开规则编辑器。', 'Rule state changes require approval. The editor is open.'), 'info');
+                                  openEditor({ ...r, enabled: !r.enabled });
+                                }}
+                                className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${r.enabled ? 'bg-cyan-50 text-cyan-800 border border-cyan-200' : 'bg-slate-100 text-slate-600 border border-slate-200'}`}
+                              >
+                                {r.enabled ? L('已启用', 'Enabled') : L('已停用', 'Disabled')}
+                              </button>
+                            }
+                          />
+                        </MobileCard>
+                      ))}
+                    </MobileCardList>
+                  ) : (
+                    <div className="px-4 py-12 text-center text-sm text-[var(--ui-fg-muted)]">{L('当前没有规则。', 'No rules found.')}</div>
+                  )}
+                </div>
+                <div className="shrink-0 border-t border-[var(--ui-border)] px-3 pt-2.5 pb-[calc(0.625rem+var(--safe-bottom))]">
+                  <Pagination currentPage={page} totalItems={total} itemsPerPage={pageSize} onItemsPerPageChange={(v) => { setPage(1); setPageSize(v); }} onPageChange={setPage} language={language} alwaysVisible compactWhenSinglePage />
+                </div>
+              </div>
+            ) : (
             <div className="flex-1 min-h-0 overflow-y-auto px-2 pb-2">
               <VirtualDataTable
                 rows={alertRules}
@@ -817,6 +917,7 @@ const AlertRulesTab: React.FC<AlertPageCommonProps> = ({ language, currentUserna
                 pagination={{ currentPage: page, totalItems: total, itemsPerPage: pageSize, onItemsPerPageChange: (v) => { setPage(1); setPageSize(v); }, onPageChange: setPage }}
               />
             </div>
+            )}
           </div>
         </div>
       </div>

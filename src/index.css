@@ -67,6 +67,11 @@
 	--ui-leading-body: 1.5;
 	--ui-leading-tight: 1.25;
 
+	--safe-top: env(safe-area-inset-top, 0px);
+	--safe-bottom: env(safe-area-inset-bottom, 0px);
+	--safe-left: env(safe-area-inset-left, 0px);
+	--safe-right: env(safe-area-inset-right, 0px);
+
 	--app-bg: var(--ui-canvas);
 	--app-text: var(--ui-fg);
 	--sidebar-bg: var(--ui-surface);
@@ -885,6 +890,15 @@ input[type="search"]:hover::-webkit-search-cancel-button {
 	background: var(--ui-surface);
 }
 
+@media (max-width: 639px) {
+	.flex-col > .nx-list-search,
+	.nx-list-toolbar--split > .nx-list-search {
+		flex: 0 0 auto;
+		width: 100%;
+		min-width: 0;
+	}
+}
+
 .nx-list-search:focus-within {
 	border-color: var(--ui-accent);
 	box-shadow: 0 0 0 1px var(--ui-accent);
@@ -1573,7 +1587,12 @@ input[type="search"]:hover::-webkit-search-cancel-button {
 	will-change: transform;
 }
 
-.topology-node-selected > circle:first-child {
+/* Large graphs composite the viewport, not a separate layer per node. */
+.topology-graph-svg[data-edge-mode="canvas"] .topology-node {
+	will-change: auto;
+}
+
+.topology-node-selected > .topology-selection-ring {
 	filter: drop-shadow(0 0 7px rgba(56, 189, 248, 0.55));
 }
 
@@ -1587,6 +1606,92 @@ input[type="search"]:hover::-webkit-search-cancel-button {
 
 .topology-space-pan .topology-graph-svg {
 	cursor: grab;
+}
+
+/* ─── TOPO-PR05: Optional Smart Detail LOD, Device Visuals & Overlay Hooks ───
+ * Zero continuous CSS/SVG animations by default; high-contrast across light,
+ * dark, color-blind-friendly (shape + dash dual encoding), and print modes. */
+.topology-graph-svg[data-smart-detail="true"][data-lod-tier="overview"] .topology-node:not(.topology-lod-override) .topology-device-icon,
+.topology-graph-svg[data-smart-detail="true"][data-lod-tier="overview"] .topology-node:not(.topology-lod-override) .topology-device-label-bg,
+.topology-graph-svg[data-smart-detail="true"][data-lod-tier="overview"] .topology-node:not(.topology-lod-override) .topology-device-label-text,
+.topology-graph-svg[data-smart-detail="true"][data-lod-tier="overview"] .topology-node:not(.topology-lod-override) .topology-device-role-label,
+.topology-graph-svg[data-smart-detail="true"][data-lod-tier="overview"] .topology-node:not(.topology-lod-override) .topology-device-label-leader,
+.topology-graph-svg[data-smart-detail="true"][data-lod-tier="overview"] .topology-node:not(.topology-lod-override) .topology-node-near-detail {
+	display: none;
+}
+
+.topology-graph-svg[data-smart-detail="true"][data-lod-tier="overview"] .topology-node:not(.topology-lod-override) .node-status-dot {
+	r: 7.5;
+	cx: 0;
+	cy: 0;
+	stroke-width: 2;
+}
+
+.topology-graph-svg[data-smart-detail="true"][data-lod-tier="mid"] .topology-node:not(.topology-lod-override) .topology-node-near-detail {
+	display: none;
+}
+
+/* Pure visual overlay dimming for PR07 Impact & PR08 Path highlights (O(1) on root SVG) */
+.topology-graph-svg[data-impact-active="true"] .topology-node:not([data-impact-category]):not(.topology-node-selected),
+.topology-graph-svg[data-path-active="true"] .topology-node:not([data-path-hop]):not(.topology-node-selected) {
+	opacity: 0.28;
+}
+
+.topology-graph-svg .link-visible.topology-link-impact-affected {
+	stroke: #dc2626 !important;
+}
+
+.topology-graph-svg .link-visible.topology-link-path-hop {
+	stroke: #0284c7 !important;
+}
+
+/* Dark theme legibility for topology overlays, labels & badges */
+:root[data-theme='dark'] .topology-graph-svg .topology-device-label-bg {
+	fill: #0f172a;
+	stroke: #334155;
+}
+
+:root[data-theme='dark'] .topology-graph-svg .topology-device-label-text {
+	fill: #f1f5f9;
+}
+
+:root[data-theme='dark'] .topology-graph-svg .topology-node-near-detail rect {
+	fill: #1e293b;
+	stroke: #475569;
+}
+
+:root[data-theme='dark'] .topology-graph-svg .topology-node-near-detail text {
+	fill: #cbd5e1;
+}
+
+:root[data-theme='dark'] .topology-graph-svg .topology-site-anomaly-badge rect {
+	fill: #450a0a;
+	stroke: #f87171;
+}
+
+:root[data-theme='dark'] .topology-graph-svg .topology-site-anomaly-badge text {
+	fill: #fecaca;
+}
+
+/* Print readability: preserve explicit patterns, crisp outlines & high contrast */
+@media print {
+	.topology-graph-svg .topology-canvas-background {
+		fill: #ffffff !important;
+	}
+	.topology-graph-svg .topology-device-label-bg,
+	.topology-graph-svg .topology-node-near-detail rect {
+		fill: #ffffff !important;
+		stroke: #0f172a !important;
+	}
+	.topology-graph-svg .topology-device-label-text,
+	.topology-graph-svg .topology-node-near-detail text {
+		fill: #0f172a !important;
+	}
+	.topology-graph-svg .node-status-dot,
+	.topology-graph-svg .node-collection-anomaly-badge polygon,
+	.topology-graph-svg .node-alert-count-badge rect {
+		stroke: #0f172a !important;
+	}
 }
 
 .monitoring-data {
@@ -1630,6 +1735,8 @@ input[type="search"]:hover::-webkit-search-cancel-button {
 }
 
 .app-shell {
+	height: 100vh;
+	height: 100dvh;
 	background: var(--app-bg);
 	color: var(--app-text);
 }
@@ -1975,30 +2082,111 @@ input[type="search"]:hover::-webkit-search-cancel-button {
 
 /* ── Dark mode: prom-* monitoring component overrides ── */
 
+/* ── Safe-area & mobile helpers ── */
+@utility pt-safe {
+	padding-top: var(--safe-top);
+}
+
+@utility pb-safe {
+	padding-bottom: var(--safe-bottom);
+}
+
+@utility px-safe {
+	padding-left: var(--safe-left);
+	padding-right: var(--safe-right);
+}
+
+.nx-mobile-sticky-col {
+	position: sticky;
+	left: 0;
+	z-index: 2;
+	background: var(--card-bg);
+	border-right: 1px solid var(--card-border);
+	box-shadow: 2px 0 6px -2px rgba(15, 23, 42, 0.08);
+}
+
+:root[data-theme='dark'] .nx-mobile-sticky-col {
+	box-shadow: 2px 0 8px -2px rgba(0, 0, 0, 0.35);
+}
+
+.nx-scroll-hint-x {
+	overflow-x: auto;
+	-webkit-overflow-scrolling: touch;
+	overscroll-behavior-x: contain;
+	background:
+		linear-gradient(to right, var(--card-bg) 30%, transparent),
+		linear-gradient(to right, transparent, var(--card-bg) 70%) 100% 0,
+		radial-gradient(farthest-side at 0 50%, rgba(15, 23, 42, 0.14), transparent),
+		radial-gradient(farthest-side at 100% 50%, rgba(15, 23, 42, 0.14), transparent) 100% 0;
+	background-repeat: no-repeat;
+	background-color: var(--card-bg);
+	background-size: 28px 100%, 28px 100%, 10px 100%, 10px 100%;
+	background-attachment: local, local, scroll, scroll;
+}
+
+:root[data-theme='dark'] .nx-scroll-hint-x {
+	background:
+		linear-gradient(to right, var(--card-bg) 30%, transparent),
+		linear-gradient(to right, transparent, var(--card-bg) 70%) 100% 0,
+		radial-gradient(farthest-side at 0 50%, rgba(0, 0, 0, 0.45), transparent),
+		radial-gradient(farthest-side at 100% 50%, rgba(0, 0, 0, 0.45), transparent) 100% 0;
+	background-repeat: no-repeat;
+	background-color: var(--card-bg);
+	background-size: 28px 100%, 28px 100%, 10px 100%, 10px 100%;
+	background-attachment: local, local, scroll, scroll;
+}
+
 /* ── Mobile responsive ── */
 @media (max-width: 767px) {
-	/* Prevent horizontal overflow on narrow screens */.app-shell {
+	/* Prevent horizontal overflow on narrow screens */
+	.app-shell {
 		overflow-x: hidden;
 	}
 
-	/* Make touch targets easier to tap */button,
-a,
-select,
-input[type="checkbox"] {
+	/* Primary standalone touch targets reach 44px; inline/compact controls stay tidy */
+	.nx-touch-target,
+	.nx-mobile-drawer nav button,
+	.nx-mobile-drawer nav a,
+	.nx-list-toolbar > button,
+	.nx-form-action-bar button {
+		min-height: 44px;
+	}
+
+	/* Keep general buttons/links/selects comfortable (>=36px) without bloating inline chips or checkboxes */
+	button:not(.search-clear-button):not(.nx-inline-control):not([data-inline="true"]),
+	a:not(.nx-inline-control):not([data-inline="true"]),
+	select {
 		min-height: 36px;
 	}
 
-	/* Ensure tables don't break layout */table {
+	/* Bottom-sheet / full-screen modal fallback on narrow screens */
+	.nx-mobile-modal {
+		width: 100% !important;
+		max-width: 100vw !important;
+		max-height: 100dvh !important;
+		margin: 0 !important;
+		border-radius: 16px 16px 0 0;
+		padding-bottom: var(--safe-bottom);
+	}
+
+	/* Ensure tables don't break layout */
+	table {
 		font-size: 0.75rem;
-	}table th,
-table td {
+	}
+
+	table th,
+	table td {
 		padding-left: 0.5rem;
 		padding-right: 0.5rem;
-	}.app-shell :where(table:not(.nx-terminal-table)) thead th,
-.nx-data-table thead th {
+	}
+
+	.app-shell :where(table:not(.nx-terminal-table)) thead th,
+	.nx-data-table thead th {
 		padding-inline: 8px;
-	}.app-shell :where(table:not(.nx-terminal-table)) tbody td,
-.nx-data-table tbody td {
+	}
+
+	.app-shell :where(table:not(.nx-terminal-table)) tbody td,
+	.nx-data-table tbody td {
 		padding-inline: 8px;
 	}
 }

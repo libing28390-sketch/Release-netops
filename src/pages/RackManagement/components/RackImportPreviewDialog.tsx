@@ -38,7 +38,7 @@ export const RackImportPreviewDialog: React.FC<RackImportPreviewDialogProps> = (
         aria-labelledby="rack-import-preview-title"
         aria-describedby="rack-import-preview-description"
         tabIndex={-1}
-        className="flex max-h-[min(88vh,900px)] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border shadow-2xl outline-none"
+        className="flex max-h-[min(92dvh,900px)] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border shadow-2xl outline-none"
         style={{ background: 'var(--card-bg)', borderColor: 'var(--card-border)' }}
         onMouseDown={(event) => event.stopPropagation()}
       >
@@ -119,7 +119,7 @@ export const RackImportPreviewDialog: React.FC<RackImportPreviewDialogProps> = (
             </table>
           </div>
         </div>
-        <div className="flex flex-col-reverse gap-2 border-t p-4 sm:flex-row sm:justify-end sm:p-5" style={{ borderColor: 'var(--card-border)' }}>
+        <div className="flex flex-col-reverse gap-2 border-t px-4 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom,0px))] sm:flex-row sm:justify-end sm:p-5" style={{ borderColor: 'var(--card-border)' }}>
           <button
             data-rack-import-cancel="true"
             type="button"

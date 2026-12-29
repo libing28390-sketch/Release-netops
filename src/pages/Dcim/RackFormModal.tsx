@@ -284,7 +284,7 @@ export const RackFormModal: React.FC<RackFormModalProps> = ({
       <form
         onSubmit={handleSubmit}
         onClick={(e) => e.stopPropagation()}
-        className="flex max-h-[90vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border shadow-2xl"
+        className="flex max-h-[92dvh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border shadow-2xl"
         style={{ background: 'var(--card-bg)', borderColor: 'var(--card-border)' }}
       >
         <div className="flex shrink-0 items-center justify-between border-b px-5 py-3.5" style={{ borderColor: 'var(--card-border)' }}>
@@ -398,7 +398,7 @@ export const RackFormModal: React.FC<RackFormModalProps> = ({
             </label>
           </div>
 
-          <div className="grid grid-cols-3 gap-2.5">
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
             <label className="block">
               <span className="text-[11px] font-medium" style={{ color: 'var(--muted-text)' }}>{zh ? '总U数 *' : 'Total U *'}</span>
               <input
@@ -478,7 +478,7 @@ export const RackFormModal: React.FC<RackFormModalProps> = ({
             </label>
           </div>
 
-          <div className="grid grid-cols-3 gap-2.5">
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
             <label className="block">
               <span className="text-[11px] font-medium" style={{ color: 'var(--muted-text)' }}>{zh ? '楼层' : 'Floor'}</span>
               <input
@@ -535,7 +535,7 @@ export const RackFormModal: React.FC<RackFormModalProps> = ({
           </label>
         </div>
 
-        <div className="flex shrink-0 items-center justify-end gap-2 border-t px-5 py-3" style={{ borderColor: 'var(--card-border)' }}>
+        <div className="flex shrink-0 items-center justify-end gap-2 border-t px-5 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))]" style={{ borderColor: 'var(--card-border)' }}>
           <button
             type="button"
             disabled={saving}

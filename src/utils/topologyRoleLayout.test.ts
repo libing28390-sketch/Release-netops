@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildTopologyRoleLayeredPositions, countTopologyLayerCrossings,
+  estimateTopologyRoleLabelHalfExtent,
   repairTopologyRoleLayeredPositions, selectTopologyLayoutLayers,
+  TOPOLOGY_WIRELESS_CONTROL_HALF_WIDTH,
   type TopologyRoleLayoutDevice, type TopologyRoleLayoutLink,
 } from './topologyRoleLayout';
 
@@ -218,5 +220,229 @@ describe('topology role-tier layout', () => {
     const structured = buildTopologyRoleLayeredPositions(crossingDevices, 1000, 480, crossingLinks) || {};
     const savedCrossing = buildTopologyRoleLayeredPositions(crossingDevices, 1000, 480) || {};
     expect(countTopologyLayerCrossings(crossingDevices, crossingLinks, repairTopologyRoleLayeredPositions(crossingDevices, structured, savedCrossing, 1000, 480, crossingLinks))).toBe(0);
+  });
+});
+
+
+it('counts strict crossings without including shared endpoints or reversed duplicates', () => {
+  const devices = Array.from({ length: 26 }, (_, i) => ({ id: String(i), role: i < 13 ? 'core' : 'access' }));
+  const positions = Object.fromEntries(devices.map((d, i) => [d.id, { x: i % 13, y: i < 13 ? 0 : 100 }]));
+  const pairs = Array.from({ length: 61 }, (_, i) => [i % 13, (i * 7 + Math.floor(i / 13)) % 13]);
+  const links = pairs.flatMap(([a, b]) => [lldpLink(String(a), String(13 + b)), lldpLink(String(13 + b), String(a))]);
+  const expected = pairs.reduce((sum, [a, b], i) =>
+    sum + pairs.slice(i + 1).filter(([c, d]) => (a - c) * (b - d) < 0).length, 0);
+  expect(countTopologyLayerCrossings(devices, links, positions)).toBe(expected);
+});
+
+describe('100-seed deterministic parity and crossing invariants', () => {
+  const mulberry32 = (seed: number) => {
+    let a = seed >>> 0;
+    return () => {
+      a = (a + 0x6d2b79f5) >>> 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  };
+
+  it('produces identical deterministic layouts and exact crossings across 100 seeds', () => {
+    const rowCaps = [4, 6, 8, 12, 24, 60];
+    for (let seed = 0; seed < 100; seed += 1) {
+      const rng = mulberry32(seed + 1001);
+      const n = 12 + Math.floor(rng() * 40);
+      const includeControllers = seed % 4 === 0;
+      const includeAp = seed % 3 === 0;
+      const devices: TopologyRoleLayoutDevice[] = [];
+      for (let i = 0; i < n; i += 1) {
+        let role: string;
+        if (includeControllers && i === n - 1) role = 'wireless_controller';
+        else if (includeControllers && i === n - 2 && n > 20) role = 'wireless_controller';
+        else if (includeAp && i >= n - 6 && i < n - (includeControllers ? 2 : 0)) role = 'wireless_ap';
+        else {
+          const r = rng();
+          if (r < 0.1) role = 'firewall';
+          else if (r < 0.25) role = 'core';
+          else if (r < 0.5) role = 'distribution';
+          else if (r < 0.85) role = 'access';
+          else if (r < 0.93) role = 'switch';
+          else role = 'unknown';
+        }
+        const hostname = rng() < 0.25 ? `机房设备-${seed}-${i}` : `SW-${role.slice(0, 4).toUpperCase()}-${i}`;
+        devices.push({ id: `dev-${i}`, hostname, role });
+      }
+      const links: TopologyRoleLayoutLink[] = [];
+      const linkCount = Math.floor(n * (1.2 + rng() * 1.4));
+      for (let i = 0; i < linkCount; i += 1) {
+        const a = Math.floor(rng() * n);
+        const b = Math.floor(rng() * n);
+        if (a === b) continue;
+        const inferred = rng() < 0.15;
+        links.push({
+          source_device_id: devices[a].id,
+          target_device_id: devices[b].id,
+          relation_type: inferred ? 'L3_NEIGHBOR' : (rng() < 0.85 ? 'PHYSICAL' : ''),
+          discovery_source: inferred ? 'ospf' : (rng() < 0.7 ? 'lldp' : 'cdp'),
+          discovery_sources: rng() < 0.3 ? ['lldp', 'snmp'] : undefined,
+          inferred,
+        });
+      }
+      const width = 600 + Math.floor(rng() * 1600);
+      const height = 240 + Math.floor(rng() * 640);
+      const maxNodesPerRow = rowCaps[seed % rowCaps.length];
+
+      const positions = buildTopologyRoleLayeredPositions(devices, width, height, links, maxNodesPerRow);
+      const repeatedPositions = buildTopologyRoleLayeredPositions(devices, width, height, links, maxNodesPerRow);
+      expect(repeatedPositions).toEqual(positions);
+      const reversedLinkPositions = buildTopologyRoleLayeredPositions(devices, width, height, [...links].reverse(), maxNodesPerRow);
+      if (!positions) {
+        expect(reversedLinkPositions).toBeNull();
+        continue;
+      }
+      expect(reversedLinkPositions).not.toBeNull();
+
+      // Every device gets finite coordinates; wired devices are bit-exact under
+      // reversed link order and wireless controller Y matches within 1e-10 (1-ULP
+      // float summation order over neighbors).
+      for (const d of devices) {
+        expect(Number.isFinite(positions[d.id]?.x)).toBe(true);
+        expect(Number.isFinite(positions[d.id]?.y)).toBe(true);
+        expect(reversedLinkPositions?.[d.id]?.x).toBe(positions[d.id].x);
+        if (d.role === 'wireless_controller') {
+          expect(reversedLinkPositions?.[d.id]?.y).toBeCloseTo(positions[d.id].y, 10);
+        } else {
+          expect(reversedLinkPositions?.[d.id]?.y).toBe(positions[d.id].y);
+        }
+      }
+
+      // Crossings match exact O(E^2) reference grouped by (layer, subrow Y).
+      const selection = selectTopologyLayoutLayers(devices);
+      if (selection) {
+        const subrowMap = new Map<string, { layer: number; y: number; devices: TopologyRoleLayoutDevice[] }>();
+        devices.forEach((d, idx) => {
+          const layer = selection.layers[idx];
+          if (layer === null) return;
+          const ry = Math.round(positions[d.id].y * 1000) / 1000;
+          const key = `${layer}:${ry}`;
+          const entry = subrowMap.get(key) || { layer, y: ry, devices: [] };
+          entry.devices.push(d);
+          subrowMap.set(key, entry);
+        });
+        const sortedRows = Array.from(subrowMap.values()).sort((a, b) => a.layer - b.layer || a.y - b.y);
+        const rowById = new Map<string, number>();
+        const posInRowById = new Map<string, number>();
+        const coll = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+        sortedRows.forEach((row, rIdx) => {
+          const sorted = [...row.devices].sort((a, b) => positions[a.id].x - positions[b.id].x || coll.compare(String(a.hostname || a.id), String(b.hostname || b.id)));
+          sorted.forEach((d, i) => {
+            rowById.set(d.id, rIdx);
+            posInRowById.set(d.id, i);
+          });
+        });
+        const seen = new Set<string>();
+        const pairMap = new Map<string, Array<[number, number]>>();
+        for (const l of links) {
+          if (l.inferred === true || Number(l.inferred) === 1) continue;
+          const rel = String(l.relation_type || '').trim().toUpperCase();
+          const srcs = [...(Array.isArray(l.discovery_sources) ? l.discovery_sources : [l.discovery_sources]), l.discovery_source]
+            .flatMap((v) => String(v || '').split(/[+,\s]+/u))
+            .map((v) => v.trim().toUpperCase())
+            .filter(Boolean);
+          if (!(rel === 'PHYSICAL' || !rel || srcs.includes('LLDP'))) continue;
+          const s = String(l.source_device_id ?? '').trim();
+          const t = String(l.target_device_id ?? '').trim();
+          if (!s || !t || s === t) continue;
+          const [u, v] = [s, t].sort();
+          const key = `${u}::${v}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          const lu = rowById.get(u);
+          const lv = rowById.get(v);
+          if (lu === undefined || lv === undefined || lu === lv) continue;
+          const upper = lu < lv ? u : v;
+          const lower = lu < lv ? v : u;
+          const ul = lu < lv ? lu : lv;
+          const ll = lu < lv ? lv : lu;
+          const pKey = `${ul}:${ll}`;
+          const list = pairMap.get(pKey) || [];
+          list.push([posInRowById.get(upper)!, posInRowById.get(lower)!]);
+          pairMap.set(pKey, list);
+        }
+        let expectedCrossings = 0;
+        pairMap.forEach((pairs) => {
+          for (let i = 0; i < pairs.length; i += 1) {
+            for (let j = i + 1; j < pairs.length; j += 1) {
+              if ((pairs[i][0] - pairs[j][0]) * (pairs[i][1] - pairs[j][1]) < 0) expectedCrossings += 1;
+            }
+          }
+        });
+        expect(countTopologyLayerCrossings(devices, links, positions)).toBe(expectedCrossings);
+      }
+
+      // Repair is deterministic and preserves structured row Y coordinates.
+      const preferred: Record<string, { x: number; y: number }> = {};
+      for (const d of devices) {
+        if (rng() < 0.85) preferred[d.id] = { x: 50 + Math.floor(rng() * Math.max(100, width - 100)), y: 999 };
+      }
+      const repairedA = repairTopologyRoleLayeredPositions(devices, positions, preferred, width, height, links);
+      const repairedB = repairTopologyRoleLayeredPositions(devices, positions, preferred, width, height, [...links].reverse());
+      expect(repairedB).toEqual(repairedA);
+      for (const d of devices) {
+        expect(repairedA[d.id].y).toBe(positions[d.id].y);
+      }
+    }
+  });
+
+  it('keeps wireless controller band clear of wide rightmost wired device labels on narrow viewports', () => {
+    const devices: TopologyRoleLayoutDevice[] = [
+      { id: 'dist-1', hostname: 'WH-DC-02-DISTRIBUTION-CORE-SWITCH-01', role: 'distribution' },
+      { id: 'dist-2', hostname: 'WH-DC-02-DISTRIBUTION-CORE-SWITCH-02', role: 'distribution' },
+      { id: 'acc-1', hostname: 'WH-DC-02-ACCESS-FLOOR-03-RACK-A01-SW01', role: 'access' },
+      { id: 'acc-2', hostname: 'WH-DC-02-ACCESS-FLOOR-03-RACK-A01-SW02', role: 'access' },
+      { id: 'ac-1', hostname: 'AC-MASTER-01', role: 'wireless_controller' },
+    ];
+    const links: TopologyRoleLayoutLink[] = [
+      lldpLink('dist-1', 'acc-1'),
+      lldpLink('dist-2', 'acc-2'),
+      lldpLink('dist-1', 'ac-1'),
+    ];
+    const positions = buildTopologyRoleLayeredPositions(devices, 760, 600, links, 6);
+    expect(positions).not.toBeNull();
+    const controlLeft = positions!['ac-1'].x - TOPOLOGY_WIRELESS_CONTROL_HALF_WIDTH;
+    for (const d of devices.slice(0, 4)) {
+      const labelRight = positions![d.id].x + estimateTopologyRoleLabelHalfExtent(d.hostname);
+      expect(controlLeft).toBeGreaterThanOrEqual(labelRight + 12);
+    }
+  });
+
+  it('counts crossings per rendered (layer, subrow Y) instead of flattening multi-subrow tiers to 1D x', () => {
+    const devices: TopologyRoleLayoutDevice[] = [
+      { id: 'dist-l', hostname: 'DIST-L', role: 'distribution' },
+      { id: 'dist-r', hostname: 'DIST-R', role: 'distribution' },
+      { id: 'acc-r1', hostname: 'ACC-R1', role: 'access' },
+      { id: 'acc-r2', hostname: 'ACC-R2', role: 'access' },
+    ];
+    const links: TopologyRoleLayoutLink[] = [
+      lldpLink('dist-l', 'acc-r2'),
+      lldpLink('dist-r', 'acc-r1'),
+    ];
+    // acc-r1 is on subrow y=300 at x=100; acc-r2 is on subrow y=425 at x=200.
+    // On separate subrows, each (dist->subrow) bucket has only 1 edge => 0 crossings,
+    // whereas flattening both subrows onto one 1D x-line falsely reports 1 crossing.
+    const multiSubrowPositions = {
+      'dist-l': { x: 100, y: 100 },
+      'dist-r': { x: 200, y: 100 },
+      'acc-r1': { x: 100, y: 300 },
+      'acc-r2': { x: 200, y: 425 },
+    };
+    expect(countTopologyLayerCrossings(devices, links, multiSubrowPositions)).toBe(0);
+    // When on the same subrow y=300 with crossed X (dist-l(100)->acc-r2(200) and
+    // dist-r(200)->acc-r1(100)), it must report 1 crossing.
+    const sameRowCrossedPositions = {
+      'dist-l': { x: 100, y: 100 },
+      'dist-r': { x: 200, y: 100 },
+      'acc-r1': { x: 100, y: 300 },
+      'acc-r2': { x: 200, y: 300 },
+    };
+    expect(countTopologyLayerCrossings(devices, links, sameRowCrossedPositions)).toBe(1);
   });
 });

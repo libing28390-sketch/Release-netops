@@ -6,6 +6,9 @@ import { ApiError } from '../../../api/http';
 import { useCoreApp } from '../../../contexts/AppDomainContext';
 import { useEscapeClose } from '../../../hooks/useEscapeClose';
 import { useFocusTrap } from '../../../hooks/useFocusTrap';
+import { useIsMobile } from '../../../hooks/useIsMobile';
+import { MobileBottomSheet } from '../../../components/ui/MobileBottomSheet';
+import { MobileCard, MobileCardField, MobileCardList } from '../../../components/ui/MobileCardList';
 import { ActionButton, ActionIconButton, ActionIconGroup, ActionLink } from '../../../components/ui/ActionIconButton';
 import { PageHeader } from '../../../components/ui/PageHeader';
 import { Panel } from '../../../components/ui/Panel';
@@ -203,6 +206,8 @@ const ProviderRegistryWorkspace: React.FC<ProviderRegistryWorkspaceProps> = ({
   tx,
   pc,
 }) => {
+  const isMobile = useIsMobile();
+  const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
   const selectedProvider = providers.find((provider) => provider.id === selectedProviderId) || providers[0];
   if (!selectedProvider) return null;
   const selectedResult = testResult?.id === selectedProvider.id ? testResult : getPersistedTestResult(selectedProvider);
@@ -211,64 +216,10 @@ const ProviderRegistryWorkspace: React.FC<ProviderRegistryWorkspaceProps> = ({
   const toggleLabel = tx(selectedProvider.enabled ? 'ai.provider.action.disable' : 'ai.provider.action.enable', { name: selectedProvider.name });
   const tags = Array.isArray(selectedProvider.tags) ? selectedProvider.tags : [];
   const endpointPatterns = Array.isArray(selectedProvider.approved_endpoint_patterns) ? selectedProvider.approved_endpoint_patterns : [];
-  return (
-    <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-[minmax(0,1.35fr)_minmax(380px,1fr)]">
-      <Panel aria-label={tx('ai.provider.list.aria')} className="overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full">
-            <thead>
-              <tr>
-                <th scope="col">{tx('ai.provider.table.name')}</th>
-                <th scope="col">{tx('ai.provider.table.endpoint')}</th>
-                <th scope="col">{tx('ai.provider.table.region')}</th>
-                <th scope="col">{tx('ai.provider.table.health')}</th>
-                <th scope="col">{tx('ai.provider.table.status')}</th>
-                <th scope="col" className="nx-action-column-header"><span className="sr-only">{tx('ai.provider.table.actions')}</span></th>
-              </tr>
-            </thead>
-            <tbody>
-              {providers.map((provider) => {
-                const active = provider.id === selectedProvider.id;
-                const busy = testingId === provider.id || deletingId === provider.id;
-                return (
-                  <tr key={provider.id} aria-selected={active} onClick={() => onSelect(provider.id)} className={cn('cursor-pointer', active && '[&>td]:bg-accent-subtle')} >
-                    <td>
-                      <button
-                        type="button"
-                        onClick={(event) => { event.stopPropagation(); onSelect(provider.id); }}
-                        className="block max-w-[220px] text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded-md"
-                        aria-label={tx('ai.provider.action.select', { name: provider.name })}
-                      >
-                        <span className="block truncate font-semibold text-fg">{provider.name}</span>
-                        <span className="block truncate text-xs text-fg-subtle">{provider.provider_type}</span>
-                      </button>
-                    </td>
-                    <td className="max-w-[240px] truncate font-mono text-xs text-fg-muted" title={provider.base_url || undefined}>
-                      {endpointHost(provider.base_url) || tx('ai.provider.endpoint.default')}
-                    </td>
-                    <td className="whitespace-nowrap text-fg-muted">{regionLabel(provider.data_region, tx)}</td>
-                    <td><HealthStatusBadge status={provider.health_status} tx={tx} /></td>
-                    <td>
-                      <StatusBadge tone={provider.enabled ? 'neutral' : 'warning'}>
-                        {tx(provider.enabled ? 'ai.provider.status.enabled' : 'ai.provider.status.disabled')}
-                      </StatusBadge>
-                    </td>
-                    <td onClick={(event) => event.stopPropagation()}>
-                      <ActionIconGroup label={tx('ai.provider.list.actions')} className="nx-action-group--table">
-                        <ActionIconButton icon={Pencil} label={tx('ai.provider.action.edit', { name: provider.name })} size="xs" disabled={busy} onClick={() => onEdit(provider)} />
-                        <ActionIconButton icon={Power} label={tx(provider.enabled ? 'ai.provider.action.disable' : 'ai.provider.action.enable', { name: provider.name })} size="xs" disabled={busy} onClick={() => onToggle(provider)} />
-                        <ActionIconButton icon={Trash2} label={tx('ai.provider.action.delete', { name: provider.name })} size="xs" variant="danger" disabled={deletingId === provider.id} onClick={() => onDelete(provider.id)} />
-                      </ActionIconGroup>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      </Panel>
-      <Panel aria-label={tx('ai.provider.detail.aria')}>
-        <div className="flex items-start justify-between gap-3 border-b border-line px-5 py-4">
+
+  const detailContent = (
+    <>
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-line px-4 py-3.5 sm:px-5 sm:py-4">
           <div className="min-w-0">
             <h3 className="truncate text-base font-semibold text-fg">{selectedProvider.name}</h3>
             <p className="mt-0.5 truncate font-mono text-xs text-fg-subtle">{selectedProvider.id}</p>
@@ -282,7 +233,7 @@ const ProviderRegistryWorkspace: React.FC<ProviderRegistryWorkspaceProps> = ({
               title={toggleLabel}
               disabled={selectedTesting || selectedDeleting}
               onClick={() => onToggle(selectedProvider)}
-              className="mr-2 inline-flex items-center gap-2 rounded-md px-1 py-1 text-[13px] text-fg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
+              className="mr-1 inline-flex min-h-[40px] items-center gap-2 rounded-md px-1 py-1 text-[13px] text-fg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50 sm:mr-2 sm:min-h-0"
             >
               <span className={cn('relative h-5 w-9 rounded-full transition-colors', selectedProvider.enabled ? 'bg-accent' : 'bg-line-strong')}>
                 <span className={cn('absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition-transform', selectedProvider.enabled ? 'translate-x-4' : 'translate-x-0')} />
@@ -293,7 +244,7 @@ const ProviderRegistryWorkspace: React.FC<ProviderRegistryWorkspaceProps> = ({
             <ActionIconButton icon={Trash2} label={tx('ai.provider.action.delete', { name: selectedProvider.name })} size="sm" variant="danger" disabled={selectedDeleting} onClick={() => onDelete(selectedProvider.id)} />
           </div>
         </div>
-        <dl className="grid grid-cols-[104px_minmax(0,1fr)] gap-x-3 gap-y-3 px-5 py-4 text-[13px]">
+        <dl className="grid grid-cols-1 gap-x-3 gap-y-1 px-4 py-3.5 text-[13px] sm:grid-cols-[104px_minmax(0,1fr)] sm:gap-y-3 sm:px-5 sm:py-4">
           <DetailRow label={tx('ai.provider.field.type')}>{selectedProvider.provider_type}</DetailRow>
           <DetailRow label="Base URL"> <span className="min-w-0 break-all font-mono text-xs">{selectedProvider.base_url || tx('ai.provider.endpoint.default')}</span> </DetailRow>
           <DetailRow label="API Key">
@@ -344,7 +295,7 @@ const ProviderRegistryWorkspace: React.FC<ProviderRegistryWorkspaceProps> = ({
             <DetailRow label={tx('ai.provider.field.tags')}> {tags.map((tag) => <StatusBadge key={tag}>{tag}</StatusBadge>)} </DetailRow>
           )}
         </dl>
-        <div className="border-t border-line px-5 py-4">
+        <div className="border-t border-line px-4 py-3.5 sm:px-5 sm:py-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2 text-[13px]">
               <h4 className="text-sm font-semibold text-fg">{tx('ai.provider.section.connectivity')}</h4>
@@ -409,6 +360,116 @@ const ProviderRegistryWorkspace: React.FC<ProviderRegistryWorkspaceProps> = ({
             <code className="rounded bg-surface-muted px-1.5 py-0.5 font-mono text-fg-muted">Reply with one short word: ok</code>
           </p>
         </div>
+    </>
+  );
+
+  if (isMobile) {
+    return (
+      <>
+        <MobileCardList aria-label={tx('ai.provider.list.aria')}>
+          {providers.map((provider) => {
+            const active = provider.id === selectedProvider.id;
+            const busy = testingId === provider.id || deletingId === provider.id;
+            return (
+              <MobileCard
+                key={provider.id}
+                title={provider.name}
+                subtitle={provider.provider_type}
+                badge={<HealthStatusBadge status={provider.health_status} tx={tx} />}
+                className={active ? 'ring-1 ring-accent' : ''}
+                onClick={() => { onSelect(provider.id); setMobileDetailOpen(true); }}
+                actions={(
+                  <>
+                    <ActionIconButton icon={Pencil} label={tx('ai.provider.action.edit', { name: provider.name })} size="sm" className="min-h-[40px] min-w-[40px]" disabled={busy} onClick={() => onEdit(provider)} />
+                    <ActionIconButton icon={Power} label={tx(provider.enabled ? 'ai.provider.action.disable' : 'ai.provider.action.enable', { name: provider.name })} size="sm" className="min-h-[40px] min-w-[40px]" disabled={busy} onClick={() => onToggle(provider)} />
+                    <ActionIconButton icon={Trash2} label={tx('ai.provider.action.delete', { name: provider.name })} size="sm" variant="danger" className="min-h-[40px] min-w-[40px]" disabled={deletingId === provider.id} onClick={() => onDelete(provider.id)} />
+                  </>
+                )}
+              >
+                <MobileCardField label={tx('ai.provider.table.endpoint')} value={<span className="font-mono text-xs">{endpointHost(provider.base_url) || tx('ai.provider.endpoint.default')}</span>} />
+                <MobileCardField label={tx('ai.provider.table.region')} value={regionLabel(provider.data_region, tx)} />
+                <MobileCardField
+                  label={tx('ai.provider.table.status')}
+                  value={(
+                    <StatusBadge tone={provider.enabled ? 'neutral' : 'warning'}>
+                      {tx(provider.enabled ? 'ai.provider.status.enabled' : 'ai.provider.status.disabled')}
+                    </StatusBadge>
+                  )}
+                />
+              </MobileCard>
+            );
+          })}
+        </MobileCardList>
+        <MobileBottomSheet
+          open={mobileDetailOpen}
+          onClose={() => setMobileDetailOpen(false)}
+          title={selectedProvider.name}
+          subtitle={selectedProvider.provider_type}
+        >
+          <div className="-mx-4 -my-3">{detailContent}</div>
+        </MobileBottomSheet>
+      </>
+    );
+  }
+
+  return (
+    <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-[minmax(0,1.35fr)_minmax(380px,1fr)]">
+      <Panel aria-label={tx('ai.provider.list.aria')} className="overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full">
+            <thead>
+              <tr>
+                <th scope="col">{tx('ai.provider.table.name')}</th>
+                <th scope="col">{tx('ai.provider.table.endpoint')}</th>
+                <th scope="col">{tx('ai.provider.table.region')}</th>
+                <th scope="col">{tx('ai.provider.table.health')}</th>
+                <th scope="col">{tx('ai.provider.table.status')}</th>
+                <th scope="col" className="nx-action-column-header"><span className="sr-only">{tx('ai.provider.table.actions')}</span></th>
+              </tr>
+            </thead>
+            <tbody>
+              {providers.map((provider) => {
+                const active = provider.id === selectedProvider.id;
+                const busy = testingId === provider.id || deletingId === provider.id;
+                return (
+                  <tr key={provider.id} aria-selected={active} onClick={() => onSelect(provider.id)} className={cn('cursor-pointer', active && '[&>td]:bg-accent-subtle')} >
+                    <td>
+                      <button
+                        type="button"
+                        onClick={(event) => { event.stopPropagation(); onSelect(provider.id); }}
+                        className="block max-w-[220px] text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded-md"
+                        aria-label={tx('ai.provider.action.select', { name: provider.name })}
+                      >
+                        <span className="block truncate font-semibold text-fg">{provider.name}</span>
+                        <span className="block truncate text-xs text-fg-subtle">{provider.provider_type}</span>
+                      </button>
+                    </td>
+                    <td className="max-w-[240px] truncate font-mono text-xs text-fg-muted" title={provider.base_url || undefined}>
+                      {endpointHost(provider.base_url) || tx('ai.provider.endpoint.default')}
+                    </td>
+                    <td className="whitespace-nowrap text-fg-muted">{regionLabel(provider.data_region, tx)}</td>
+                    <td><HealthStatusBadge status={provider.health_status} tx={tx} /></td>
+                    <td>
+                      <StatusBadge tone={provider.enabled ? 'neutral' : 'warning'}>
+                        {tx(provider.enabled ? 'ai.provider.status.enabled' : 'ai.provider.status.disabled')}
+                      </StatusBadge>
+                    </td>
+                    <td onClick={(event) => event.stopPropagation()}>
+                      <ActionIconGroup label={tx('ai.provider.list.actions')} className="nx-action-group--table">
+                        <ActionIconButton icon={Pencil} label={tx('ai.provider.action.edit', { name: provider.name })} size="xs" disabled={busy} onClick={() => onEdit(provider)} />
+                        <ActionIconButton icon={Power} label={tx(provider.enabled ? 'ai.provider.action.disable' : 'ai.provider.action.enable', { name: provider.name })} size="xs" disabled={busy} onClick={() => onToggle(provider)} />
+                        <ActionIconButton icon={Trash2} label={tx('ai.provider.action.delete', { name: provider.name })} size="xs" variant="danger" disabled={deletingId === provider.id} onClick={() => onDelete(provider.id)} />
+                      </ActionIconGroup>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </Panel>
+      <Panel aria-label={tx('ai.provider.detail.aria')}>
+        {detailContent}
       </Panel>
     </div>
   );
@@ -796,7 +857,7 @@ export const ProviderManagementTab: React.FC = () => {
         ]}
       />
       <form onSubmit={submitSearch} aria-label={tx('ai.provider.filter.aria')} className="flex flex-wrap items-center gap-2">
-        <label className="relative flex min-w-[220px] max-w-sm flex-1 items-center">
+        <label className="relative flex w-full min-w-0 max-w-sm flex-1 items-center sm:w-auto sm:min-w-[220px]">
           <Search size={15} className="pointer-events-none absolute left-3 text-fg-subtle" aria-hidden="true" />
           <input
             type="search"
@@ -901,19 +962,19 @@ export const ProviderManagementTab: React.FC = () => {
         />
       )}
       {showModal && (
-        <div ref={dialogRef} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4" role="dialog" aria-modal="true" aria-labelledby="add-provider-title" tabIndex={-1}>
-          <div className="nx-form-dialog-surface flex max-h-[calc(100vh-2rem)] w-full max-w-xl flex-col overflow-hidden">
-            <div className="nx-dialog-header flex items-start justify-between gap-4 border-b px-6 py-4">
+        <div ref={dialogRef} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-2 sm:p-4" role="dialog" aria-modal="true" aria-labelledby="add-provider-title" tabIndex={-1}>
+          <div className="nx-form-dialog-surface flex max-h-[92dvh] w-full max-w-xl flex-col overflow-hidden">
+            <div className="nx-dialog-header flex items-start justify-between gap-4 border-b px-4 py-3.5 sm:px-6 sm:py-4">
               <div>
                 <h3 id="add-provider-title" className="text-base font-semibold text-fg">{tx(editingId ? 'ai.provider.editor.editTitle' : 'ai.provider.editor.newTitle')}</h3>
                 <p className="mt-0.5 text-[13px] text-fg-muted">{tx('ai.provider.editor.body')}</p>
               </div>
-              <button type="button" onClick={closeEditor} aria-label={tx('ai.provider.editor.close')} className="shrink-0 text-fg-subtle transition-colors hover:bg-surface-muted hover:text-fg">
+              <button type="button" onClick={closeEditor} aria-label={tx('ai.provider.editor.close')} className="flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center rounded-lg text-fg-subtle transition-colors hover:bg-surface-muted hover:text-fg sm:min-h-0 sm:min-w-0">
                 <X size={18} aria-hidden="true" />
               </button>
             </div>
             <form onSubmit={handleCreate} className="flex min-h-0 flex-1 flex-col">
-              <div className="space-y-4 overflow-y-auto px-6 py-5">
+              <div className="space-y-4 overflow-y-auto px-4 py-4 sm:px-6 sm:py-5">
                 <div className="grid gap-4 sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
                   <div>
                     <label htmlFor="provider-name" className={fieldLabelClass}>{tx('ai.provider.editor.name')}</label>
@@ -1063,9 +1124,9 @@ export const ProviderManagementTab: React.FC = () => {
                 </div>
                 {editingId && <p className="-mt-2 text-xs leading-5 text-fg-muted">{pc.clearHint}</p>}
               </div>
-              <div className="nx-dialog-footer flex flex-col-reverse gap-2 border-t px-6 py-4 sm:flex-row sm:justify-end">
-                <button type="button" onClick={closeEditor} className="nx-dialog-action-secondary px-4 py-2">{tx('ai.provider.editor.cancel')}</button>
-                <button type="submit" disabled={submitting} className="nx-dialog-action-primary inline-flex items-center justify-center gap-2 px-4 py-2 disabled:cursor-wait disabled:opacity-60">
+              <div className="nx-dialog-footer flex flex-col-reverse gap-2 border-t px-4 pt-3.5 pb-[calc(0.875rem+var(--safe-bottom))] sm:flex-row sm:justify-end sm:px-6 sm:py-4">
+                <button type="button" onClick={closeEditor} className="nx-dialog-action-secondary min-h-[40px] px-4 py-2 sm:min-h-0">{tx('ai.provider.editor.cancel')}</button>
+                <button type="submit" disabled={submitting} className="nx-dialog-action-primary inline-flex min-h-[40px] items-center justify-center gap-2 px-4 py-2 disabled:cursor-wait disabled:opacity-60 sm:min-h-0">
                   {submitting && <RefreshCw size={16} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />}
                   {submitting ? tx('ai.provider.editor.saving') : (editingId ? tx('ai.provider.editor.save') : tx('ai.provider.editor.add'))}
                 </button>

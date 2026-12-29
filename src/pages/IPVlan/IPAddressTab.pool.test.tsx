@@ -1,6 +1,6 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import IPAddressTab from './IPAddressTab';
 import { jsonResponse, parseJsonBody, stubFetchRoutes } from '../../test/http';
@@ -16,7 +16,7 @@ const eligiblePool = (id: string, prefixId: string, start: string, end: string, 
 });
 const inventoryPayload = { items: [], total: 0, has_more: false, sites: [], summary: { gateways: 0, prefixes: 2, manual: 0, interface_observed: 0, discovered: 0 } };
 
-const setup = (options: { poolRows?: Record<string, unknown>[]; poolStatus?: number; poolsByPrefix?: Record<string, Record<string, unknown>[]>; addressRows?: Record<string, unknown>[]; allPrefixes?: boolean } = {}) => {
+const setup = (options: { suggestion?: Promise<Response>; poolRows?: Record<string, unknown>[]; poolStatus?: number; poolsByPrefix?: Record<string, Record<string, unknown>[]>; addressRows?: Record<string, unknown>[]; allPrefixes?: boolean } = {}) => {
   const requests: Array<{ url: string; method: string; body?: Record<string, unknown>; headers?: HeadersInit }> = [];
   const fetchMock = stubFetchRoutes((url, init, parsed) => {
     const method = String(init?.method || 'GET').toUpperCase();
@@ -29,10 +29,12 @@ const setup = (options: { poolRows?: Record<string, unknown>[]; poolStatus?: num
     if (url.startsWith('/api/ipam/pools?')) {
       if (options.poolStatus && options.poolStatus !== 200) return jsonResponse({ detail: 'pool access denied' }, options.poolStatus);
       const rows = options.poolsByPrefix?.[parsed.searchParams.get('prefix_id') || ''] || options.poolRows || [];
-      return jsonResponse({ items: rows, total: rows.length });
+      const start = (Number(parsed.searchParams.get('page')) - 1) * 100;
+      return jsonResponse({ items: rows.slice(start, start + 100), total: rows.length });
     }
     if (parsed.pathname.startsWith('/api/ipam/subnets/') && parsed.pathname.endsWith('/next-available-ip')) {
       requests.push({ url, method });
+      if (options.suggestion) return options.suggestion;
       return jsonResponse({ next_available_ip: '10.0.0.20', pending_discovery_count: 2 });
     }
     if (url.endsWith('/addresses') && method === 'POST') {
@@ -50,7 +52,9 @@ const setup = (options: { poolRows?: Record<string, unknown>[]; poolStatus?: num
 };
 const openAllocationForm = async () => {
   await screen.findByPlaceholderText('搜索 CIDR 或名称...');
-  fireEvent.click(screen.getByRole('button', { name: '分配IP地址' }));
+  const allocate = screen.getByRole('button', { name: '分配IP地址' }) as HTMLButtonElement;
+  await waitFor(() => expect(allocate.disabled).toBe(false));
+  fireEvent.click(allocate);
   await screen.findByRole('heading', { name: '分配IP地址' });
 };
 const waitPoolSelect = async () => {
@@ -64,6 +68,24 @@ describe('IPAddressTab pool-bounded allocation', () => {
   beforeEach(() => { localStorage.removeItem('netops_token'); });
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
+  it('lists eligible static pools even if only page two contains one', async () => {
+    const rows = Array.from({ length: 100 }, (_, i) => eligiblePool('off' + i, 'prefix-1', '10.0.0.1', '10.0.0.2', { allocation_allowed: false }));
+    setup({ poolRows: [...rows, eligiblePool('last', 'prefix-1', '10.0.0.210', '10.0.0.220')] });
+    await openAllocationForm();
+    expect((await waitPoolSelect()).options[1].value).toBe('last');
+  });
+  it('keeps typed input when the outstanding suggestion arrives later', async () => {
+    let resolve!: (res: Response) => void;
+    const suggestion = new Promise<Response>(done => { resolve = done; });
+    setup({ suggestion, poolRows: [eligiblePool('p', 'prefix-1', '10.0.0.10', '10.0.0.30')] });
+    await openAllocationForm();
+    await waitPoolSelect();
+    fireEvent.click(screen.getByRole('button', { name: '获取推荐 IP' }));
+    const field = screen.getByPlaceholderText('e.g. 10.1.1.10') as HTMLInputElement;
+    fireEvent.change(field, { target: { value: '10.0.0.23' } });
+    await act(async () => { resolve(jsonResponse({ next_available_ip: '10.0.0.20' })); await suggestion; });
+    expect(field.value).toBe('10.0.0.23');
+  });
   it('offers only pools that are active, local, allocatable, unpopulated, and confirmed', async () => {
     setup({
       poolRows: [

@@ -147,7 +147,7 @@ export const ChangeOrderDetail: React.FC<Props> = ({
     setEmergencyReviewBusy(false);
   };
   return (
-    <motion.div key={selectedOrder.id} initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ type: 'spring', stiffness: 360, damping: 32 }} >
+    <motion.div key={selectedOrder.id} initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ type: 'spring', stiffness: 360, damping: 32 }} className="min-w-0 pb-safe">
       {detailLoading && (
         <div role="status" aria-live="polite" className="mb-4 flex items-center gap-2 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface-muted)] px-4 py-3 text-[13px] text-[var(--ui-fg-muted)]">
           <RefreshCw size={14} className="animate-spin" />
@@ -352,12 +352,12 @@ export const ChangeOrderDetail: React.FC<Props> = ({
                   handleTransition(selectedOrder.id, action.status);
                 }
               }}
-                className={`inline-flex min-h-9 items-center gap-1.5 rounded-lg px-3 text-[13px] font-medium transition-colors ${variantBtnClass(action.variant)} disabled:cursor-not-allowed disabled:opacity-45`}
+                className={`inline-flex min-h-10 items-center gap-1.5 rounded-lg px-3 text-[13px] font-medium transition-colors sm:min-h-9 ${variantBtnClass(action.variant)} disabled:cursor-not-allowed disabled:opacity-45`}
               >
                 <action.icon size={13} />
                 {action.label}
               </button>
-              {action.disabledReason && <span id={`change-order-action-hint-${action.status}`} className="max-w-[180px] text-[11px] leading-4 text-[var(--ui-warning)]">{action.disabledReason}</span>}
+              {action.disabledReason && <span id={`change-order-action-hint-${action.status}`} className="max-w-full text-[11px] leading-4 text-[var(--ui-warning)] sm:max-w-[180px]">{action.disabledReason}</span>}
             </div>
           ))}
               </div>}
@@ -365,7 +365,7 @@ export const ChangeOrderDetail: React.FC<Props> = ({
           </div>
         </header>
         {/* Detail Body — Compact Layout */}
-        <div className="px-5 py-4 space-y-3">
+        <div className="space-y-3 px-3 py-3 sm:px-5 sm:py-4">
           {/* ── Horizontal Workflow Stepper ── */}
           {(() => {
             const workflow = buildWorkflowPresentation(selectedOrder, language);
@@ -375,8 +375,8 @@ export const ChangeOrderDetail: React.FC<Props> = ({
                 ? 'bg-violet-50 ring-violet-200 text-violet-700'
                 : 'bg-slate-50 ring-slate-200 text-slate-700';
             return (
-              <div className="rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface-muted)] px-4 py-3">
-                <div className="flex items-center gap-0 overflow-x-auto">
+              <div className="min-w-0 overflow-hidden rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface-muted)] px-3 py-3 sm:px-4">
+                <div className="flex max-w-full items-start gap-0 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
                   {workflow.steps.map((step, index) => {
                     const isLast = index === workflow.steps.length - 1;
                     const dotClass = step.state === 'done'
@@ -396,7 +396,7 @@ export const ChangeOrderDetail: React.FC<Props> = ({
                           : 'text-[var(--ui-fg-muted)]';
                     return (
                       <React.Fragment key={step.key}>
-                        <div className="flex flex-col items-center min-w-[60px] flex-shrink-0">
+                        <div className="flex flex-col items-center min-w-[76px] max-w-[140px] flex-shrink-0 px-1">
                           <span className={`w-5 h-5 rounded-full ring-2 flex items-center justify-center ${dotClass}`}>
                             {step.state === 'done' ? <CheckCircle2 size={11} className="text-white" /> :
                              step.state === 'current' ? <Clock size={11} className="text-white" /> :
@@ -404,9 +404,9 @@ export const ChangeOrderDetail: React.FC<Props> = ({
                              <span className="text-[11px] font-bold text-white">{index + 1}</span>}
                           </span>
                           <span className={`mt-1 whitespace-nowrap text-center text-[11px] leading-tight ${labelClass}`}>{step.label[zh ? 'zh' : 'en']}</span>
-                          {step.caption && <span className="mt-0.5 max-w-[100px] truncate text-center text-[11px] leading-tight text-[var(--ui-fg-muted)]">{step.caption}</span>}
+                          {step.caption && <span className="mt-0.5 text-center text-[11px] leading-4 text-[var(--ui-fg-muted)] break-words">{step.caption}</span>}
                         </div>
-                        {!isLast && <div className={`h-[2px] flex-1 min-w-[20px] mt-[-14px] ${lineClass}`} />}
+                        {!isLast && <div className={`h-[2px] flex-1 min-w-[16px] mt-2.5 ${lineClass}`} />}
                       </React.Fragment>
                     );
                   })}
@@ -420,17 +420,177 @@ export const ChangeOrderDetail: React.FC<Props> = ({
               </div>
             );
           })()}
-          {/* ── Content — consistent with creation form ── */}
-          <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-            {/* ── Left Column: Meta + Description ── */}
-            <div className="space-y-3">
+          {/* ── Content: Left = Payload, Right = Metadata & Workflow ── */}
+          <div className="grid grid-cols-1 gap-4 xl:grid-cols-2 items-start">
+            {/* ── Left Column: Core Change Payload ── */}
+            <div className="space-y-3 min-w-0">
               {/* Description */}
               {selectedOrder.description && (
-                <div className="rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface-muted)] p-4">
+                <div className="min-w-0 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface-muted)] p-3.5 sm:p-4">
                   <p className="text-xs font-semibold text-[var(--ui-fg-muted)] mb-1.5">{zh ? '描述' : 'Description'}</p>
-                  <p className="text-[13px] text-[var(--ui-fg)] leading-relaxed whitespace-pre-wrap">{selectedOrder.description}</p>
+                  <p className="break-words text-[13px] text-[var(--ui-fg)] leading-relaxed whitespace-pre-wrap">{selectedOrder.description}</p>
                 </div>
               )}
+              {/* Template Snapshot */}
+              {(() => {
+                const templateSnapshot = isCommandTemplateSnapshot(selectedOrder.command_template) ? selectedOrder.command_template : null;
+                if (!templateSnapshot) return null;
+                const preview = templateSnapshot.preview || EMPTY_TEMPLATE_PREVIEW;
+                return (
+                  <details className={`group ${ticketSurfaceClass} overflow-hidden`}>
+                    <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-3 px-4 py-3 hover:bg-[var(--ui-surface-muted)]">
+                      <span className="min-w-0">
+                        <span className="block text-xs font-semibold text-[var(--ui-fg-muted)]">{zh ? '命令模板快照' : 'Command template snapshot'}</span>
+                        <span className="mt-1 block truncate text-[13px] font-medium text-[var(--ui-fg)]">
+                          {zh ? (templateSnapshot.scenario_name_zh || templateSnapshot.scenario_name || templateSnapshot.scenario_id) : (templateSnapshot.scenario_name || templateSnapshot.scenario_id)}
+                        </span>
+                      </span>
+                      <span className="flex items-center gap-2 text-[11px] text-[var(--ui-fg-muted)]">
+                        {platformLabel(templateSnapshot.platform)}<ChevronRight size={14} className="transition-transform group-open:rotate-90" aria-hidden="true" />
+                      </span>
+                    </summary>
+                    <div className="border-t border-[var(--ui-border)] p-4">
+                      {Object.keys(templateSnapshot.variables || {}).length > 0 && (
+                        <div className="mb-3 flex flex-wrap gap-1.5">
+                          {Object.entries(templateSnapshot.variables || {}).map(([key, value]) => (
+                            <span key={key} className="inline-flex items-center gap-1 rounded-md border border-[var(--ui-border)] bg-[var(--ui-surface-muted)] px-2 py-1 text-[12px] text-[var(--ui-fg)]">
+                              <span className="font-semibold text-[var(--ui-fg-muted)]">{key}</span>
+                              <span>{value || '—'}</span>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      <div className="mt-3 grid grid-cols-1 gap-3">
+                        {/* Pre-check Commands */}
+                        {preview.pre_check.length > 0 ? (
+                          <div>
+                            <p className="text-xs font-semibold text-[var(--ui-fg-muted)] mb-1.5">{zh ? '预检命令' : 'Pre-check Commands'}</p>
+                            <div className="rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface-muted)] p-3 font-mono text-[12px] text-[var(--ui-fg)] whitespace-pre-wrap break-all leading-5">
+                              {preview.pre_check.map((cmd, index) => <div key={`pre-${cmd}-${index}`}>{index + 1}. {cmd}</div>)}
+                            </div>
+                          </div>
+                        ) : (
+                          <div>
+                            <p className="text-xs font-semibold text-[var(--ui-fg-muted)] mb-1.5">{zh ? '预检命令' : 'Pre-check Commands'}</p>
+                            <p className="text-[12px] text-[var(--ui-fg-muted)]">{zh ? '无' : 'None'}</p>
+                          </div>
+                        )}
+                        {/* Execute Commands */}
+                        {preview.execute.length > 0 ? (
+                          <div>
+                            <p className="text-xs font-semibold text-[var(--ui-fg-muted)] mb-1.5">{zh ? '执行命令' : 'Execute Commands'}</p>
+                            <div className="rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface-muted)] p-3 font-mono text-[12px] text-[var(--ui-fg)] whitespace-pre-wrap break-all leading-5">
+                              {preview.execute.map((cmd, index) => <div key={`exec-${cmd}-${index}`}>{index + 1}. {cmd}</div>)}
+                            </div>
+                          </div>
+                        ) : (
+                          <div>
+                            <p className="text-xs font-semibold text-[var(--ui-fg-muted)] mb-1.5">{zh ? '执行命令' : 'Execute Commands'}</p>
+                            <p className="text-[12px] text-[var(--ui-fg-muted)]">{zh ? '无' : 'None'}</p>
+                          </div>
+                        )}
+                        {/* Post-check Commands */}
+                        {preview.post_check.length > 0 ? (
+                          <div>
+                            <p className="text-xs font-semibold text-[var(--ui-fg-muted)] mb-1.5">{zh ? '后检命令' : 'Post-check Commands'}</p>
+                            <div className="rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface-muted)] p-3 font-mono text-[12px] text-[var(--ui-fg)] whitespace-pre-wrap break-all leading-5">
+                              {preview.post_check.map((cmd, index) => <div key={`post-${cmd}-${index}`}>{index + 1}. {cmd}</div>)}
+                            </div>
+                          </div>
+                        ) : (
+                          <div>
+                            <p className="text-xs font-semibold text-[var(--ui-fg-muted)] mb-1.5">{zh ? '后检命令' : 'Post-check Commands'}</p>
+                            <p className="text-[12px] text-[var(--ui-fg-muted)]">{zh ? '无' : 'None'}</p>
+                          </div>
+                        )}
+                        {/* Rollback Commands */}
+                        {preview.rollback.length > 0 ? (
+                          <div>
+                            <p className="text-xs font-semibold text-[var(--ui-fg-muted)] mb-1.5">{zh ? '回退命令' : 'Rollback Commands'}</p>
+                            <div className="rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface-muted)] p-3 font-mono text-[12px] text-[var(--ui-fg)] whitespace-pre-wrap break-all leading-5">
+                              {preview.rollback.map((cmd, index) => <div key={`rollback-${cmd}-${index}`}>{index + 1}. {cmd}</div>)}
+                            </div>
+                          </div>
+                        ) : (
+                          <div>
+                            <p className="text-xs font-semibold text-[var(--ui-fg-muted)] mb-1.5">{zh ? '回退命令' : 'Rollback Commands'}</p>
+                            <p className="text-[12px] text-[var(--ui-fg-muted)]">{zh ? '无' : 'None'}</p>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </details>
+                );
+              })()}
+              {/* Target Devices */}
+              <section className={`${ticketSurfaceClass} min-w-0 p-3.5 sm:p-4`} aria-label={zh ? '目标设备' : 'Target devices'}>
+                <h3 className="mb-3 text-[13px] font-semibold text-[var(--ui-fg)]">
+                  {zh ? '目标设备' : 'Target devices'} <span className="font-normal text-[var(--ui-fg-muted)]">({selectedOrder.target_devices?.length || 0})</span>
+                </h3>
+                {selectedOrder.target_devices?.length ? (
+                  <ul className="divide-y divide-[var(--ui-border)]">
+                    {selectedOrder.target_devices.map((device, index) => (
+                      <li key={`${device.ip_address || device.hostname || 'target'}-${index}`} className="flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-1 py-2 first:pt-0 last:pb-0 text-[13px]">
+                        <span className="min-w-0 break-all font-medium text-[var(--ui-fg)]">{device.hostname || (zh ? '未命名设备' : 'Unnamed device')}</span>
+                        <span className="break-all font-mono text-[12px] text-[var(--ui-fg-muted)]">{device.ip_address || '—'}</span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : <p className="text-[13px] text-[var(--ui-fg-muted)]">{zh ? '未配置目标设备。' : 'No target devices are listed.'}</p>}
+              </section>
+              {/* Commands */}
+              <section className={`${ticketSurfaceClass} min-w-0 overflow-hidden p-3.5 sm:p-4`} aria-label={zh ? '机器执行命令' : 'Machine execution commands'}>
+                <h3 className="mb-3 text-[13px] font-semibold text-[var(--ui-fg)]">{zh ? '机器执行命令' : 'Machine execution commands'}</h3>
+                {selectedOrder.commands?.length ? (
+                  <div className="max-w-full overflow-x-auto rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface-muted)] p-3 font-mono text-[12px] leading-5 text-[var(--ui-fg)]">
+                    {selectedOrder.commands.map((cmd, i) => (
+                      <div key={i} className="flex whitespace-pre"> <span className="mr-3 w-5 shrink-0 select-none text-right text-[var(--ui-fg-subtle)]">{i + 1}</span> {cmd} </div>
+                    ))}
+                  </div>
+                ) : <p className="text-[13px] text-[var(--ui-fg-muted)]">{zh ? '未记录机器执行命令。' : 'No machine commands are recorded.'}</p>}
+              </section>
+              {/* Rollback Plan */}
+              <section className={`${ticketSurfaceClass} min-w-0 overflow-hidden p-3.5 sm:p-4`} aria-label={zh ? '回退方案' : 'Rollback plan'}>
+                <h3 className="mb-3 text-[13px] font-semibold text-[var(--ui-fg)]">{zh ? '回退方案' : 'Rollback plan'}</h3>
+                {selectedOrder.rollback_plan ? (
+                  <div className="overflow-x-auto rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface-muted)] p-3 font-mono text-[12px] leading-5 text-[var(--ui-fg)] whitespace-pre-wrap break-all">
+                    {selectedOrder.rollback_plan}
+                  </div>
+                ) : <p className="text-[13px] text-[var(--ui-fg-muted)]">{zh ? '未记录回退方案。' : 'No rollback plan is recorded.'}</p>}
+              </section>
+              {typeof selectedOrder.result_detail?.result_review_summary === 'string' && selectedOrder.result_detail.result_review_summary && (
+                <section className={`${ticketSurfaceClass} p-4`} aria-label={zh ? '实施复核说明' : 'Implementation review summary'}>
+                  <h3 className="text-[13px] font-semibold text-[var(--ui-fg)]">{zh ? '实施复核说明' : 'Implementation review summary'}</h3>
+                  <p className="mt-2 whitespace-pre-wrap text-[13px] leading-5 text-[var(--ui-fg)]">{selectedOrder.result_detail.result_review_summary}</p>
+                </section>
+              )}
+              {/* ── Control Sheet Missing Banner (historical orders) ── */}
+              {FEATURE_CONTROL_SHEET && selectedOrder.control_sheet_missing && (
+                <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 flex items-start gap-3">
+                  <Info size={16} className="text-amber-500 flex-shrink-0 mt-0.5" />
+                  <div>
+                    <p className="text-sm font-semibold text-amber-700"> {zh ? '变更控制表数据缺失' : 'Control Sheet Data Missing'} </p>
+                    <p className="text-xs text-amber-600 mt-0.5">
+                      {zh
+                        ? '此工单为历史工单，创建时尚未启用变更控制表功能，相关结构化字段与附件不可用。'
+                        : 'This is a historical order created before the control sheet feature was enabled. Structured fields and attachments are unavailable.'}
+                    </p>
+                  </div>
+                </div>
+              )}
+              {/* ── Control Sheet Section & Attachments ── */}
+              {FEATURE_CONTROL_SHEET && !selectedOrder.control_sheet_missing && (
+                <ControlSheetPanel
+                  language={language}
+                  selectedOrder={selectedOrder}
+                  currentUser={currentUser}
+                  onUpload={handleControlSheetUpload}
+                  onDownload={handleControlSheetDownload}
+                />
+              )}
+            </div>
+            {/* ── Right Column: Metadata, Responsibility & Timeline ── */}
+            <div className="space-y-3 min-w-0">
               <section className={`${ticketSurfaceClass} p-4`} aria-label={zh ? '工单信息' : 'Order information'}>
                 <h3 className="mb-3 text-[13px] font-semibold text-[var(--ui-fg)]">{zh ? '工单信息' : 'Order information'}</h3>
                 <TicketFacts
@@ -514,240 +674,84 @@ export const ChangeOrderDetail: React.FC<Props> = ({
                   <p className="text-sm text-violet-700">{selectedOrder.result_detail.rollback_reason}</p>
                 </div>
               )}
-            </div>
-            {/* ── Right Column: Commands + Devices + Rollback ── */}
-            <div className="space-y-3">
-              {/* Template Snapshot */}
-              {(() => {
-                const templateSnapshot = isCommandTemplateSnapshot(selectedOrder.command_template) ? selectedOrder.command_template : null;
-                if (!templateSnapshot) return null;
-                const preview = templateSnapshot.preview || EMPTY_TEMPLATE_PREVIEW;
-                return (
-                  <details className={`group ${ticketSurfaceClass} overflow-hidden`}>
-                    <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-3 px-4 py-3 hover:bg-[var(--ui-surface-muted)]">
-                      <span className="min-w-0">
-                        <span className="block text-xs font-semibold text-[var(--ui-fg-muted)]">{zh ? '命令模板快照' : 'Command template snapshot'}</span>
-                        <span className="mt-1 block truncate text-[13px] font-medium text-[var(--ui-fg)]">
-                          {zh ? (templateSnapshot.scenario_name_zh || templateSnapshot.scenario_name || templateSnapshot.scenario_id) : (templateSnapshot.scenario_name || templateSnapshot.scenario_id)}
-                        </span>
-                      </span>
-                      <span className="flex items-center gap-2 text-[11px] text-[var(--ui-fg-muted)]">
-                        {platformLabel(templateSnapshot.platform)}<ChevronRight size={14} className="transition-transform group-open:rotate-90" aria-hidden="true" />
-                      </span>
-                    </summary>
-                    <div className="border-t border-[var(--ui-border)] p-4">
-                      {Object.keys(templateSnapshot.variables || {}).length > 0 && (
-                        <div className="mb-3 flex flex-wrap gap-1.5">
-                          {Object.entries(templateSnapshot.variables || {}).map(([key, value]) => (
-                            <span key={key} className="inline-flex items-center gap-1 rounded-md border border-[var(--ui-border)] bg-[var(--ui-surface-muted)] px-2 py-1 text-[12px] text-[var(--ui-fg)]">
-                              <span className="font-semibold text-[var(--ui-fg-muted)]">{key}</span>
-                              <span>{value || '—'}</span>
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                    <div className="mt-3 grid grid-cols-1 gap-3">
-                      {/* Pre-check Commands */}
-                      {preview.pre_check.length > 0 ? (
-                        <div>
-                          <p className="text-xs font-semibold text-[var(--ui-fg-muted)] mb-1.5">{zh ? '预检命令' : 'Pre-check Commands'}</p>
-                          <div className="rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface-muted)] p-3 font-mono text-[12px] text-[var(--ui-fg)] whitespace-pre-wrap break-all leading-5">
-                            {preview.pre_check.map((cmd, index) => <div key={`pre-${cmd}-${index}`}>{index + 1}. {cmd}</div>)}
-                          </div>
-                        </div>
-                      ) : (
-                        <div>
-                          <p className="text-xs font-semibold text-[var(--ui-fg-muted)] mb-1.5">{zh ? '预检命令' : 'Pre-check Commands'}</p>
-                          <p className="text-[12px] text-[var(--ui-fg-muted)]">{zh ? '无' : 'None'}</p>
-                        </div>
-                      )}
-                      {/* Execute Commands */}
-                      {preview.execute.length > 0 ? (
-                        <div>
-                          <p className="text-xs font-semibold text-[var(--ui-fg-muted)] mb-1.5">{zh ? '执行命令' : 'Execute Commands'}</p>
-                          <div className="rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface-muted)] p-3 font-mono text-[12px] text-[var(--ui-fg)] whitespace-pre-wrap break-all leading-5">
-                            {preview.execute.map((cmd, index) => <div key={`exec-${cmd}-${index}`}>{index + 1}. {cmd}</div>)}
-                          </div>
-                        </div>
-                      ) : (
-                        <div>
-                          <p className="text-xs font-semibold text-[var(--ui-fg-muted)] mb-1.5">{zh ? '执行命令' : 'Execute Commands'}</p>
-                          <p className="text-[12px] text-[var(--ui-fg-muted)]">{zh ? '无' : 'None'}</p>
-                        </div>
-                      )}
-                      {/* Post-check Commands */}
-                      {preview.post_check.length > 0 ? (
-                        <div>
-                          <p className="text-xs font-semibold text-[var(--ui-fg-muted)] mb-1.5">{zh ? '后检命令' : 'Post-check Commands'}</p>
-                          <div className="rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface-muted)] p-3 font-mono text-[12px] text-[var(--ui-fg)] whitespace-pre-wrap break-all leading-5">
-                            {preview.post_check.map((cmd, index) => <div key={`post-${cmd}-${index}`}>{index + 1}. {cmd}</div>)}
-                          </div>
-                        </div>
-                      ) : (
-                        <div>
-                          <p className="text-xs font-semibold text-[var(--ui-fg-muted)] mb-1.5">{zh ? '后检命令' : 'Post-check Commands'}</p>
-                          <p className="text-[12px] text-[var(--ui-fg-muted)]">{zh ? '无' : 'None'}</p>
-                        </div>
-                      )}
-                      {/* Rollback Commands */}
-                      {preview.rollback.length > 0 ? (
-                        <div>
-                          <p className="text-xs font-semibold text-[var(--ui-fg-muted)] mb-1.5">{zh ? '回退命令' : 'Rollback Commands'}</p>
-                          <div className="rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface-muted)] p-3 font-mono text-[12px] text-[var(--ui-fg)] whitespace-pre-wrap break-all leading-5">
-                            {preview.rollback.map((cmd, index) => <div key={`rollback-${cmd}-${index}`}>{index + 1}. {cmd}</div>)}
-                          </div>
-                        </div>
-                      ) : (
-                        <div>
-                          <p className="text-xs font-semibold text-[var(--ui-fg-muted)] mb-1.5">{zh ? '回退命令' : 'Rollback Commands'}</p>
-                          <p className="text-[12px] text-[var(--ui-fg-muted)]">{zh ? '无' : 'None'}</p>
-                        </div>
-                      )}
-                    </div>
-                    </div>
-                  </details>
-                );
-              })()}
-              {/* Target Devices */}
-              <section className={`${ticketSurfaceClass} p-4`} aria-label={zh ? '目标设备' : 'Target devices'}>
-                <h3 className="mb-3 text-[13px] font-semibold text-[var(--ui-fg)]">
-                  {zh ? '目标设备' : 'Target devices'} <span className="font-normal text-[var(--ui-fg-muted)]">({selectedOrder.target_devices?.length || 0})</span>
-                </h3>
-                {selectedOrder.target_devices?.length ? (
-                  <ul className="divide-y divide-[var(--ui-border)]">
-                    {selectedOrder.target_devices.map((device, index) => (
-                      <li key={`${device.ip_address || device.hostname || 'target'}-${index}`} className="flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-1 py-2 first:pt-0 last:pb-0 text-[13px]">
-                        <span className="min-w-0 font-medium text-[var(--ui-fg)]">{device.hostname || (zh ? '未命名设备' : 'Unnamed device')}</span>
-                        <span className="font-mono text-[12px] text-[var(--ui-fg-muted)]">{device.ip_address || '—'}</span>
-                      </li>
-                    ))}
-                  </ul>
-                ) : <p className="text-[13px] text-[var(--ui-fg-muted)]">{zh ? '未配置目标设备。' : 'No target devices are listed.'}</p>}
-              </section>
-              {/* Commands */}
-              <section className={`${ticketSurfaceClass} p-4`} aria-label={zh ? '机器执行命令' : 'Machine execution commands'}>
-                <h3 className="mb-3 text-[13px] font-semibold text-[var(--ui-fg)]">{zh ? '机器执行命令' : 'Machine execution commands'}</h3>
-                {selectedOrder.commands?.length ? (
-                  <div className="overflow-x-auto rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface-muted)] p-3 font-mono text-[12px] leading-5 text-[var(--ui-fg)]">
-                    {selectedOrder.commands.map((cmd, i) => (
-                      <div key={i} className="flex"> <span className="mr-3 w-5 shrink-0 select-none text-right text-[var(--ui-fg-subtle)]">{i + 1}</span> {cmd} </div>
-                    ))}
+              <ChangeOrderWorkflowPanels
+                language={language}
+                order={selectedOrder}
+                currentUser={currentUser}
+                users={users}
+                readOnly={detailLoading || Boolean(detailError)}
+                onAssignment={handleAssignment}
+                onVerification={handleVerification}
+              />
+              <details className={`${ticketSurfaceClass} overflow-hidden`}>
+                <summary className="flex cursor-pointer flex-wrap items-center justify-between gap-2 px-4 py-3.5 hover:bg-[var(--ui-surface-muted)] sm:px-5">
+                  <span className="inline-flex items-center gap-2 text-[13px] font-semibold text-[var(--ui-fg)]">
+                    <Clock size={15} className="text-[var(--ui-fg-muted)]" aria-hidden="true" />
+                    {zh ? '工单活动记录' : 'Order activity'}
+                  </span>
+                  <span className="text-[11px] text-[var(--ui-fg-muted)]">
+                    {timelineLoading ? (zh ? '正在加载…' : 'Loading…') : (zh ? `${timeline.length} 条记录` : `${timeline.length} events`)}
+                  </span>
+                </summary>
+                <div className="border-t border-[var(--ui-border)] p-4 sm:p-5">
+                {timelineLoading ? (
+                  <div role="status" className="flex items-center justify-center gap-2 py-8 text-[13px] text-[var(--ui-fg-muted)]">
+                    <RefreshCw size={16} className="animate-spin" /> {zh ? '加载时间线中…' : 'Loading activity…'}
                   </div>
-                ) : <p className="text-[13px] text-[var(--ui-fg-muted)]">{zh ? '未记录机器执行命令。' : 'No machine commands are recorded.'}</p>}
-              </section>
-              {/* Rollback Plan */}
-              <section className={`${ticketSurfaceClass} p-4`} aria-label={zh ? '回退方案' : 'Rollback plan'}>
-                <h3 className="mb-2 text-[13px] font-semibold text-[var(--ui-fg)]">{zh ? '回退方案' : 'Rollback plan'}</h3>
-                <p className="whitespace-pre-wrap text-[13px] leading-5 text-[var(--ui-fg)]">{selectedOrder.rollback_plan || (zh ? '未记录回退方案。' : 'No rollback plan is recorded.')}</p>
-              </section>
+                ) : timeline.length === 0 ? (
+                  <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-[var(--ui-border)] py-8 text-center text-[var(--ui-fg-muted)]">
+                    <Clock size={22} className="mb-2 text-[var(--ui-fg-subtle)]" aria-hidden="true" />
+                    <p className="text-[13px]">{zh ? '暂无流程记录' : 'No activity recorded'}</p>
+                  </div>
+                ) : (
+                  <div className="relative space-y-5 pl-8 before:absolute before:bottom-1 before:left-[11px] before:top-1 before:w-px before:bg-[var(--ui-border)]">
+                    {[...timeline].reverse().map((evt, idx) => {
+                      const isNewest = idx === 0;
+                      const isControlSheetUpload = evt.event_type === 'change_order.control_sheet_uploaded';
+                      return (
+                        <div key={evt.id} className="relative">
+                          {/* Dot on the line */}
+                          <div className={`absolute -left-[35px] top-1.5 w-6 h-6 rounded-full border-4 border-[var(--ui-surface)] shadow-sm flex items-center justify-center z-10 ${
+                            isNewest ? 'bg-[var(--ui-accent)]' : 'bg-[var(--ui-surface-emphasis)]'
+                          }`}>
+                            {isControlSheetUpload
+                              ? <Paperclip size={10} className={isNewest ? 'text-white' : 'text-[var(--ui-fg-muted)]'} />
+                              : <div className={`h-1.5 w-1.5 rounded-full ${isNewest ? 'bg-white' : 'bg-[var(--ui-fg-subtle)]'}`} />}
+                          </div>
+                          <div className={`group transition-all duration-300 ${isNewest ? 'translate-x-1' : ''}`}>
+                            <div className="flex flex-wrap items-center gap-3 mb-1.5">
+                              <span className={`text-[13px] font-semibold ${isNewest ? 'text-[var(--ui-fg)]' : 'text-[var(--ui-fg-muted)]'}`}>
+                                {timelineEventLabel(evt.event_type, language)}
+                              </span>
+                              <time className="rounded-md bg-[var(--ui-surface-muted)] px-2 py-0.5 font-mono text-[11px] text-[var(--ui-fg-muted)] tabular-nums">
+                                {fmtDate(evt.created_at)}
+                              </time>
+                              <div className="flex items-center gap-1.5 rounded-md border border-[var(--ui-border)] px-2 py-0.5 text-[11px] text-[var(--ui-fg-muted)]">
+                                <User size={10} />
+                                {evt.actor_username || (zh ? '系统自动化' : 'System')}
+                              </div>
+                              {isControlSheetUpload && (
+                                <span className="inline-flex items-center gap-1 rounded-full border border-[var(--ui-border)] px-2 py-0.5 text-[11px] text-[var(--ui-fg-muted)]">
+                                  <Paperclip size={9} />
+                                  {zh ? '附件' : 'Attachment'}
+                                </span>
+                              )}
+                            </div>
+                            <div className="rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] p-3">
+                              <p className="break-words whitespace-pre-wrap text-[13px] leading-5 text-[var(--ui-fg)]">
+                                {translateSummary(evt.summary || timelineEventLabel(evt.event_type, language), language)}
+                              </p>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+                </div>
+              </details>
             </div>
           </div>
-          {typeof selectedOrder.result_detail?.result_review_summary === 'string' && selectedOrder.result_detail.result_review_summary && (
-            <section className={`${ticketSurfaceClass} p-4`} aria-label={zh ? '实施复核说明' : 'Implementation review summary'}>
-              <h3 className="text-[13px] font-semibold text-[var(--ui-fg)]">{zh ? '实施复核说明' : 'Implementation review summary'}</h3>
-              <p className="mt-2 whitespace-pre-wrap text-[13px] leading-5 text-[var(--ui-fg)]">{selectedOrder.result_detail.result_review_summary}</p>
-            </section>
-          )}
-          <ChangeOrderWorkflowPanels
-            language={language}
-            order={selectedOrder}
-            currentUser={currentUser}
-            users={users}
-            readOnly={detailLoading || Boolean(detailError)}
-            onAssignment={handleAssignment}
-            onVerification={handleVerification}
-          />
-          {/* ── Control Sheet Missing Banner (historical orders) ── */}
-          {FEATURE_CONTROL_SHEET && selectedOrder.control_sheet_missing && (
-            <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 flex items-start gap-3">
-              <Info size={16} className="text-amber-500 flex-shrink-0 mt-0.5" />
-              <div>
-                <p className="text-sm font-semibold text-amber-700"> {zh ? '变更控制表数据缺失' : 'Control Sheet Data Missing'} </p>
-                <p className="text-xs text-amber-600 mt-0.5">
-                  {zh
-                    ? '此工单为历史工单，创建时尚未启用变更控制表功能，相关结构化字段与附件不可用。'
-                    : 'This is a historical order created before the control sheet feature was enabled. Structured fields and attachments are unavailable.'}
-                </p>
-              </div>
-            </div>
-          )}
-          {/* ── Control Sheet Section & Attachments ── */}
-          {FEATURE_CONTROL_SHEET && !selectedOrder.control_sheet_missing && (
-            <ControlSheetPanel
-              language={language}
-              selectedOrder={selectedOrder}
-              currentUser={currentUser}
-              onUpload={handleControlSheetUpload}
-              onDownload={handleControlSheetDownload}
-            />
-          )}
-          <details className={`${ticketSurfaceClass} overflow-hidden`}>
-            <summary className="flex cursor-pointer flex-wrap items-center justify-between gap-2 px-4 py-3.5 hover:bg-[var(--ui-surface-muted)] sm:px-5">
-              <span className="inline-flex items-center gap-2 text-[13px] font-semibold text-[var(--ui-fg)]">
-                <Clock size={15} className="text-[var(--ui-fg-muted)]" aria-hidden="true" />
-                {zh ? '工单活动记录' : 'Order activity'}
-              </span>
-              <span className="text-[11px] text-[var(--ui-fg-muted)]">
-                {timelineLoading ? (zh ? '正在加载…' : 'Loading…') : (zh ? `${timeline.length} 条记录` : `${timeline.length} events`)}
-              </span>
-            </summary>
-            <div className="border-t border-[var(--ui-border)] p-4 sm:p-5">
-            {timelineLoading ? (
-              <div role="status" className="flex items-center justify-center gap-2 py-8 text-[13px] text-[var(--ui-fg-muted)]">
-                <RefreshCw size={16} className="animate-spin" /> {zh ? '加载时间线中…' : 'Loading activity…'}
-              </div>
-            ) : timeline.length === 0 ? (
-              <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-[var(--ui-border)] py-8 text-center text-[var(--ui-fg-muted)]">
-                <Clock size={22} className="mb-2 text-[var(--ui-fg-subtle)]" aria-hidden="true" />
-                <p className="text-[13px]">{zh ? '暂无流程记录' : 'No activity recorded'}</p>
-              </div>
-            ) : (
-              <div className="relative space-y-5 pl-8 before:absolute before:bottom-1 before:left-[11px] before:top-1 before:w-px before:bg-[var(--ui-border)]">
-                {[...timeline].reverse().map((evt, idx) => {
-                  const isNewest = idx === 0;
-                  const isControlSheetUpload = evt.event_type === 'change_order.control_sheet_uploaded';
-                  return (
-                    <div key={evt.id} className="relative">
-                      {/* Dot on the line */}
-                      <div className={`absolute -left-[35px] top-1.5 w-6 h-6 rounded-full border-4 border-[var(--ui-surface)] shadow-sm flex items-center justify-center z-10 ${
-                        isNewest ? 'bg-[var(--ui-accent)]' : 'bg-[var(--ui-surface-emphasis)]'
-                      }`}>
-                        {isControlSheetUpload
-                          ? <Paperclip size={10} className={isNewest ? 'text-white' : 'text-[var(--ui-fg-muted)]'} />
-                          : <div className={`h-1.5 w-1.5 rounded-full ${isNewest ? 'bg-white' : 'bg-[var(--ui-fg-subtle)]'}`} />}
-                      </div>
-                      <div className={`group transition-all duration-300 ${isNewest ? 'translate-x-1' : ''}`}>
-                        <div className="flex flex-wrap items-center gap-3 mb-1.5">
-                          <span className={`text-[13px] font-semibold ${isNewest ? 'text-[var(--ui-fg)]' : 'text-[var(--ui-fg-muted)]'}`}>
-                            {timelineEventLabel(evt.event_type, language)}
-                          </span>
-                          <time className="rounded-md bg-[var(--ui-surface-muted)] px-2 py-0.5 font-mono text-[11px] text-[var(--ui-fg-muted)] tabular-nums">
-                            {fmtDate(evt.created_at)}
-                          </time>
-                          <div className="flex items-center gap-1.5 rounded-md border border-[var(--ui-border)] px-2 py-0.5 text-[11px] text-[var(--ui-fg-muted)]">
-                            <User size={10} />
-                            {evt.actor_username || (zh ? '系统自动化' : 'System')}
-                          </div>
-                          {isControlSheetUpload && (
-                            <span className="inline-flex items-center gap-1 rounded-full border border-[var(--ui-border)] px-2 py-0.5 text-[11px] text-[var(--ui-fg-muted)]">
-                              <Paperclip size={9} />
-                              {zh ? '附件' : 'Attachment'}
-                            </span>
-                          )}
-                        </div>
-                        <div className="rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] p-3">
-                          <p className="whitespace-pre-wrap text-[13px] leading-5 text-[var(--ui-fg)]">
-                            {translateSummary(evt.summary || timelineEventLabel(evt.event_type, language), language)}
-                          </p>
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-            </div>
-          </details>
         </div>
       </section>
     </motion.div>

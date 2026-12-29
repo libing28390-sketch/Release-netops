@@ -7,6 +7,8 @@ import { useApiMutation, useApiQuery } from '../hooks/useApiQuery';
 import PageHero from '../components/PageHero';
 import { ActionIconButton, ActionIconGroup } from '../components/ui/ActionIconButton';
 import { CrudModal, SchemaForm, VirtualDataTable, type FieldSpec, type VirtualColumnDef } from '../components/ui';
+import { useIsMobile } from '../hooks/useIsMobile';
+import { MobileCard, MobileCardField, MobileCardList } from '../components/ui/MobileCardList';
 
 interface TagManagementTabProps { language: string; t: (key: string) => string; currentUser?: { role?: string };}
 
@@ -42,7 +44,9 @@ const TAG_CODE_RE = /^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$/;
 
 export default function TagManagementTab({ language, currentUser }: TagManagementTabProps) {
   const zh = language === 'zh';
+  const isMobile = useIsMobile();
   const canManageTags = currentUser?.role === 'Administrator';
+  const [mobileSearch, setMobileSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<TagCategory | ''>('');
   const [usageFilter, setUsageFilter] = useState('');
   const [activityFilter, setActivityFilter] = useState('');
@@ -261,16 +265,16 @@ export default function TagManagementTab({ language, currentUser }: TagManagemen
         title={zh ? '标签管理' : 'Tag Management'}
         subtitle={zh ? '管理设备分类标签，支持按类型、厂商、系统、角色、环境、功能等维度进行标签化分组。' : 'Manage device classification tags across type, vendor, OS, role, environment, and function dimensions.'}
       />
-      <div className="flex-1 overflow-auto px-6 py-5 space-y-4">
+      <div className="flex-1 overflow-x-hidden overflow-y-auto px-3.5 pt-4 pb-[calc(1rem+var(--safe-bottom))] space-y-4 sm:px-6 sm:py-5">
         {stats && (
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <div className="grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-4">
             {[
               { label: zh ? '标签总数' : 'Total Tags', value: stats.total_definitions, color: 'text-[#06b6d4]' },
               { label: zh ? '已使用标签' : 'Used Tags', value: stats.used_definitions, color: 'text-violet-600' },
               { label: zh ? '未使用标签' : 'Unused Tags', value: stats.unused_definitions, color: 'text-amber-600' },
               { label: zh ? '已标记设备' : 'Tagged Devices', value: stats.tagged_devices, color: 'text-emerald-600' },
             ].map((s) => (
-              <div key={s.label} className="flex items-center gap-3 rounded-2xl border border-black/5 bg-white px-5 py-3.5 shadow-sm">
+              <div key={s.label} className="flex min-w-0 items-center gap-3 rounded-2xl border border-black/5 bg-white px-3.5 py-3 shadow-sm sm:px-5 sm:py-3.5">
                 <BarChart3 size={16} className={s.color} />
                 <div>
                   <p className="text-xs text-black/40">{s.label}</p>
@@ -328,7 +332,128 @@ export default function TagManagementTab({ language, currentUser }: TagManagemen
               </>
             )}
           </aside>
-          <section className="min-w-0 rounded-2xl border border-black/5 bg-white p-4 shadow-sm">
+          <section className="min-w-0 rounded-2xl border border-black/5 bg-white p-3 shadow-sm sm:p-4">
+            {isMobile ? (() => {
+              const query = mobileSearch.trim().toLowerCase();
+              const mobileRows = query
+                ? filtered.filter((tag) => (
+                    tag.code.toLowerCase().includes(query)
+                    || tag.label.toLowerCase().includes(query)
+                    || Boolean(tag.label_zh?.toLowerCase().includes(query))
+                    || Boolean(tag.description?.toLowerCase().includes(query))
+                  ))
+                : filtered;
+              return (
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {canManageTags && (
+                      <button
+                        type="button"
+                        onClick={openCreateModal}
+                        className="inline-flex min-h-10 shrink-0 items-center justify-center gap-2 rounded-md bg-blue-600 px-4 text-sm font-medium text-white transition-colors hover:bg-blue-700"
+                      >
+                        <Plus size={14} />
+                        {zh ? '新建' : 'New'}
+                      </button>
+                    )}
+                    <input
+                      type="search"
+                      value={mobileSearch}
+                      onChange={(e) => setMobileSearch(e.target.value)}
+                      placeholder={zh ? '搜索名称、代码或描述...' : 'Search name, code, or description...'}
+                      aria-label={zh ? '搜索标签' : 'Search tags'}
+                      className="min-h-10 min-w-0 flex-1 rounded-lg border border-black/10 bg-white px-3 text-xs outline-none focus:border-cyan-500"
+                    />
+                    <ActionIconButton
+                      icon={RefreshCw}
+                      label={zh ? '刷新标签' : 'Refresh tags'}
+                      iconClassName={tagsQuery.isFetching ? 'animate-spin' : undefined}
+                      disabled={tagsQuery.isFetching}
+                      onClick={() => { void tagsQuery.refetch(); void statsQuery.refetch(); }}
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <select
+                      value={usageFilter}
+                      onChange={(e) => setUsageFilter(e.target.value)}
+                      aria-label={zh ? '使用状态筛选' : 'Filter by usage'}
+                      className="min-h-10 w-full rounded-lg border border-black/10 bg-white px-2.5 text-xs outline-none"
+                    >
+                      <option value="">{zh ? '全部使用状态' : 'All usage states'}</option>
+                      <option value="used">{zh ? '已使用' : 'Used'}</option>
+                      <option value="unused">{zh ? '未使用' : 'Unused'}</option>
+                    </select>
+                    <select
+                      value={activityFilter}
+                      onChange={(e) => setActivityFilter(e.target.value)}
+                      aria-label={zh ? '启用状态筛选' : 'Filter by activity'}
+                      className="min-h-10 w-full rounded-lg border border-black/10 bg-white px-2.5 text-xs outline-none"
+                    >
+                      <option value="">{zh ? '全部启用状态' : 'All activity states'}</option>
+                      <option value="active">{zh ? '已启用' : 'Active'}</option>
+                      <option value="inactive">{zh ? '已停用' : 'Inactive'}</option>
+                    </select>
+                  </div>
+                  {tagsQuery.error ? (
+                    <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                      <p>{tagsQuery.error instanceof Error ? tagsQuery.error.message : String(tagsQuery.error)}</p>
+                      <button type="button" onClick={() => { void tagsQuery.refetch(); void statsQuery.refetch(); }} className="mt-1 font-semibold underline">{zh ? '重试' : 'Retry'}</button>
+                    </div>
+                  ) : tagsQuery.isLoading && mobileRows.length === 0 ? (
+                    <div className="py-10 text-center text-xs text-black/40">{zh ? '加载中…' : 'Loading...'}</div>
+                  ) : mobileRows.length === 0 ? (
+                    <div className="py-10 text-center">
+                      <p className="text-sm font-medium text-black/60">{zh ? '没有符合条件的标签' : 'No matching tags'}</p>
+                      <p className="mt-1 text-xs text-black/40">{zh ? '可调整筛选条件，或清空筛选查看全部标签。' : 'Adjust the filters or clear them to view all tags.'}</p>
+                    </div>
+                  ) : (
+                    <MobileCardList>
+                      {mobileRows.map((tag) => {
+                        const displayLabel = zh ? (tag.label_zh || tag.label) : tag.label;
+                        const categoryLabel = (zh ? TAG_CATEGORY_LABELS[tag.category]?.zh : TAG_CATEGORY_LABELS[tag.category]?.en) || tag.category;
+                        const sourceLabel = tag.is_system === 1 ? (zh ? '系统' : 'System') : tag.built_in === 1 ? (zh ? '内置' : 'Built-in') : (zh ? '自定义' : 'Custom');
+                        const hasActions = canManageTags && (tag.is_system !== 1 || tag.built_in !== 1);
+                        return (
+                          <MobileCard
+                            key={tag.id}
+                            title={
+                              <div className="flex items-center gap-2">
+                                <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: tag.color || '#64748b' }} />
+                                <span className="min-w-0 truncate">{displayLabel}</span>
+                              </div>
+                            }
+                            subtitle={<span className="font-mono">{tag.code}</span>}
+                            badge={
+                              <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                tag.is_active === 0 ? 'bg-slate-100 text-slate-500' : 'bg-emerald-50 text-emerald-700'
+                              }`}>
+                                <span className={`h-1.5 w-1.5 rounded-full ${tag.is_active === 0 ? 'bg-slate-400' : 'bg-emerald-500'}`} />
+                                {tag.is_active === 0 ? (zh ? '已停用' : 'Inactive') : (zh ? '已启用' : 'Active')}
+                              </span>
+                            }
+                            actions={hasActions ? (
+                              <ActionIconGroup label={zh ? '标签操作' : 'Tag actions'}>
+                                {tag.is_system !== 1 && (
+                                  <ActionIconButton icon={Pencil} label={zh ? '编辑' : 'Edit'} variant="accent" onClick={() => openEditModal(tag)} />
+                                )}
+                                {tag.built_in !== 1 && (
+                                  <ActionIconButton icon={Trash2} label={zh ? '删除' : 'Delete'} variant="danger" onClick={() => { deleteMutation.reset(); setDeleteTarget(tag); }} />
+                                )}
+                              </ActionIconGroup>
+                            ) : undefined}
+                          >
+                            <MobileCardField label={zh ? '分类' : 'Category'} value={categoryLabel} />
+                            <MobileCardField label={zh ? '来源' : 'Source'} value={sourceLabel} />
+                            <MobileCardField label={zh ? '关联设备数' : 'Assigned devices'} value={<span className={`font-mono font-bold ${(tag.assignment_count || 0) > 0 ? 'text-violet-600' : 'text-black/40'}`}>{tag.assignment_count || 0}</span>} />
+                            {tag.description && <MobileCardField label={zh ? '描述' : 'Description'} value={tag.description} />}
+                          </MobileCard>
+                        );
+                      })}
+                    </MobileCardList>
+                  )}
+                </div>
+              );
+            })() : (
             <VirtualDataTable
               rows={filtered}
               columns={columns}
@@ -383,6 +508,7 @@ export default function TagManagementTab({ language, currentUser }: TagManagemen
               emptyTitle={zh ? '没有符合条件的标签' : 'No matching tags'}
               emptyDescription={zh ? '可调整筛选条件，或清空筛选查看全部标签。' : 'Adjust the filters or clear them to view all tags.'}
             />
+            )}
           </section>
         </div>
         <CrudModal

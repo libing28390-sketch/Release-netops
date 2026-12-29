@@ -1,10 +1,14 @@
+import { fetchPoolOptions } from './ipamLookupPages';
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Clock, Plus, Trash2, Search, Pencil } from 'lucide-react';
 import PageHero from '../../components/PageHero';
 import { ActionIconButton, ActionIconGroup } from '../../components/ui/ActionIconButton';
 import { CrudModal } from '../../components/ui/CrudModal';
+import { MobileCard, MobileCardField, MobileCardList } from '../../components/ui/MobileCardList';
 import { TableExportMenu } from '../../components/ui/TableExportMenu';
 import { VirtualDataTable, type VirtualColumnDef } from '../../components/ui/VirtualDataTable';
+import Pagination from '../../components/Pagination';
+import { useIsMobile } from '../../hooks/useIsMobile';
 import { authHeaders } from '../../api/http';
 import { fetchAllIpamExportItems } from './ipamExport';
 
@@ -73,6 +77,7 @@ const DHCPLeaseTab: React.FC<DHCPLeaseTabProps> = ({ language, currentUserRole }
   const [editingLease, setEditingLease] = useState<DHCPLease | null>(null);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const isMobile = useIsMobile();
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState('');
   const [form, setForm] = useState({ address: '', pool_id: '', mac_address: '', hostname: '', dhcp_server: '', lease_state: 'active', lease_start: '', lease_end: '' });
@@ -147,19 +152,15 @@ const DHCPLeaseTab: React.FC<DHCPLeaseTabProps> = ({ language, currentUserRole }
     setIsLoadingPools(true);
     void (async () => {
       try {
-        const res = await fetch('/api/ipam/pools?status=active&management_mode=external_dhcp&page=1&page_size=200', { headers: authHeaders(), signal: controller.signal });
+        const { status, rows } = await fetchPoolOptions(new URLSearchParams({ status: 'active', management_mode: 'external_dhcp' }), authHeaders(), controller.signal);
         if (controller.signal.aborted || poolRequest.current !== controller) return;
-        if (!res.ok) {
+        if (status >= 400) {
           setExternalPools([]);
-          setPoolLoadError(res.status === 401 ? (zh ? '登录已过期，无法加载外部 DHCP 池，请重新登录后重试。' : 'Your session expired. Sign in to load external DHCP pools.')
-            : res.status === 403 ? (zh ? '当前账号没有查看外部 DHCP 池的权限，已停止池选择。' : 'You do not have permission to view DHCP pools. Pool selection is unavailable.')
+          setPoolLoadError(status === 401 ? (zh ? '登录已过期，无法加载外部 DHCP 池，请重新登录后重试。' : 'Your session expired. Sign in to load external DHCP pools.')
+            : status === 403 ? (zh ? '当前账号没有查看外部 DHCP 池的权限，已停止池选择。' : 'You do not have permission to view DHCP pools. Pool selection is unavailable.')
             : (zh ? '加载外部 DHCP 池失败，已停止池选择。' : 'Failed to load DHCP pools. Pool selection is unavailable.'));
           return;
         }
-        const payload: unknown = await res.json();
-        if (controller.signal.aborted || poolRequest.current !== controller) return;
-        const root = payload && typeof payload === 'object' && 'data' in payload ? (payload as { data?: unknown }).data : payload;
-        const rows = Array.isArray(root) ? root : root && typeof root === 'object' && Array.isArray((root as { items?: unknown }).items) ? (root as { items: unknown[] }).items : null;
         if (!rows) { setExternalPools([]); setPoolLoadError(zh ? '外部 DHCP 池响应无效，已停止池选择。' : 'The DHCP pool response was invalid. Pool selection is unavailable.'); return; }
         const eligible = filterExternalDhcpPools(rows);
         setExternalPools(eligible); setPoolLoadError('');
@@ -282,7 +283,7 @@ const DHCPLeaseTab: React.FC<DHCPLeaseTabProps> = ({ language, currentUserRole }
     },
   ], [canDelete, canWrite, openForm, zh]);
   return (
-    <div className="flex-1 flex flex-col h-full overflow-hidden px-6 py-5 space-y-4">
+    <div className="flex-1 flex flex-col h-full overflow-hidden px-4 py-3 sm:px-6 sm:py-5 space-y-4">
       <PageHero
         icon={Clock}
         title={zh ? 'DHCP 租约分配管理' : 'DHCP Leases'}
@@ -298,31 +299,84 @@ const DHCPLeaseTab: React.FC<DHCPLeaseTabProps> = ({ language, currentUserRole }
           </div>
         }
         extras={
-          <div className="flex items-center gap-3 w-full md:w-auto">
-            <select value={stateFilter} onChange={(e) => { setStateFilter(e.target.value); }} className="px-3.5 py-1.5 rounded-xl border border-black/5 bg-white text-xs font-semibold text-gray-500 outline-none">
+          <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
+            <select value={stateFilter} onChange={(e) => { setStateFilter(e.target.value); }} className="w-full sm:w-auto px-3.5 py-1.5 rounded-xl border border-black/5 bg-white text-xs font-semibold text-gray-500 outline-none">
               <option value="all">{zh ? '所有租约状态' : 'All Lease States'}</option>
               <option value="active">ACTIVE (活跃)</option>
               <option value="expired">EXPIRED (过期)</option>
             </select>
-            <div className="relative w-full md:w-64">
+            <div className="relative w-full sm:flex-1 md:w-64">
               <Search size={14} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400" />
               <input type="search" value={search} onChange={(e) => { setSearch(e.target.value); }} placeholder={zh ? '搜索IP、MAC地址、DHCP服务器...' : 'Search DHCP leases...'} className="w-full pl-10 pr-4 py-1.5 text-xs rounded-xl border border-black/5 bg-gray-50/50 outline-none focus:border-cyan-400 focus:bg-white font-medium" />
             </div>
           </div>
         }
       />
-      <div className="flex-1 min-h-0 overflow-hidden">
-        <VirtualDataTable
-          rows={leases}
-          columns={columns}
-          getRowKey={(n) => n.id}
-          loading={loading}
-          error={loadError || null}
-          onRetry={loadData}
-          language={language}
-          emptyTitle={zh ? '当前无任何DHCP租约分配数据' : 'No active DHCP lease mappings found'}
-          pagination={{ currentPage: page, totalItems: totalLeases, itemsPerPage: pageSize, onPageChange: setPage, onItemsPerPageChange: (s) => { setPageSize(s); setPage(1); }, alwaysVisible: true }}
-        />
+      <div className={`flex-1 min-h-0 overflow-hidden ${isMobile ? 'flex flex-col gap-2.5' : ''}`}>
+        {isMobile ? (
+          <>
+            <div className="min-h-0 flex-1 overflow-y-auto pr-0.5">
+              {loading && leases.length === 0 ? (
+                <div className="flex min-h-[160px] items-center justify-center rounded-xl border border-black/5 bg-white text-xs text-gray-500">{zh ? '加载中...' : 'Loading...'}</div>
+              ) : loadError ? (
+                <div role="alert" className="flex min-h-[160px] flex-col items-center justify-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 text-center text-xs text-rose-700">
+                  <span>{loadError}</span>
+                  <button type="button" onClick={loadData} className="rounded-lg bg-white px-3 py-1.5 font-semibold text-rose-700">{zh ? '重试' : 'Retry'}</button>
+                </div>
+              ) : leases.length === 0 ? (
+                <div className="flex min-h-[160px] items-center justify-center rounded-xl border border-black/5 bg-white px-4 text-center text-xs text-gray-500">{zh ? '当前无任何DHCP租约分配数据' : 'No active DHCP lease mappings found'}</div>
+              ) : (
+                <MobileCardList>
+                  {leases.map((n) => {
+                    const eff = (n.effective_state || n.lease_state || 'active').toLowerCase();
+                    const src = (n.source_lease_state || n.lease_state || 'active').toLowerCase();
+                    const scopePending = n.scope_pending || n.scope_status === 'scope_unknown' || !n.address_space_id;
+                    return (
+                      <MobileCard
+                        key={n.id}
+                        title={<span className="font-mono">{n.address}</span>}
+                        subtitle={<span className="font-mono">{n.mac_address || '—'}</span>}
+                        badge={
+                          <span className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold ${eff === 'active' ? 'bg-emerald-50 text-emerald-600 border-emerald-500/10' : 'bg-rose-50 text-rose-600 border-rose-500/10'}`}>
+                            <span className={`h-1.5 w-1.5 rounded-full ${eff === 'active' ? 'bg-emerald-500' : 'bg-rose-500'}`} />
+                            {eff.toUpperCase()}
+                          </span>
+                        }
+                        actions={(canWrite || canDelete) ? (
+                          <ActionIconGroup label={zh ? '租约操作' : 'Lease actions'}>
+                            {canWrite && <ActionIconButton icon={Pencil} label={zh ? '编辑' : 'Edit'} onClick={() => openForm(n)} />}
+                            {canDelete && <ActionIconButton icon={Trash2} label={zh ? '删除' : 'Delete'} variant="danger" onClick={() => { setDeleteError(''); setShowDeleteConfirm(n.id); }} />}
+                          </ActionIconGroup>
+                        ) : undefined}
+                      >
+                        {n.hostname && <MobileCardField label={zh ? '主机名' : 'Hostname'} value={n.hostname} />}
+                        <MobileCardField label={zh ? 'DHCP 服务源' : 'DHCP Server'} value={<span className="text-indigo-600">{n.dhcp_server || '-'}</span>} />
+                        <MobileCardField label={zh ? '空间 / 池' : 'Space / Pool'} value={scopePending ? (zh ? '范围待确认' : 'Scope pending') : `${n.address_space_name || n.address_space_id} · ${n.pool_name || n.pool_id || (zh ? '未关联池' : 'No pool')}`} />
+                        <MobileCardField label={zh ? '租期' : 'Lease'} value={<span className="font-mono">{n.lease_start || '-'} ~ {n.lease_end || '-'}</span>} />
+                        {eff === 'expired' && src === 'active' && <p className="text-[11px] text-amber-700">{zh ? '已过租期（来源仍标记 ACTIVE）' : 'Past lease_end (source ACTIVE)'}</p>}
+                      </MobileCard>
+                    );
+                  })}
+                </MobileCardList>
+              )}
+            </div>
+            <div className="shrink-0 rounded-xl border border-black/5 bg-white px-2 py-1.5">
+              <Pagination currentPage={page} totalItems={totalLeases} itemsPerPage={pageSize} onPageChange={setPage} onItemsPerPageChange={(s) => { setPageSize(s); setPage(1); }} language={language} alwaysVisible />
+            </div>
+          </>
+        ) : (
+          <VirtualDataTable
+            rows={leases}
+            columns={columns}
+            getRowKey={(n) => n.id}
+            loading={loading}
+            error={loadError || null}
+            onRetry={loadData}
+            language={language}
+            emptyTitle={zh ? '当前无任何DHCP租约分配数据' : 'No active DHCP lease mappings found'}
+            pagination={{ currentPage: page, totalItems: totalLeases, itemsPerPage: pageSize, onPageChange: setPage, onItemsPerPageChange: (s) => { setPageSize(s); setPage(1); }, alwaysVisible: true }}
+          />
+        )}
       </div>
       <CrudModal
         open={showAddEdit}
@@ -340,12 +394,12 @@ const DHCPLeaseTab: React.FC<DHCPLeaseTabProps> = ({ language, currentUserRole }
           <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-3 text-[11px] leading-relaxed text-slate-700">
             {zh ? '租约是 DHCP 来源观测，不会单独占用静态分配地址；需要明确空间时请选择对应的外部 DHCP 池。' : 'A lease is an observation from DHCP and does not independently reserve a static address. Select its external DHCP pool to assign a known scope.'}
           </div>
-          <div className="grid grid-cols-2 gap-4">
-            <div className="space-y-1.5 col-span-2">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div className="space-y-1.5 sm:col-span-2">
               <label htmlFor="dhcp-lease-address" className="text-[10px] font-bold uppercase tracking-wider text-gray-400 ml-1">{zh ? '分配 IP 地址 *' : 'Assigned IP Address *'}</label>
               <input id="dhcp-lease-address" type="text" value={form.address} onChange={(e) => setForm({ ...form, address: e.target.value })} placeholder="e.g. 10.1.1.21" className="w-full px-4 py-2.5 text-xs rounded-xl border border-gray-200 bg-gray-50/50 outline-none focus:border-cyan-400 focus:bg-white font-medium" />
             </div>
-            <div className="space-y-1.5 col-span-2">
+            <div className="space-y-1.5 sm:col-span-2">
               <label htmlFor="dhcp-lease-pool" className="text-[10px] font-bold uppercase tracking-wider text-gray-400 ml-1">{zh ? '外部 DHCP 地址池（可选）' : 'External DHCP Pool (optional)'}</label>
               <select id="dhcp-lease-pool" aria-label={zh ? '外部 DHCP 地址池' : 'External DHCP Pool'} value={form.pool_id} disabled={isLoadingPools || Boolean(poolLoadError)} onChange={(e) => setForm((c) => ({ ...c, pool_id: e.target.value }))} className="w-full rounded-xl border border-gray-200 bg-gray-50/50 px-4 py-2.5 text-xs font-medium disabled:opacity-60">
                 <option value="">{zh ? '不关联池（范围待确认）' : 'No pool linked (scope pending)'}</option>
@@ -364,11 +418,11 @@ const DHCPLeaseTab: React.FC<DHCPLeaseTabProps> = ({ language, currentUserRole }
               </p>
               {!isLoadingPools && !poolLoadError && externalPools.length === 0 && <p className="ml-1 text-[10px] text-gray-500">{zh ? '当前没有可关联的活动外部 DHCP 池。' : 'No active external DHCP pools are available to link.'}</p>}
             </div>
-            <div className="space-y-1.5 col-span-2">
+            <div className="space-y-1.5 sm:col-span-2">
               <label htmlFor="dhcp-lease-mac" className="text-[10px] font-bold uppercase tracking-wider text-gray-400 ml-1">{zh ? '客户端 MAC 物理地址 *' : 'Client MAC Address *'}</label>
               <input id="dhcp-lease-mac" type="text" value={form.mac_address} onChange={(e) => setForm({ ...form, mac_address: e.target.value })} placeholder="e.g. aa:bb:cc:dd:ee:ff" className="w-full px-4 py-2.5 text-xs rounded-xl border border-gray-200 bg-gray-50/50 outline-none focus:border-cyan-400 focus:bg-white font-medium" />
             </div>
-            <div className="space-y-1.5 col-span-2">
+            <div className="space-y-1.5 sm:col-span-2">
               <label className="text-[10px] font-bold uppercase tracking-wider text-gray-400 ml-1">{zh ? '终端主机名' : 'Client Hostname'}</label>
               <input type="text" value={form.hostname} onChange={(e) => setForm({ ...form, hostname: e.target.value })} placeholder="e.g. workstation-john" className="w-full px-4 py-2.5 text-xs rounded-xl border border-gray-200 bg-gray-50/50" />
             </div>

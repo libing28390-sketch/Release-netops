@@ -5489,3 +5489,7 @@ CREATE INDEX IF NOT EXISTS ix_perf_snmp_mib_nodes_oid_pattern ON snmp_mib_nodes 
 CREATE INDEX IF NOT EXISTS ix_perf_alert_events_dedupe_pattern ON alert_events USING btree (dedupe_key text_pattern_ops);
 CREATE INDEX IF NOT EXISTS ix_perf_alert_outbox_delivery_key_pattern ON alert_delivery_outbox USING btree (delivery_key text_pattern_ops);
 CREATE INDEX IF NOT EXISTS ix_perf_devices_lower_hostname_pattern ON devices USING btree (lower(hostname) text_pattern_ops);
+CREATE INDEX IF NOT EXISTS ix_change_orders_tenant_created_id ON change_orders USING btree (tenant_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS ix_change_orders_requester_id ON change_orders USING btree (requester_id);
+CREATE INDEX IF NOT EXISTS ix_change_orders_assigned_reviewers ON change_orders USING btree (status, assigned_initial_reviewer_username, assigned_final_approver_username);
+CREATE INDEX IF NOT EXISTS ix_audit_events_category_target_time ON audit_events USING btree (category, target_id, created_at ASC, id ASC);

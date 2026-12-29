@@ -22,16 +22,16 @@ const ScheduleDetail: React.FC<ScheduleDetailProps> = ({zh, open, schedule, onCl
   return (
     <AnimatePresence>
       {open && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 sm:p-6 lg:p-8">
+        <div className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center p-0 sm:p-6 lg:p-8">
           <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={onClose} className="absolute inset-0 bg-[#00172D]/60 backdrop-blur-md" />
           <motion.div
             initial={{ opacity: 0, scale: 0.9, y: 30 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.9, y: 30 }}
-            className="relative w-full max-w-3xl bg-white rounded-[2.5rem] shadow-2xl shadow-black/40 overflow-hidden flex flex-col max-h-[90vh]"
+            className="relative w-full max-w-3xl bg-white rounded-t-2xl sm:rounded-[2.5rem] shadow-2xl shadow-black/40 overflow-hidden flex flex-col max-h-[92dvh]"
           >
             {/* Modal Header */}
-            <div className="px-8 py-6 border-b border-black/5 flex items-center justify-between bg-[linear-gradient(to_bottom,#fcfdfd_0%,#ffffff_100%)]">
+            <div className="px-4 py-4 sm:px-8 sm:py-6 border-b border-black/5 flex items-center justify-between gap-2 bg-[linear-gradient(to_bottom,#fcfdfd_0%,#ffffff_100%)] shrink-0">
               <div className="flex items-center gap-4">
                 <div className="w-12 h-12 rounded-2xl bg-cyan-50 flex items-center justify-center text-cyan-600 shadow-sm border border-cyan-100">
                   <CalendarClock size={24} />
@@ -44,7 +44,7 @@ const ScheduleDetail: React.FC<ScheduleDetailProps> = ({zh, open, schedule, onCl
               <button onClick={onClose} className="p-3 rounded-2xl text-black/20 hover:bg-black/5 hover:text-black/40 transition-all active:scale-90" > <X size={20} /> </button>
             </div>
             {/* Modal Content */}
-            <div className="flex-1 overflow-y-auto px-8 py-8 custom-scrollbar">
+            <div className="flex-1 overflow-y-auto px-4 py-5 sm:px-8 sm:py-8 custom-scrollbar">
               <div className="grid grid-cols-1 md:grid-cols-2 gap-10">
                 {/* Info Blocks */}
                 <div className="space-y-8">
@@ -145,7 +145,7 @@ const ScheduleDetail: React.FC<ScheduleDetailProps> = ({zh, open, schedule, onCl
               </div>
             </div>
             {/* Modal Footer */}
-            <div className="px-8 py-6 border-t border-black/5 bg-slate-50/30 flex items-center justify-between">
+            <div className="shrink-0 px-4 sm:px-8 pt-3 pb-[calc(0.75rem+var(--safe-bottom))] sm:py-6 border-t border-black/5 bg-slate-50/30 flex flex-wrap items-center justify-between gap-2">
               <ActionButton
                 icon={Trash2}
                 variant="danger"

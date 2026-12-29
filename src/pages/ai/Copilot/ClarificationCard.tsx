@@ -42,7 +42,7 @@ export const ClarificationCard: React.FC<ClarificationCardProps> = ({clarificati
     .slice(0, 4);
   return (
     <section
-      className="rounded-2xl border border-indigo-200/80 bg-indigo-50/70 p-4 shadow-xs dark:border-indigo-800/70 dark:bg-indigo-950/25"
+      className="min-w-0 max-w-full rounded-2xl border border-indigo-200/80 bg-indigo-50/70 p-3.5 sm:p-4 shadow-xs dark:border-indigo-800/70 dark:bg-indigo-950/25"
       aria-label={ariaLabel}
       data-testid="clarification-card"
     >

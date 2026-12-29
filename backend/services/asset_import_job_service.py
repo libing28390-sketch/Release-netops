@@ -104,16 +104,16 @@ def mark_running(batch_id: Optional[str], *, total: Optional[int] = None) -> boo
         logger.warning("Failed to mark asset import job %s running", batch_id, exc_info=True)
         return False
 
-def update_progress( batch_id: Optional[str],  *,  processed: int,  succeeded: int,  failed: int,  total: Optional[int] = None,) -> bool:
+def update_progress(batch_id: Optional[str], *, processed: int, succeeded: int, failed: int, total: Optional[int] = None, summary: Optional[dict] = None) -> bool:
     if not batch_id:
         return False
     try:
         _execute(
             """UPDATE asset_import_jobs
                   SET processed = ?, succeeded = ?, failed = ?,
-                      total = COALESCE(?, total), updated_at = ?
-                WHERE batch_id = ?""",
-            ( max(0, int(processed)), max(0, int(succeeded)), max(0, int(failed)),  (None if total is None else max(0, int(total))), _now(), batch_id,),
+                      total = COALESCE(?, total), updated_at = ?, summary_json = COALESCE(?, summary_json)
+                WHERE batch_id = ? AND status IN ('pending','running') AND processed <= ?""",
+            (processed, succeeded, failed, total, _now(), _dumps(summary) if summary else None, batch_id, processed),
         )
         return True
     except Exception:  # noqa: BLE001
@@ -249,6 +249,9 @@ class ImportJobProgress:
         self._lock = threading.Lock()
         self._expected: dict[str, set[str]] = {}
         self._results: dict[str, dict[str, bool]] = {}
+        self._completed: dict[str, bool] = {}
+        self._succeeded = 0
+        self._sync_rows: dict[str, dict] = {}
         self._last_flush = 0.0
         self._last_flushed_processed = 0
     def expect(self, device_id: Any, stage: str) -> None:
@@ -264,29 +267,44 @@ class ImportJobProgress:
     def start(self) -> None:
         mark_running(self.batch_id, total=self.total)
         self._last_flush = time.monotonic()
-    def record(self, device_id: Any, stage: str, ok: bool) -> None:
+    def record(self, device_id: Any, stage: str, ok: bool, *, detail: dict | None = None) -> None:
         key = str(device_id or "").strip()
         if not key:
             return
         with self._lock:
             if key not in self._expected:
                 return
-            self._results.setdefault(key, {})[stage] = bool(ok)
+            results = self._results.setdefault(key, {})
+            results[stage] = bool(ok)
+            if detail:
+                self._sync_rows[key] = {**detail, "device_id": key}
+            expected = self._expected[key]
+            if not expected.issubset(results):
+                return
+            # Each callback touches only the stages of its own device.
+            success = all(results[s] for s in expected)
+            self._succeeded += int(success) - int(self._completed.get(key, False))
+            self._completed[key] = success
         self._maybe_flush()
+
     def counts(self, *, final: bool = False) -> dict[str, int]:
         with self._lock:
-            processed = succeeded = failed = 0
-            for device_id, stages in self._expected.items():
-                results = self._results.get(device_id, {})
-                if not final and not stages.issubset(results):
-                    continue
-                processed += 1
-                # A stage that never reported by the end counts as failed.
-                if all(results.get(stage, False) for stage in stages):
-                    succeeded += 1
-                else:
-                    failed += 1
-            return { "total": len(self._expected),  "processed": processed,  "succeeded": succeeded,  "failed": failed,}
+            total = len(self._expected)
+            processed = total if final else len(self._completed)
+            return {"total": total, "processed": processed, "succeeded": self._succeeded,
+                    "failed": processed - self._succeeded}
+
+    def _summary(self, summary=None, *, live=False):
+        with self._lock:
+            if not self._sync_rows:
+                return summary
+            if live:
+                from itertools import islice
+                rows = [self._sync_rows[k] for k in islice(reversed(self._sync_rows), 20)]
+            else:
+                rows = list(self._sync_rows.values())
+        return {**(summary or {}), "sync_rows": rows}
+
     def _flush_step(self) -> int:
         total = len(self._expected)
         if total <= _PROGRESS_PER_DEVICE_LIMIT:
@@ -312,13 +330,13 @@ class ImportJobProgress:
         with self._lock:
             self._last_flush = time.monotonic()
             self._last_flushed_processed = counts["processed"]
-        update_progress( self.batch_id,  processed=counts["processed"],  succeeded=counts["succeeded"],  failed=counts["failed"],  total=counts["total"],)
+        update_progress(self.batch_id, **counts, summary=self._summary(live=True))
     def finish(self, summary: Optional[dict] = None) -> None:
         counts = self.counts(final=True)
-        complete_job( self.batch_id,  processed=counts["processed"],  succeeded=counts["succeeded"],  failed=counts["failed"],  total=counts["total"],  summary=summary,)
+        complete_job( self.batch_id,  processed=counts["processed"],  succeeded=counts["succeeded"],  failed=counts["failed"],  total=counts["total"],  summary=self._summary(summary),)
     def fail(self, error: Any, summary: Optional[dict] = None) -> None:
         counts = self.counts()
-        fail_job( self.batch_id,  error,  summary=summary,  processed=counts["processed"],  succeeded=counts["succeeded"],  failed=counts["failed"],)
+        fail_job( self.batch_id,  error,  summary=self._summary(summary),  processed=counts["processed"],  succeeded=counts["succeeded"],  failed=counts["failed"],)
 
 def _stage_counts(section: Any, keys: Iterable[str]) -> dict:
     section = section if isinstance(section, dict) else {}
@@ -343,7 +361,7 @@ def summarize_import_response(response: Any, counts: Optional[dict] = None) -> d
             "ip": item.get("ip") or "",
             "status": item.get("status") or "",
         }
-        if item.get("detected_vendor") or item.get("status") == "identified":
+        if item.get("status") == "identified":
             entry.update({
                 "detected_vendor": item.get("detected_vendor"),
                 "detected_platform": item.get("detected_platform"),

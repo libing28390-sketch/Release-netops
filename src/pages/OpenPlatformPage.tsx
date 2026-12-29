@@ -6,6 +6,8 @@ import {
 } from 'lucide-react';
 import PageHero from '../components/PageHero';
 import { ApiError } from '../api/http';
+import { MobileCard, MobileCardField, MobileCardList } from '../components/ui/MobileCardList';
+import { useIsMobile } from '../hooks/useIsMobile';
 import {
   createOpenApiClient, listExternalMappings, listOpenApiAuditLogs, listOpenApiClients,
   listOpenApiImportJobItems, listOpenApiImportJobs, OPEN_API_SCOPE_OPTIONS,
@@ -68,22 +70,22 @@ const FilterField: React.FC<{ id: string; label: string; className: string; chil
 );
 
 const ModalDialog: React.FC<{ label: string; maxWidth?: string; children: React.ReactNode }> = ({ label, maxWidth = 'max-w-xl', children }) => (
-  <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4" role="dialog" aria-modal="true" aria-label={label}>
-    <div className={`max-h-[90vh] w-full overflow-y-auto rounded-2xl bg-white shadow-xl ${maxWidth}`}>{children}</div>
+  <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/50 p-0 sm:items-center sm:p-4" role="dialog" aria-modal="true" aria-label={label}>
+    <div className={`max-h-[92dvh] w-full max-w-full overflow-y-auto rounded-t-2xl bg-white pb-[env(safe-area-inset-bottom,0px)] shadow-xl sm:rounded-2xl sm:pb-0 ${maxWidth}`}>{children}</div>
   </div>
 );
 
 const DataTableSection: React.FC<{
   isZh: boolean; loading: boolean; error: string | null; onRetry?: () => void;
   empty: boolean; emptyText: string; headers: Array<{ label: string; right?: boolean }>;
-  compact?: boolean; children: React.ReactNode;
-}> = ({ isZh, loading, error, onRetry, empty, emptyText, headers, compact, children }) => (
+  compact?: boolean; isMobile?: boolean; mobileContent?: React.ReactNode; children: React.ReactNode;
+}> = ({ isZh, loading, error, onRetry, empty, emptyText, headers, compact, isMobile, mobileContent, children }) => (
   <>
     {error && (
-      <div className="m-4 flex items-center justify-between rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-700">
+      <div className="m-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-700 sm:m-4">
         <span>{error}</span>
         {onRetry && (
-          <button type="button" onClick={onRetry} className="rounded-lg bg-white px-2.5 py-1 font-semibold text-rose-700 ring-1 ring-rose-200 hover:bg-rose-50">
+          <button type="button" onClick={onRetry} className="min-h-[36px] rounded-lg bg-white px-2.5 py-1 font-semibold text-rose-700 ring-1 ring-rose-200 hover:bg-rose-50 sm:min-h-0">
             {isZh ? '重试' : 'Retry'}
           </button>
         )}
@@ -97,18 +99,22 @@ const DataTableSection: React.FC<{
     ) : empty && !error ? (
       <div className={`${compact ? 'py-8 text-xs' : 'py-12 text-sm'} text-center text-slate-400`}>{emptyText}</div>
     ) : !empty ? (
-      <div className="overflow-x-auto">
-        <table className="w-full text-left text-xs">
-          <thead className="border-b border-slate-100 bg-slate-50/80 text-slate-500">
-            <tr>
-              {headers.map((h) => (
-                <th key={h.label} className={`px-4 ${compact ? 'py-2.5' : 'py-3'} font-semibold${h.right ? ' text-right' : ''}`}>{h.label}</th>
-              ))}
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">{children}</tbody>
-        </table>
-      </div>
+      isMobile && mobileContent ? (
+        <div className="p-3">{mobileContent}</div>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="border-b border-slate-100 bg-slate-50/80 text-slate-500">
+              <tr>
+                {headers.map((h) => (
+                  <th key={h.label} className={`px-4 ${compact ? 'py-2.5' : 'py-3'} font-semibold${h.right ? ' text-right' : ''}`}>{h.label}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">{children}</tbody>
+          </table>
+        </div>
+      )
     ) : null}
   </>
 );
@@ -121,6 +127,7 @@ const CLIENT_STATUS_META = {
 
 const OpenPlatformPage: React.FC<OpenPlatformPageProps> = ({ language, showToast }) => {
   const isZh = language === 'zh';
+  const isMobile = useIsMobile();
   const [activeTab, setActiveTab] = useState<OpenPlatformTab>('clients');
   const [forbidden, setForbidden] = useState(false);
 
@@ -315,14 +322,14 @@ const OpenPlatformPage: React.FC<OpenPlatformPageProps> = ({ language, showToast
           ? '管理外部系统 API 客户端、外部资源映射、异步导入任务、调用审计与 OpenAPI v1 文档'
           : 'Manage machine API clients, external resource mappings, async import jobs, audit logs, and OpenAPI v1 documentation'}
         actions={!forbidden && (
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {activeTab !== 'api-docs' && (
-              <button type="button" onClick={refreshCurrentTab} className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50">
+              <button type="button" onClick={refreshCurrentTab} className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 sm:min-h-0">
                 <RefreshCw className="h-3.5 w-3.5" />{isZh ? '刷新' : 'Refresh'}
               </button>
             )}
             {activeTab === 'clients' && (
-              <button type="button" onClick={() => { setCreateError(null); setCreateOpen(true); }} className="inline-flex items-center gap-1.5 rounded-xl bg-cyan-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-cyan-700">
+              <button type="button" onClick={() => { setCreateError(null); setCreateOpen(true); }} className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-cyan-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-cyan-700 sm:min-h-0">
                 <Plus className="h-3.5 w-3.5" />{isZh ? '新建客户端' : 'New Client'}
               </button>
             )}
@@ -334,7 +341,7 @@ const OpenPlatformPage: React.FC<OpenPlatformPageProps> = ({ language, showToast
               const selected = activeTab === id;
               return (
                 <button key={id} type="button" role="tab" aria-selected={selected} onClick={() => setActiveTab(id)}
-                  className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${selected ? 'bg-cyan-600 text-white shadow-sm' : 'bg-slate-100/80 text-slate-600 hover:bg-slate-200/70 hover:text-slate-900'}`}>
+                  className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition sm:min-h-0 ${selected ? 'bg-cyan-600 text-white shadow-sm' : 'bg-slate-100/80 text-slate-600 hover:bg-slate-200/70 hover:text-slate-900'}`}>
                   <Icon className="h-3.5 w-3.5" />{label}
                 </button>
               );
@@ -343,7 +350,7 @@ const OpenPlatformPage: React.FC<OpenPlatformPageProps> = ({ language, showToast
         }
       />
 
-      <div className="flex-1 overflow-y-auto p-6">
+      <div className="flex-1 overflow-y-auto px-3 pt-4 pb-[calc(1.25rem+var(--safe-bottom))] sm:p-6">
         {forbidden ? (
           <div className="mx-auto max-w-xl rounded-2xl border border-rose-200 bg-white p-6 text-center shadow-sm">
             <ShieldAlert className="mx-auto mb-3 h-10 w-10 text-rose-500" />
@@ -370,6 +377,40 @@ const OpenPlatformPage: React.FC<OpenPlatformPageProps> = ({ language, showToast
                   <span className="text-xs text-slate-400">{isZh ? `共 ${clients.length} 个` : `${clients.length} total`}</span>
                 </div>
                 <DataTableSection isZh={isZh} loading={clientsLoading} error={clientsError} onRetry={() => void loadClients()}
+                  isMobile={isMobile}
+                  mobileContent={(
+                    <MobileCardList>
+                      {clients.map((client) => {
+                        const status = getClientStatus(client), busy = actionClientId === client.id;
+                        const [cls, zhLabel, enLabel] = CLIENT_STATUS_META[status];
+                        return (
+                          <MobileCard
+                            key={client.id}
+                            title={client.name}
+                            subtitle={<span className="font-mono break-all">{client.source_code}</span>}
+                            badge={<span className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold ring-1 ${cls}`}>{isZh ? zhLabel : enLabel}</span>}
+                            actions={(
+                              <>
+                                <button type="button" disabled={busy || status === 'revoked'} onClick={() => void handleRotateKey(client)}
+                                  className="inline-flex min-h-[40px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40">
+                                  <RotateCw className="h-3.5 w-3.5" />{isZh ? '轮换密钥' : 'Rotate'}
+                                </button>
+                                <button type="button" disabled={busy || status === 'revoked'} onClick={() => setRevokeTarget(client)}
+                                  className="inline-flex min-h-[40px] items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 transition hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-40">
+                                  <ShieldOff className="h-3.5 w-3.5" />{isZh ? '吊销' : 'Revoke'}
+                                </button>
+                              </>
+                            )}
+                          >
+                            <MobileCardField label={isZh ? '密钥前缀' : 'Key Prefix'} value={<span className="font-mono break-all">{client.key_prefix}***</span>} />
+                            <MobileCardField label={isZh ? '权限范围' : 'Scopes'} value={<span className="inline-flex flex-wrap justify-end gap-1">{client.scopes.map((s) => <span key={s} className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600">{s}</span>)}</span>} />
+                            <MobileCardField label={isZh ? '有效期' : 'Expires'} value={client.expires_at ? formatDateTime(client.expires_at) : isZh ? '长期有效' : 'Never'} />
+                            <MobileCardField label={isZh ? '最近调用' : 'Last Used'} value={formatDateTime(client.last_used_at)} />
+                          </MobileCard>
+                        );
+                      })}
+                    </MobileCardList>
+                  )}
                   empty={!clients.length} emptyText={isZh ? '暂无 API 客户端，点击右上角「新建客户端」开始集成。' : 'No API clients yet.'}
                   headers={[
                     { label: isZh ? '客户端 / 来源' : 'Client / Source' }, { label: isZh ? '密钥前缀' : 'Key Prefix' },
@@ -416,8 +457,8 @@ const OpenPlatformPage: React.FC<OpenPlatformPageProps> = ({ language, showToast
 
             {activeTab === 'mappings' && (
               <section className="rounded-2xl border border-slate-200/80 bg-white shadow-sm">
-                <form onSubmit={(e) => { e.preventDefault(); void loadMappings(mappingFilters); }} className="flex flex-wrap items-end gap-3 border-b border-slate-100 p-4">
-                  <FilterField id="mapping-resource-type" label={isZh ? '资源类型' : 'Resource Type'} className="w-36">
+                <form onSubmit={(e) => { e.preventDefault(); void loadMappings(mappingFilters); }} className="flex flex-wrap items-end gap-3 border-b border-slate-100 p-3.5 sm:p-4">
+                  <FilterField id="mapping-resource-type" label={isZh ? '资源类型' : 'Resource Type'} className="w-full sm:w-36">
                     <select id="mapping-resource-type" value={mappingFilters.resource_type} onChange={(e) => setMappingFilters((p) => ({ ...p, resource_type: e.target.value as ExternalResourceType | '' }))} className={INPUT_CLASS}>
                       <option value="">{isZh ? '全部类型' : 'All types'}</option>
                       <option value="asset">{isZh ? '资产 (asset)' : 'Asset'}</option>
@@ -425,18 +466,34 @@ const OpenPlatformPage: React.FC<OpenPlatformPageProps> = ({ language, showToast
                       <option value="rack">{isZh ? '机柜 (rack)' : 'Rack'}</option>
                     </select>
                   </FilterField>
-                  <FilterField id="mapping-source-code" label={isZh ? '来源标识' : 'Source Code'} className="w-48">
+                  <FilterField id="mapping-source-code" label={isZh ? '来源标识' : 'Source Code'} className="w-full sm:w-48">
                     <input id="mapping-source-code" type="text" value={mappingFilters.source_code} onChange={(e) => setMappingFilters((p) => ({ ...p, source_code: e.target.value }))} placeholder="zabbix-bj / netbox-prod" className={INPUT_CLASS} />
                   </FilterField>
-                  <FilterField id="mapping-external-id" label={isZh ? '外部 ID' : 'External ID'} className="w-52">
+                  <FilterField id="mapping-external-id" label={isZh ? '外部 ID' : 'External ID'} className="w-full sm:w-52">
                     <input id="mapping-external-id" type="text" value={mappingFilters.external_id} onChange={(e) => setMappingFilters((p) => ({ ...p, external_id: e.target.value }))} placeholder="10587" className={INPUT_CLASS} />
                   </FilterField>
-                  <div className="flex items-center gap-2">
-                    <button type="submit" className="inline-flex items-center gap-1.5 rounded-xl bg-cyan-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-cyan-700"><Search className="h-3.5 w-3.5" />{isZh ? '筛选映射' : 'Filter'}</button>
-                    <button type="button" onClick={() => { setMappingFilters(EMPTY_MAPPING_FILTERS); void loadMappings(EMPTY_MAPPING_FILTERS); }} className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50">{isZh ? '重置' : 'Reset'}</button>
+                  <div className="flex w-full items-center gap-2 sm:w-auto">
+                    <button type="submit" className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-cyan-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-cyan-700 sm:min-h-0 sm:flex-none"><Search className="h-3.5 w-3.5" />{isZh ? '筛选映射' : 'Filter'}</button>
+                    <button type="button" onClick={() => { setMappingFilters(EMPTY_MAPPING_FILTERS); void loadMappings(EMPTY_MAPPING_FILTERS); }} className="min-h-[40px] rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50 sm:min-h-0">{isZh ? '重置' : 'Reset'}</button>
                   </div>
                 </form>
                 <DataTableSection isZh={isZh} loading={mappingsLoading} error={mappingsError} onRetry={() => void loadMappings()}
+                  isMobile={isMobile}
+                  mobileContent={(
+                    <MobileCardList>
+                      {mappings.map((m) => (
+                        <MobileCard
+                          key={m.id}
+                          title={<span className="font-mono break-all">{m.external_id}</span>}
+                          subtitle={<span className="font-mono break-all">{m.source_code}</span>}
+                          badge={<span className="rounded-md bg-cyan-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-cyan-700 ring-1 ring-cyan-200">{m.resource_type}</span>}
+                        >
+                          <MobileCardField label={isZh ? 'Nexora 公开 ID' : 'Resource Public ID'} value={<span className="font-mono break-all">{m.resource_public_id}</span>} />
+                          <MobileCardField label={isZh ? '最近同步时间' : 'Last Synced'} value={formatDateTime(m.last_synced_at)} />
+                        </MobileCard>
+                      ))}
+                    </MobileCardList>
+                  )}
                   empty={!mappings.length} emptyText={isZh ? '暂无符合条件的外部资源映射记录。' : 'No external resource mappings found.'}
                   headers={[
                     { label: isZh ? '资源类型' : 'Type' }, { label: isZh ? '来源标识' : 'Source' },
@@ -459,26 +516,49 @@ const OpenPlatformPage: React.FC<OpenPlatformPageProps> = ({ language, showToast
             {activeTab === 'import-jobs' && (
               <div className="space-y-4">
                 <section className="rounded-2xl border border-slate-200/80 bg-white shadow-sm">
-                  <form onSubmit={(e) => { e.preventDefault(); void loadImportJobs(jobFilters); }} className="flex flex-wrap items-end gap-3 border-b border-slate-100 p-4">
-                    <FilterField id="jobs-source-code" label={isZh ? '来源标识' : 'Source Code'} className="w-44">
+                  <form onSubmit={(e) => { e.preventDefault(); void loadImportJobs(jobFilters); }} className="flex flex-wrap items-end gap-3 border-b border-slate-100 p-3.5 sm:p-4">
+                    <FilterField id="jobs-source-code" label={isZh ? '来源标识' : 'Source Code'} className="w-full sm:w-44">
                       <input id="jobs-source-code" type="text" value={jobFilters.source_code} onChange={(e) => setJobFilters((p) => ({ ...p, source_code: e.target.value }))} placeholder="zabbix-bj" className={INPUT_CLASS} />
                     </FilterField>
-                    <FilterField id="jobs-resource-type" label={isZh ? '资源类型' : 'Resource'} className="w-36">
+                    <FilterField id="jobs-resource-type" label={isZh ? '资源类型' : 'Resource'} className="w-full sm:w-36">
                       <select id="jobs-resource-type" value={jobFilters.resource_type} onChange={(e) => setJobFilters((p) => ({ ...p, resource_type: e.target.value as ImportJobResourceType | '' }))} className={INPUT_CLASS}>
                         <option value="">{isZh ? '全部' : 'All'}</option>
                         {(['asset', 'site', 'rack', 'tag'] as const).map((t) => <option key={t} value={t}>{t}</option>)}
                       </select>
                     </FilterField>
-                    <FilterField id="jobs-dry-run" label={isZh ? '执行模式' : 'Mode'} className="w-36">
+                    <FilterField id="jobs-dry-run" label={isZh ? '执行模式' : 'Mode'} className="w-full sm:w-36">
                       <select id="jobs-dry-run" value={jobFilters.dry_run} onChange={(e) => setJobFilters((p) => ({ ...p, dry_run: e.target.value as '' | 'true' | 'false' }))} className={INPUT_CLASS}>
                         <option value="">{isZh ? '全部模式' : 'All modes'}</option>
                         <option value="true">{isZh ? '仅预检 (dry_run)' : 'Dry Run'}</option>
                         <option value="false">{isZh ? '正式写入' : 'Live Apply'}</option>
                       </select>
                     </FilterField>
-                    <button type="submit" className="inline-flex items-center gap-1.5 rounded-xl bg-cyan-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-cyan-700"><Search className="h-3.5 w-3.5" />{isZh ? '查询任务' : 'Search'}</button>
+                    <button type="submit" className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl bg-cyan-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-cyan-700 sm:min-h-0 sm:w-auto"><Search className="h-3.5 w-3.5" />{isZh ? '查询任务' : 'Search'}</button>
                   </form>
                   <DataTableSection isZh={isZh} loading={jobsLoading} error={jobsError} onRetry={() => void loadImportJobs()}
+                    isMobile={isMobile}
+                    mobileContent={(
+                      <MobileCardList>
+                        {jobs.map((job) => (
+                          <MobileCard
+                            key={job.batch_id}
+                            title={<span className="font-mono break-all">{job.batch_id}</span>}
+                            subtitle={`${job.source_code} · ${job.resource_type}`}
+                            badge={<span className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold ${getJobStatusStyle(job.status)}`}>{job.status}</span>}
+                            actions={(
+                              <button type="button" onClick={() => { setSelectedBatchId(job.batch_id); setJobItemActionFilter(''); void loadImportJobItems(job.batch_id, ''); }}
+                                className="inline-flex min-h-[40px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50">
+                                <Eye className="h-3.5 w-3.5" />{isZh ? '查看明细' : 'Inspect'}
+                              </button>
+                            )}
+                          >
+                            <MobileCardField label={isZh ? '模式 / 尝试' : 'Mode / Attempt'} value={`${job.dry_run ? (isZh ? '预检' : 'Dry Run') : (isZh ? '正式写入' : 'Apply')} #${job.attempt}`} />
+                            <MobileCardField label={isZh ? '汇总计数' : 'Summary'} value={<span className="font-mono text-[11px]">{isZh ? '共' : 'T'}:{job.summary.total} · +{job.summary.created} · ~{job.summary.updated} · ={job.summary.unchanged} · !{job.summary.conflicts} · ×{job.summary.failed + job.summary.invalid}</span>} />
+                            <MobileCardField label={isZh ? '创建时间' : 'Created'} value={formatDateTime(job.created_at)} />
+                          </MobileCard>
+                        ))}
+                      </MobileCardList>
+                    )}
                     empty={!jobs.length} emptyText={isZh ? '暂无 Open API 导入任务记录。' : 'No Open API import jobs found.'}
                     headers={[
                       { label: isZh ? '批次号' : 'Batch ID' }, { label: isZh ? '来源 / 类型' : 'Source / Type' },
@@ -534,6 +614,21 @@ const OpenPlatformPage: React.FC<OpenPlatformPageProps> = ({ language, showToast
                       </div>
                     </div>
                     <DataTableSection isZh={isZh} loading={jobItemsLoading} error={jobItemsError} compact
+                      isMobile={isMobile}
+                      mobileContent={(
+                        <MobileCardList>
+                          {jobItems.map((item) => (
+                            <MobileCard
+                              key={item.id}
+                              title={<span className="font-mono break-all">#{item.row} · {item.external_id || '—'}</span>}
+                              badge={<span className="rounded bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-700">{item.action || '—'}</span>}
+                            >
+                              <MobileCardField label={isZh ? '阶段状态' : 'Stages'} value={<span className="font-mono text-[11px] break-all">inv:{item.stage_inventory} / id:{item.stage_identify} / mon:{item.stage_monitor}</span>} />
+                              <MobileCardField label={isZh ? '错误码 / 说明' : 'Code / Message'} value={<span className="break-words">{item.code ? `${item.code}: ` : ''}{item.message || '—'}</span>} />
+                            </MobileCard>
+                          ))}
+                        </MobileCardList>
+                      )}
                       empty={!jobItems.length} emptyText={isZh ? '无匹配的逐行明细。' : 'No matching items.'}
                       headers={[
                         { label: isZh ? '行号' : 'Row' }, { label: isZh ? '外部 ID' : 'External ID' },
@@ -560,22 +655,44 @@ const OpenPlatformPage: React.FC<OpenPlatformPageProps> = ({ language, showToast
 
             {activeTab === 'audit-logs' && (
               <section className="rounded-2xl border border-slate-200/80 bg-white shadow-sm">
-                <form onSubmit={(e) => { e.preventDefault(); void loadAuditLogs(auditFilters); }} className="flex flex-wrap items-end gap-3 border-b border-slate-100 p-4">
-                  <FilterField id="audit-request-id" label="Request ID" className="w-56">
+                <form onSubmit={(e) => { e.preventDefault(); void loadAuditLogs(auditFilters); }} className="flex flex-wrap items-end gap-3 border-b border-slate-100 p-3.5 sm:p-4">
+                  <FilterField id="audit-request-id" label="Request ID" className="w-full sm:w-56">
                     <input id="audit-request-id" type="text" value={auditFilters.request_id} onChange={(e) => setAuditFilters((p) => ({ ...p, request_id: e.target.value }))} placeholder="req_01JFX8M2K7Q9" className={INPUT_CLASS} />
                   </FilterField>
-                  <FilterField id="audit-source-code" label={isZh ? '来源标识' : 'Source Code'} className="w-44">
+                  <FilterField id="audit-source-code" label={isZh ? '来源标识' : 'Source Code'} className="w-full sm:w-44">
                     <input id="audit-source-code" type="text" value={auditFilters.source_code} onChange={(e) => setAuditFilters((p) => ({ ...p, source_code: e.target.value }))} placeholder="zabbix-bj" className={INPUT_CLASS} />
                   </FilterField>
-                  <FilterField id="audit-client-id" label={isZh ? '客户端 ID' : 'Client ID'} className="w-48">
+                  <FilterField id="audit-client-id" label={isZh ? '客户端 ID' : 'Client ID'} className="w-full sm:w-48">
                     <input id="audit-client-id" type="text" value={auditFilters.client_id} onChange={(e) => setAuditFilters((p) => ({ ...p, client_id: e.target.value }))} placeholder="client uuid" className={INPUT_CLASS} />
                   </FilterField>
-                  <div className="flex items-center gap-2">
-                    <button type="submit" className="inline-flex items-center gap-1.5 rounded-xl bg-cyan-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-cyan-700"><Search className="h-3.5 w-3.5" />{isZh ? '筛选审计' : 'Filter Logs'}</button>
-                    <button type="button" onClick={() => { setAuditFilters(EMPTY_AUDIT_FILTERS); void loadAuditLogs(EMPTY_AUDIT_FILTERS); }} className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50">{isZh ? '重置' : 'Reset'}</button>
+                  <div className="flex w-full items-center gap-2 sm:w-auto">
+                    <button type="submit" className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-cyan-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-cyan-700 sm:min-h-0 sm:flex-none"><Search className="h-3.5 w-3.5" />{isZh ? '筛选审计' : 'Filter Logs'}</button>
+                    <button type="button" onClick={() => { setAuditFilters(EMPTY_AUDIT_FILTERS); void loadAuditLogs(EMPTY_AUDIT_FILTERS); }} className="min-h-[40px] rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50 sm:min-h-0">{isZh ? '重置' : 'Reset'}</button>
                   </div>
                 </form>
                 <DataTableSection isZh={isZh} loading={auditLoading} error={auditError} onRetry={() => void loadAuditLogs()}
+                  isMobile={isMobile}
+                  mobileContent={(
+                    <MobileCardList>
+                      {auditLogs.map((log, idx) => (
+                        <MobileCard
+                          key={log.id || `${log.request_id}-${idx}`}
+                          title={<span className="font-mono break-all">{log.request_id}</span>}
+                          subtitle={formatDateTime(log.created_at)}
+                          badge={<span className={`inline-flex rounded-md px-2 py-0.5 font-mono text-[11px] font-semibold ${getHttpStatusStyle(log.status_code)}`}>{log.status_code ?? '—'}</span>}
+                          actions={(
+                            <button type="button" onClick={() => setDiffLog(log)} className="inline-flex min-h-[40px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50">
+                              <Eye className="h-3.5 w-3.5" />{isZh ? '查看差异' : 'View Diff'}
+                            </button>
+                          )}
+                        >
+                          <MobileCardField label={isZh ? '来源 / 客户端' : 'Source / Client'} value={<span className="font-mono break-all">{log.source_code || '—'} / {log.client_id || '—'}</span>} />
+                          <MobileCardField label={isZh ? '接口路径' : 'Method / Path'} value={<span className="font-mono break-all">{log.method || 'GET'} {log.path || log.operation || '—'}</span>} />
+                          <MobileCardField label={isZh ? '结果' : 'Result'} value={log.result || '—'} />
+                        </MobileCard>
+                      ))}
+                    </MobileCardList>
+                  )}
                   empty={!auditLogs.length} emptyText={isZh ? '暂无符合条件的开放平台调用审计记录。' : 'No audit logs found.'}
                   headers={[
                     { label: isZh ? '时间' : 'Timestamp' }, { label: 'Request ID' },
@@ -684,7 +801,7 @@ const OpenPlatformPage: React.FC<OpenPlatformPageProps> = ({ language, showToast
             </div>
             <div>
               <div className={LABEL_CLASS}>{isZh ? '授权范围 (Scopes) *' : 'Scopes *'}</div>
-              <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+              <div className="grid grid-cols-1 gap-1.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3 sm:grid-cols-2">
                 {OPEN_API_SCOPE_OPTIONS.map((opt) => (
                   <label key={opt.value} className="flex cursor-pointer items-center gap-2 text-xs text-slate-700">
                     <input type="checkbox" checked={createForm.scopes.includes(opt.value)} onChange={() => toggleScope(opt.value)} className="rounded border-slate-300 text-cyan-600 focus:ring-cyan-500" />
@@ -737,10 +854,10 @@ const OpenPlatformPage: React.FC<OpenPlatformPageProps> = ({ language, showToast
             <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50/80 px-3.5 py-2.5 text-xs text-amber-800">
               {isZh ? '此 API Key 仅展示一次，关闭后系统无法再次查看明文。请立即复制并妥善保存。' : 'This API Key is shown only once and cannot be retrieved again after closing. Copy and store it securely now.'}
             </div>
-            <div className="mt-3 flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-900 px-3.5 py-3">
+            <div className="mt-3 flex flex-col items-stretch gap-2 rounded-xl border border-slate-200 bg-slate-900 px-3.5 py-3 sm:flex-row sm:items-center">
               <code className="flex-1 break-all font-mono text-xs text-emerald-300" data-testid="one-time-api-key">{oneTimeKeyDialog.apiKey}</code>
               <button type="button" onClick={() => void handleCopyText(oneTimeKeyDialog.apiKey, () => setCopiedKey(true))}
-                className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-slate-800 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-700">
+                className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-1 rounded-lg bg-slate-800 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-700 sm:min-h-0">
                 {copiedKey ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
                 {copiedKey ? (isZh ? '已复制' : 'Copied') : isZh ? '复制密钥' : 'Copy Key'}
               </button>

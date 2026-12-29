@@ -11,6 +11,8 @@ import { deviceCategoryLabel, deviceRoleLabel } from '../../domain/deviceLabels'
 
 import { TableActionCell, TableActionHeader } from '../ui/TableActionColumn';
 import { DEFAULT_COLUMNS, rackDisplayName, type ColumnVisibility } from './deviceColumns';
+import { useIsMobile } from '../../hooks/useIsMobile';
+import { MobileCard, MobileCardField, MobileCardList } from '../ui/MobileCardList';
 export { DEFAULT_COLUMNS } from './deviceColumns';
 export type { ColumnKey, ColumnVisibility } from './deviceColumns';
 /* ─── Helpers ─── */
@@ -105,6 +107,7 @@ const DeviceTable: React.FC<DeviceTableProps> = ({
 }) => {
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
   const zh = language === 'zh';
+  const isMobile = useIsMobile();
   const toggleExpand = useCallback((id: string) => { setExpandedIds(prev => { const next = new Set(prev); next.has(id) ? next.delete(id) : next.add(id); return next; }); }, []);
   const allChecked = rows.length > 0 && rows.every(d => selectedIds.includes(d.id));
   const someChecked = selectedIds.length > 0 && !allChecked;
@@ -122,6 +125,159 @@ const DeviceTable: React.FC<DeviceTableProps> = ({
   const hasExportableColumns = Object.entries(columns).some(([key, visible]) => key !== 'actions' && visible);
   const compactActions = hideHeaderExport && !onEdit && !onDelete;
   const actionMinWidth = compactActions ? 'min-w-[104px]' : hideHeaderExport ? 'min-w-[144px]' : 'min-w-[172px]';
+  if (isMobile) {
+    return (
+      <div className="p-3 space-y-2.5">
+        {loading && rows.length === 0 ? (
+          <div className="py-12 text-center">
+            <div className="mb-2 inline-block h-5 w-5 animate-spin rounded-full border-2 border-[#00bceb]/30 border-t-[#00bceb]" />
+            <p className="text-sm text-gray-400 dark:text-zinc-500">{zh ? '加载中…' : 'Loading devices...'}</p>
+          </div>
+        ) : rows.length === 0 ? (
+          <div className="py-12 text-center">
+            <WifiOff size={28} className="mx-auto mb-2 text-gray-300 dark:text-zinc-600" />
+            <p className="text-sm text-gray-400 dark:text-zinc-500">{zh ? '没有匹配的设备' : 'No devices found for current filters.'}</p>
+          </div>
+        ) : (
+          <>
+            <div className="flex items-center justify-between px-1 text-xs text-gray-500 dark:text-zinc-400">
+              <label className="flex min-h-9 cursor-pointer items-center gap-2">
+                <input
+                  type="checkbox"
+                  title={zh ? '选择全部' : 'Select all'}
+                  className="h-4 w-4 rounded border-black/20 text-[#00bceb] focus:ring-[#00bceb] dark:border-white/20"
+                  checked={allChecked}
+                  ref={(el) => { if (el) el.indeterminate = someChecked; }}
+                  onChange={e => handleSelectAll(e.target.checked)}
+                />
+                <span>{zh ? '全选本页' : 'Select page'}</span>
+              </label>
+              <span className="font-mono tabular-nums">{rows.length}</span>
+            </div>
+            <MobileCardList>
+              {rows.map(device => {
+                const selected = selectedIds.includes(device.id);
+                const expanded = expandedIds.has(device.id);
+                const testing = connectionTestingDeviceId === device.id;
+                const assetMetadata = device as Device & { asset_vendor?: string; asset_model?: string };
+                const hardwareModel = String(device.model || assetMetadata.asset_model || '').trim();
+                const vendorName = device.vendor || assetMetadata.asset_vendor || vendorOf(device.platform);
+                const availability = availabilityOf(device);
+                const statusConfig = availability === 'unknown' ? UNKNOWN_AVAILABILITY_CFG : STATUS_CFG[availability];
+                const healthConfig = HEALTH_CFG[device.health_status || 'unknown'] || HEALTH_CFG.unknown;
+                const lifecycleConfig = LIFECYCLE_CFG[device.lifecycle_status || 'staging'] || LIFECYCLE_CFG.staging;
+                const siteLabel = device.site_name || device.site_code || device.datacenter || device.site || '—';
+                const rackLabel = [rackDisplayName(device), device.rack_unit].filter(v => v && v !== '—').join(' · ');
+                const alertCount = device.open_alert_count === undefined || device.open_alert_count === null ? null : Number(device.open_alert_count);
+                const safeAlertCount = alertCount !== null && Number.isFinite(alertCount) ? Math.max(0, alertCount) : null;
+                const connectionCheck = deviceConnectionChecks[device.id];
+                const checkConfig = connectionCheck ? (CHECK_BADGE[connectionCheck.status] || CHECK_BADGE.fail) : null;
+                return (
+                  <MobileCard
+                    key={device.id}
+                    onClick={() => onShowDetails(device)}
+                    className={selected ? 'border-[#00bceb]/50 ring-2 ring-[#00bceb]/20' : ''}
+                    title={
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          title={`Select ${device.hostname || device.ip_address}`}
+                          className="h-4 w-4 shrink-0 rounded border-black/20 text-[#00bceb] focus:ring-[#00bceb] dark:border-white/20"
+                          checked={selected}
+                          onClick={e => e.stopPropagation()}
+                          onChange={e => {
+                            if (e.target.checked) onSelectChange(prev => [...prev, device.id]);
+                            else onSelectChange(prev => prev.filter(id => id !== device.id));
+                          }}
+                        />
+                        <span className="min-w-0 truncate">{device.hostname || (zh ? '未知' : 'Unknown')}</span>
+                      </div>
+                    }
+                    subtitle={<span className="font-mono">{device.ip_address || '—'}</span>}
+                    badge={
+                      <span className={`inline-flex items-center gap-1.5 text-[11px] font-semibold ${statusConfig.text}`}>
+                        <span className={`h-1.5 w-1.5 rounded-full ${statusConfig.dot}`} />
+                        {zh ? statusConfig.labelZh : statusConfig.labelEn}
+                      </span>
+                    }
+                    actions={
+                      <div className="flex w-full items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => toggleExpand(device.id)}
+                          aria-expanded={expanded}
+                          className="inline-flex min-h-9 items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-gray-500 hover:bg-black/5 dark:text-zinc-400 dark:hover:bg-white/5"
+                        >
+                          <ChevronRight size={13} className={`transition-transform duration-200 ${expanded ? 'rotate-90' : ''}`} />
+                          {expanded ? (zh ? '收起' : 'Hide') : (zh ? '详情' : 'More')}
+                        </button>
+                        <ActionIconGroup label={zh ? '设备操作' : 'Device actions'}>
+                          <ActionIconButton icon={Terminal} label={zh ? '管理 / 配置' : 'Manage / Config'} variant="accent" onClick={() => onManage(device)} />
+                          <ActionIconButton
+                            icon={Activity}
+                            label={zh ? '连通性检测' : 'Check connectivity'}
+                            variant="accent"
+                            onClick={() => onTestConnection(device, 'quick')}
+                            iconClassName={testing ? 'animate-pulse' : undefined}
+                          />
+                          {onEdit && <ActionIconButton icon={Pencil} label={zh ? '编辑' : 'Edit'} onClick={() => onEdit(device)} />}
+                          {onDelete && <ActionIconButton icon={Trash2} label={zh ? '删除' : 'Delete'} variant="danger" onClick={() => onDelete(device.id)} />}
+                        </ActionIconGroup>
+                      </div>
+                    }
+                  >
+                    {device.asset_tag && <MobileCardField label={zh ? '资产编号' : 'Asset tag'} value={<span className="font-mono">{device.asset_tag}</span>} />}
+                    <MobileCardField label={zh ? '角色' : 'Role'} value={deviceRoleLabel(device.role, zh ? 'zh' : 'en')} />
+                    <MobileCardField label={zh ? '厂商 / 型号' : 'Vendor / Model'} value={`${vendorName} · ${hardwareModel || (zh ? '待核验' : 'Unverified')}`} />
+                    <MobileCardField label={zh ? '站点' : 'Site'} value={rackLabel ? `${siteLabel} (${rackLabel})` : siteLabel} />
+                    <MobileCardField
+                      label={zh ? '健康 / 告警' : 'Health / Alerts'}
+                      value={
+                        <span className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                          <span className={healthConfig.text}>{zh ? healthConfig.labelZh : healthConfig.labelEn}</span>
+                          {safeAlertCount !== null && <span>· {safeAlertCount}{zh ? ' 告警' : ' alerts'}</span>}
+                        </span>
+                      }
+                    />
+                    <MobileCardField label={zh ? '生命周期' : 'Lifecycle'} value={<span className={lifecycleConfig.text}>{zh ? lifecycleConfig.labelZh : lifecycleConfig.labelEn}</span>} />
+                    {checkConfig && (
+                      <MobileCardField
+                        label={zh ? '连通性检查' : 'Connectivity'}
+                        value={<span className={`inline-flex rounded border px-1.5 py-0.5 text-[10px] font-bold ${checkConfig.cls}`}>{zh ? checkConfig.zh : checkConfig.en}</span>}
+                      />
+                    )}
+                    {(device.tags || []).length > 0 && (
+                      <MobileCardField
+                        label={zh ? '标签' : 'Tags'}
+                        value={
+                          <span className="inline-flex flex-wrap justify-end gap-1">
+                            {(device.tags || []).slice(0, 3).map(tag => (
+                              <span
+                                key={tag.id}
+                                className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold"
+                                style={{ color: tag.color || '#2563eb', backgroundColor: `${tag.color || '#2563eb'}15` }}
+                              >
+                                {zh ? (tag.label_zh || tag.label) : tag.label}
+                              </span>
+                            ))}
+                          </span>
+                        }
+                      />
+                    )}
+                    {expanded && (
+                      <div className="mt-2 -mx-1 overflow-hidden rounded-lg border border-black/5 dark:border-white/10" onClick={e => e.stopPropagation()}>
+                        <DeviceRowExpand device={device} language={language} deviceConnectionChecks={deviceConnectionChecks} />
+                      </div>
+                    )}
+                  </MobileCard>
+                );
+              })}
+            </MobileCardList>
+          </>
+        )}
+      </div>
+    );
+  }
   return (
     <div className="overflow-x-auto">
       <DataTable unstyled exportConfig={hideHeaderExport || !exportData ? undefined : { filename: 'devices', language: zh ? 'zh' : 'en', disabled: exportDisabled || loading || !hasExportableColumns, exportData }} className="nx-data-table w-full min-w-[1260px] text-left">

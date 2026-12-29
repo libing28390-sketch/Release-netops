@@ -8,13 +8,16 @@ import {
   FileSpreadsheet, Radio, ShieldCheck,
 } from 'lucide-react';
 import PageHero from '../components/PageHero';
+import Pagination from '../components/Pagination';
 import CmdbInterfaceCollectionProgress from '../components/CmdbInterfaceCollectionProgress';
 import { ActionButton, ActionIconButton, ActionIconGroup } from '../components/ui/ActionIconButton';
+import { MobileCard, MobileCardField, MobileCardList } from '../components/ui/MobileCardList';
 import { TableExportMenu } from '../components/ui/TableExportMenu';
 import { PasswordInputField } from '../components/ui/PasswordInputField';
 import { VirtualDataTable, type VirtualColumnDef } from '../components/ui/VirtualDataTable';
 import { CrudModal } from '../components/ui/CrudModal';
 import { SchemaForm, type FieldSpec } from '../components/ui/SchemaForm';
+import { useIsMobile } from '../hooks/useIsMobile';
 import { useJobPolling } from '../hooks/useJobPolling';
 import { useCredentialSecretReveal } from '../hooks/useCredentialSecretReveal';
 import { apiRequest, authHeaders as httpAuthHeaders } from '../api/http';
@@ -471,6 +474,7 @@ const endpointFor = (key: EntityKey, id?: string) => {
 
 const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser }) => {
   const zh = language !== 'en', lang = zh ? 'zh' : 'en';
+  const isMobile = useIsMobile();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const exportTableRef = useRef<HTMLTableElement>(null);
@@ -1583,27 +1587,27 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
           </div>
         ) : undefined}
         extras={tab === 'credentials' ? undefined : (
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2">
+          <div className="flex w-full flex-wrap items-center justify-between gap-2.5 sm:gap-3">
+            <div className="flex max-w-full flex-wrap items-center gap-2">
               {(tab === 'vlans' || tab === 'vlan-business') && (
-                <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5" role="tablist" aria-label={zh ? 'VLAN 视图' : 'VLAN views'}>
+                <div className="inline-flex max-w-full overflow-x-auto rounded-lg border border-slate-200 bg-slate-50 p-0.5" role="tablist" aria-label={zh ? 'VLAN 视图' : 'VLAN views'}>
                   {([['vlans', zh ? 'VLAN 台账' : 'VLANs'], ['vlan-business', zh ? '业务归属绑定' : 'Business Bindings']] as const).map(([key, label]) => (
-                    <button key={key} type="button" role="tab" aria-selected={tab === key} onClick={() => switchSubTab(key)} className={`rounded-md px-3 py-1.5 text-xs font-semibold transition ${tab === key ? 'bg-white text-cyan-700 shadow-sm' : 'text-slate-500 hover:text-slate-800'}`}>{label}</button>
+                    <button key={key} type="button" role="tab" aria-selected={tab === key} onClick={() => switchSubTab(key)} className={`whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-semibold transition ${tab === key ? 'bg-white text-cyan-700 shadow-sm' : 'text-slate-500 hover:text-slate-800'}`}>{label}</button>
                   ))}
                 </div>
               )}
               {(tab === 'interfaces' || tab === 'vrfs') && (
-                <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5" role="tablist" aria-label={zh ? '接口与 VRF 视图' : 'Interface and VRF views'}>
+                <div className="inline-flex max-w-full overflow-x-auto rounded-lg border border-slate-200 bg-slate-50 p-0.5" role="tablist" aria-label={zh ? '接口与 VRF 视图' : 'Interface and VRF views'}>
                   {([['interfaces', zh ? '接口台账' : 'Interfaces'], ['vrfs', zh ? 'VRF 管理' : 'VRFs']] as const).map(([key, label]) => (
-                    <button key={key} type="button" role="tab" aria-selected={tab === key} onClick={() => switchSubTab(key)} className={`rounded-md px-3 py-1.5 text-xs font-semibold transition ${tab === key ? 'bg-white text-cyan-700 shadow-sm' : 'text-slate-500 hover:text-slate-800'}`}>{label}</button>
+                    <button key={key} type="button" role="tab" aria-selected={tab === key} onClick={() => switchSubTab(key)} className={`whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-semibold transition ${tab === key ? 'bg-white text-cyan-700 shadow-sm' : 'text-slate-500 hover:text-slate-800'}`}>{label}</button>
                   ))}
                 </div>
               )}
-              {!isReadOnlyTab && canWrite && <button onClick={openCreate} className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-md bg-blue-600 px-4 text-sm font-medium text-white hover:bg-blue-700"><Plus size={14} />{zh ? '新建' : 'New'}</button>}
+              {!isReadOnlyTab && canWrite && <button onClick={openCreate} className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-md bg-blue-600 px-4 text-sm font-medium text-white hover:bg-blue-700 sm:h-9"><Plus size={14} />{zh ? '新建' : 'New'}</button>}
             </div>
-            <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
-              {tab === 'interfaces' && canWrite && <button onClick={() => void triggerInterfaceSync()} disabled={interfaceSyncing} className="inline-flex h-9 items-center gap-1.5 rounded-md border border-blue-200 bg-white px-3 text-sm font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-50"><RefreshCw size={14} className={interfaceSyncing ? 'animate-spin' : ''} />{zh ? '立即采集接口' : 'Collect Interfaces'}</button>}
-              {tab === 'vrfs' && !isReadOnlyTab && canWrite && <button onClick={() => void triggerVrfSync()} disabled={vrfSyncing} className="inline-flex h-9 items-center gap-1.5 rounded-md border border-blue-200 bg-white px-3 text-sm font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-50"><RefreshCw size={14} className={vrfSyncing ? 'animate-spin' : ''} />{zh ? '自动采集 VRF' : 'Auto-Discover VRFs'}</button>}
+            <div className="flex w-full flex-wrap items-center justify-start gap-2 sm:ml-auto sm:w-auto sm:justify-end">
+              {tab === 'interfaces' && canWrite && <button onClick={() => void triggerInterfaceSync()} disabled={interfaceSyncing} className="inline-flex h-10 items-center gap-1.5 rounded-md border border-blue-200 bg-white px-3 text-sm font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-50 sm:h-9"><RefreshCw size={14} className={interfaceSyncing ? 'animate-spin' : ''} />{zh ? '立即采集接口' : 'Collect Interfaces'}</button>}
+              {tab === 'vrfs' && !isReadOnlyTab && canWrite && <button onClick={() => void triggerVrfSync()} disabled={vrfSyncing} className="inline-flex h-10 items-center gap-1.5 rounded-md border border-blue-200 bg-white px-3 text-sm font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-50 sm:h-9"><RefreshCw size={14} className={vrfSyncing ? 'animate-spin' : ''} />{zh ? '自动采集 VRF' : 'Auto-Discover VRFs'}</button>}
               {tab === 'sites' && canWrite && (
                 <>
                   <input ref={siteImportInputRef} type="file" accept=".xlsx,.xls,.csv" className="hidden" onChange={e => void handleSiteImportFile(e.target.files?.[0])} />
@@ -1616,24 +1620,24 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
               {tab !== 'interfaces' && (
                 <>
                   {tab === 'vlans' && (
-                    <select value={vlanStatusFilter} onChange={e => { setVlanStatusFilter(e.target.value); setPage(1); }} className="h-9 rounded-md border border-slate-200 bg-white px-3 text-sm text-slate-600">
+                    <select value={vlanStatusFilter} onChange={e => { setVlanStatusFilter(e.target.value); setPage(1); }} className="h-10 min-w-0 flex-1 rounded-md border border-slate-200 bg-white px-3 text-sm text-slate-600 sm:h-9 sm:flex-none">
                       <option value="all">{zh ? '所有状态' : 'All Status'}</option><option value="active">{zh ? '使用中' : 'Active'}</option>
                       <option value="reserved">{zh ? '已保留' : 'Reserved'}</option><option value="deprecated">{zh ? '已弃用' : 'Deprecated'}</option>
                     </select>
                   )}
                   {tab === 'vlan-business' && (
-                    <select value={vlanBusinessStatusFilter} onChange={e => { setVlanBusinessStatusFilter(e.target.value); setPage(1); }} aria-label={zh ? '业务绑定状态' : 'Binding status'} className="h-9 rounded-md border border-slate-200 bg-white px-3 text-sm text-slate-600">
+                    <select value={vlanBusinessStatusFilter} onChange={e => { setVlanBusinessStatusFilter(e.target.value); setPage(1); }} aria-label={zh ? '业务绑定状态' : 'Binding status'} className="h-10 min-w-0 flex-1 rounded-md border border-slate-200 bg-white px-3 text-sm text-slate-600 sm:h-9 sm:flex-none">
                       <option value="">{zh ? '所有状态' : 'All Status'}</option><option value="active">{zh ? '启用' : 'Active'}</option>
                       <option value="planned">{zh ? '规划中' : 'Planned'}</option><option value="retired">{zh ? '已停用' : 'Retired'}</option>
                     </select>
                   )}
-                  <div className="flex items-center gap-2">
-                    <div className="relative">
+                  <div className="flex w-full min-w-0 items-center gap-2 sm:w-auto">
+                    <div className="relative min-w-0 flex-1 sm:flex-none">
                       <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                      <input type="text" value={tab === 'vlans' ? vlanSearchInput : search} onChange={e => (tab === 'vlans' ? setVlanSearchInput(e.target.value) : setSearch(e.target.value))} onKeyDown={e => { if (e.key === 'Enter' && serverPaginatedTab) applySearch(); }} placeholder={tab === 'vlans' ? (zh ? '搜索 VLAN ID 或名称...' : 'Search VLAN ID or name...') : tab === 'vlan-business' ? (zh ? '搜索业务、部门、负责人或 VLAN ID...' : 'Search business, department, owner or VLAN ID...') : (zh ? '搜索当前列表...' : 'Search current list...')} aria-label={tab === 'vlans' ? (zh ? '搜索 VLAN ID 或名称' : 'Search VLAN ID or name') : tab === 'vlan-business' ? (zh ? '搜索业务绑定' : 'Search VLAN business bindings') : (zh ? '搜索当前列表' : 'Search current list')} className="h-9 w-64 rounded-md border border-slate-200 bg-white py-2 pl-10 pr-9 text-sm outline-none focus:border-blue-500" />
+                      <input type="text" value={tab === 'vlans' ? vlanSearchInput : search} onChange={e => (tab === 'vlans' ? setVlanSearchInput(e.target.value) : setSearch(e.target.value))} onKeyDown={e => { if (e.key === 'Enter' && serverPaginatedTab) applySearch(); }} placeholder={tab === 'vlans' ? (zh ? '搜索 VLAN ID 或名称...' : 'Search VLAN ID or name...') : tab === 'vlan-business' ? (zh ? '搜索业务、部门、负责人或 VLAN ID...' : 'Search business, department, owner or VLAN ID...') : (zh ? '搜索当前列表...' : 'Search current list...')} aria-label={tab === 'vlans' ? (zh ? '搜索 VLAN ID 或名称' : 'Search VLAN ID or name') : tab === 'vlan-business' ? (zh ? '搜索业务绑定' : 'Search VLAN business bindings') : (zh ? '搜索当前列表' : 'Search current list')} className="h-10 w-full min-w-0 rounded-md border border-slate-200 bg-white py-2 pl-10 pr-9 text-sm outline-none focus:border-blue-500 sm:h-9 sm:w-64" />
                       {(tab === 'vlans' ? vlanSearchInput : search) && <button type="button" onClick={() => { if (tab === 'vlans') { setVlanSearchInput(''); setVlanSearchQuery(''); } else { setSearch(''); if (serverPaginatedTab) setServerSearchQuery(''); } setPage(1); }} aria-label={zh ? '清除搜索' : 'Clear search'} className="search-clear-button absolute right-3 top-1/2 -translate-y-1/2"><X size={14} /></button>}
                     </div>
-                    {serverPaginatedTab && <button type="button" onClick={applySearch} className="inline-flex h-9 items-center gap-1.5 rounded-md border border-blue-200 bg-white px-3 text-sm font-medium text-blue-700 hover:bg-blue-50"><Search size={14} />{zh ? '搜索' : 'Search'}</button>}
+                    {serverPaginatedTab && <button type="button" onClick={applySearch} className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-md border border-blue-200 bg-white px-3 text-sm font-medium text-blue-700 hover:bg-blue-50 sm:h-9"><Search size={14} />{zh ? '搜索' : 'Search'}</button>}
                   </div>
                 </>
               )}
@@ -1641,7 +1645,7 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
           </div>
         )}
       />
-      <div className="min-h-0 min-w-0 flex-1 overflow-auto px-6 py-5" style={{ background: 'rgba(248, 250, 252, 0.5)' }}>
+      <div className="min-h-0 min-w-0 flex-1 overflow-auto px-3 pt-3 pb-[calc(0.75rem+var(--safe-bottom))] sm:px-6 sm:py-5" style={{ background: 'rgba(248, 250, 252, 0.5)' }}>
         {error && <div role="alert" className="mb-4 flex items-center gap-2 rounded-2xl border border-rose-200/60 bg-rose-50/70 px-4 py-3 text-sm text-rose-600"><ShieldAlert size={16} /><span className="flex-1">{error}</span><button type="button" onClick={() => setError('')} aria-label={zh ? '关闭错误' : 'Dismiss error'}><X size={15} /></button></div>}
         {notice && <div className="mb-4 flex items-center gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700"><Check size={16} /><span className="flex-1">{notice}</span><button type="button" onClick={() => setNotice('')} aria-label={zh ? '关闭提示' : 'Dismiss notification'}><X size={16} /></button></div>}
         {(tab === 'interfaces' || tab === 'devices') && (interfaceJobStatus?.job_id || interfaceJobSummary?.job_id || interfaceSyncing) && (
@@ -1674,26 +1678,27 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
           );
         })()}
         {tab === 'interfaces' && (
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-black/5 bg-white px-4 py-2.5 shadow-sm dark:bg-slate-900">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-black/5 bg-white px-3.5 py-2.5 shadow-sm dark:bg-slate-900 sm:gap-3 sm:px-4">
             <span className="text-xs font-medium text-slate-500" aria-live="polite">{zh ? `共 ${interfaceStats.total} 个接口` : `${interfaceStats.total} interfaces`}</span>
-            <div className="flex items-center gap-2">
-              <div className="relative">
+            <div className="flex w-full min-w-0 items-center gap-2 sm:w-auto">
+              <div className="relative min-w-0 flex-1 sm:flex-none">
                 <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-                <input id="cmdb-interface-search" type="text" value={interfaceSearchInput} placeholder={zh ? '搜索设备、接口或 IP' : 'Search device, interface or IP'} aria-label={zh ? '搜索接口' : 'Search interfaces'} onChange={e => setInterfaceSearchInput(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); applyInterfaceSearch(); } }} className="w-56 rounded-xl border border-slate-200 bg-slate-50 py-1.5 pl-9 pr-8 text-xs text-slate-700 outline-none focus:border-cyan-400" />
+                <input id="cmdb-interface-search" type="text" value={interfaceSearchInput} placeholder={zh ? '搜索设备、接口或 IP' : 'Search device, interface or IP'} aria-label={zh ? '搜索接口' : 'Search interfaces'} onChange={e => setInterfaceSearchInput(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); applyInterfaceSearch(); } }} className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50 py-1.5 pl-9 pr-8 text-xs text-slate-700 outline-none focus:border-cyan-400 sm:h-auto sm:w-56" />
                 {interfaceSearchInput && <button type="button" onClick={() => { setInterfaceSearchInput(''); setInterfaceSearchQuery(''); setInterfacePage(1); }} aria-label={zh ? '清除接口搜索' : 'Clear interface search'} className="search-clear-button absolute right-2 top-1/2 -translate-y-1/2"><X size={13} /></button>}
               </div>
+              {isMobile && <TableExportMenu filename={`cmdb-${tab}`} language={lang} disabled={loading} exportData={buildManagementExport} />}
             </div>
           </div>
         )}
         {tab === 'vlans' ? (
           <section className="min-w-0 rounded-2xl border border-slate-200/80 bg-white/95 shadow-sm dark:border-slate-800 dark:bg-slate-900/95">
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-black/5 px-4 py-3">
-              <div className="flex flex-wrap items-center gap-2">
-                <select value={vlanSiteFilter} onChange={e => { setVlanSiteFilter(e.target.value); setPage(1); }} aria-label={zh ? '按站点筛选' : 'Filter by site'} className="h-9 rounded-md border border-slate-200 bg-white px-3 text-sm text-slate-600">
+            <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-black/5 px-3.5 py-3 sm:gap-3 sm:px-4">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <select value={vlanSiteFilter} onChange={e => { setVlanSiteFilter(e.target.value); setPage(1); }} aria-label={zh ? '按站点筛选' : 'Filter by site'} className="h-10 min-w-0 rounded-md border border-slate-200 bg-white px-3 text-sm text-slate-600 sm:h-9">
                   <option value="">{zh ? '全部站点' : 'All sites'}</option>
                   {sites.map(s => <option key={s.id} value={s.id}>{s.site_name || s.site_code || s.id}</option>)}
                 </select>
-                {vlanSiteFilter && <button type="button" onClick={() => { setVlanSiteFilter(''); setPage(1); }} className="inline-flex h-9 items-center gap-1 rounded-md border border-cyan-200 bg-cyan-50 px-2.5 text-xs font-semibold text-cyan-700"><X size={12} />{zh ? '清除筛选' : 'Clear filter'}</button>}
+                {vlanSiteFilter && <button type="button" onClick={() => { setVlanSiteFilter(''); setPage(1); }} className="inline-flex h-10 items-center gap-1 rounded-md border border-cyan-200 bg-cyan-50 px-2.5 text-xs font-semibold text-cyan-700 sm:h-9"><X size={12} />{zh ? '清除筛选' : 'Clear filter'}</button>}
               </div>
               <div className="flex items-center gap-2">
                 <span className="text-xs text-slate-400">{vlanListMeta.total} {zh ? '条' : 'records'}</span>
@@ -1701,30 +1706,135 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
                 <TableExportMenu tableRef={exportTableRef} filename="cmdb-vlan-inventory" language={lang} disabled={loading} exportData={async () => buildCmdbVlanExportData(await fetchAllPaginatedItems<any>('/api/cmdb/vlans', buildVlanQueryParams(vlanSearchQuery.trim(), { include_details: 'true' }), 100), zh)} />
               </div>
             </div>
-            <VirtualDataTable rows={vlanFilteredRows} columns={vlanColumns} getRowKey={(r, i) => `${r.device_id || r.device_hostname || r.site_id || 'd'}-${r.vlan_id}-${r.id || i}`} language={lang} loading={false} emptyTitle={loading ? (zh ? '正在加载 VLAN 资产数据...' : 'Loading VLAN data...') : (zh ? '没有匹配的 VLAN 记录' : 'No matching VLAN records found')} pagination={{ currentPage: page, totalItems: vlanListMeta.total, itemsPerPage: pageSize, onPageChange: setPage, onItemsPerPageChange: s => { setPageSize(s); setPage(1); }, alwaysVisible: true, compactWhenSinglePage: true }} />
+            {isMobile ? (
+              <>
+                <div className="p-3">
+                  {loading ? (
+                    <div className="py-12 text-center text-xs text-slate-400">{zh ? '正在加载 VLAN 资产数据...' : 'Loading VLAN data...'}</div>
+                  ) : vlanFilteredRows.length === 0 ? (
+                    <div className="py-12 text-center text-xs text-slate-400">{zh ? '没有匹配的 VLAN 记录' : 'No matching VLAN records found'}</div>
+                  ) : (
+                    <MobileCardList>
+                      {vlanFilteredRows.map((r, i) => {
+                        const s = String(r.status || '').trim();
+                        const statusLabel = zh ? ({ active: '启用', reserved: '预留', deprecated: '已弃用' }[s] || s) : ({ active: 'Active', reserved: 'Reserved', deprecated: 'Deprecated' }[s] || s);
+                        const siteDev = [r.site_name, r.device_hostname || r.device_ip].filter(Boolean).join(' · ');
+                        const prefixes = splitVlanValues(r.prefixes).join(' · ');
+                        return (
+                          <MobileCard
+                            key={`${r.device_id || r.device_hostname || r.site_id || 'd'}-${r.vlan_id}-${r.id || i}`}
+                            title={<span className="break-words"><span className="mr-1.5 font-mono text-cyan-700">VLAN {String(r.vlan_id ?? '—')}</span>{String(r.name || '')}</span>}
+                            subtitle={siteDev || '—'}
+                            badge={statusLabel ? <span className="inline-flex rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-semibold text-slate-600">{statusLabel}</span> : undefined}
+                            actions={(
+                              <>
+                                <button type="button" onClick={() => void loadVlanDetails(r)} className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-cyan-200 bg-cyan-50 px-3 text-xs font-semibold text-cyan-700"><Eye size={13} />{zh ? '查看明细' : 'View details'}</button>
+                                {!isReadOnlyTab && !r.cmdb_observed_only && canWrite && <button type="button" onClick={() => openEdit(r)} className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700"><Pencil size={13} />{zh ? '编辑' : 'Edit'}</button>}
+                                {!isReadOnlyTab && !r.cmdb_observed_only && canDelete && <button type="button" onClick={() => { setConfirmDelete(r); setSiteReplacementId(''); setDeleteError(''); }} className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-3 text-xs font-semibold text-rose-700"><Trash2 size={13} />{zh ? '删除' : 'Delete'}</button>}
+                              </>
+                            )}
+                          >
+                            <MobileCardField label={zh ? '网段' : 'Prefixes'} value={prefixes || '—'} />
+                            {r.gateway && <MobileCardField label={zh ? '网关' : 'Gateway'} value={<span className="font-mono">{String(r.gateway)}</span>} />}
+                            <MobileCardField label="VRF" value={String(r.vrf_name || '—')} />
+                          </MobileCard>
+                        );
+                      })}
+                    </MobileCardList>
+                  )}
+                </div>
+                <Pagination currentPage={page} totalItems={vlanListMeta.total} itemsPerPage={pageSize} onPageChange={setPage} onItemsPerPageChange={s => { setPageSize(s); setPage(1); }} language={lang} alwaysVisible compactWhenSinglePage />
+              </>
+            ) : (
+              <VirtualDataTable rows={vlanFilteredRows} columns={vlanColumns} getRowKey={(r, i) => `${r.device_id || r.device_hostname || r.site_id || 'd'}-${r.vlan_id}-${r.id || i}`} language={lang} loading={false} emptyTitle={loading ? (zh ? '正在加载 VLAN 资产数据...' : 'Loading VLAN data...') : (zh ? '没有匹配的 VLAN 记录' : 'No matching VLAN records found')} pagination={{ currentPage: page, totalItems: vlanListMeta.total, itemsPerPage: pageSize, onPageChange: setPage, onItemsPerPageChange: s => { setPageSize(s); setPage(1); }, alwaysVisible: true, compactWhenSinglePage: true }} />
+            )}
           </section>
         ) : (
           <div className="w-full space-y-4">
             {tab === 'credentials' && (
               <>
-                <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+                <div className="grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-4">
                   {([['all', zh ? '全部凭据' : 'All Credentials', credentialStats.total, ShieldCheck], ['ssh', zh ? 'SSH 登录凭据' : 'SSH Login', credentialStats.ssh, KeyRound], ['snmp', zh ? 'SNMP 采集凭据' : 'SNMP Collection', credentialStats.snmp, Radio], ['unbound', zh ? '未绑定闲置' : 'Unbound / Idle', credentialStats.unbound, Server]] as const).map(([key, label, value, Icon]) => (
-                    <button key={key} type="button" onClick={() => { setCredentialFilter(p => (p === key && key !== 'all' ? 'all' : key)); setPage(1); }} className={`flex items-center justify-between rounded-2xl border p-3.5 text-left transition-all ${credentialFilter === key ? 'border-blue-500/70 bg-blue-50/60 ring-2 ring-blue-500/15' : 'border-slate-200/80 bg-white hover:border-slate-300'}`}>
-                      <div><div className="text-xs font-medium text-slate-500">{label}</div><div className="mt-1 text-2xl font-bold tabular-nums text-slate-900">{value}</div></div>
-                      <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-100 text-blue-600"><Icon size={16} /></div>
+                    <button key={key} type="button" onClick={() => { setCredentialFilter(p => (p === key && key !== 'all' ? 'all' : key)); setPage(1); }} className={`flex min-w-0 items-center justify-between gap-2 rounded-2xl border p-3 text-left transition-all sm:p-3.5 ${credentialFilter === key ? 'border-blue-500/70 bg-blue-50/60 ring-2 ring-blue-500/15' : 'border-slate-200/80 bg-white hover:border-slate-300'}`}>
+                      <div className="min-w-0"><div className="truncate text-xs font-medium text-slate-500">{label}</div><div className="mt-1 text-2xl font-bold tabular-nums text-slate-900">{value}</div></div>
+                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-blue-600"><Icon size={16} /></div>
                     </button>
                   ))}
                 </div>
-                <div className="flex items-center justify-between gap-3">
-                  <div className="relative w-72 max-w-full">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="relative w-full max-w-full sm:w-72">
                     <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-                    <input type="text" value={search} onChange={e => { setSearch(e.target.value); setPage(1); }} placeholder={zh ? '搜索凭据名称、用户名或角色…' : 'Search credential name, username or role…'} aria-label={zh ? '搜索凭据名称、用户名或角色' : 'Search credential name, username or role'} className="h-9 w-full rounded-lg border border-slate-200 bg-white pl-9 pr-8 text-xs text-slate-700 outline-none focus:border-blue-500" />
+                    <input type="text" value={search} onChange={e => { setSearch(e.target.value); setPage(1); }} placeholder={zh ? '搜索凭据名称、用户名或角色…' : 'Search credential name, username or role…'} aria-label={zh ? '搜索凭据名称、用户名或角色' : 'Search credential name, username or role'} className="h-10 w-full rounded-lg border border-slate-200 bg-white pl-9 pr-8 text-xs text-slate-700 outline-none focus:border-blue-500 sm:h-9" />
                     {search && <button type="button" onClick={() => { setSearch(''); setPage(1); }} aria-label={zh ? '清除搜索' : 'Clear search'} className="search-clear-button absolute right-2.5 top-1/2 -translate-y-1/2"><X size={13} /></button>}
                   </div>
                 </div>
               </>
             )}
-            <VirtualDataTable rows={visibleRows} columns={genericColumns} getRowKey={(r, i) => r.id ?? i} language={lang} loading={loading} emptyTitle={zh ? '无匹配的数据记录' : 'No matching records found'} pagination={{ currentPage: tab === 'interfaces' ? interfacePage : page, totalItems: tab === 'interfaces' ? interfaceListMeta.total : totalForTab, itemsPerPage: tab === 'interfaces' ? interfacePageSize : pageSize, onPageChange: tab === 'interfaces' ? setInterfacePage : setPage, onItemsPerPageChange: s => { if (tab === 'interfaces') { setInterfacePageSize(s); setInterfacePage(1); } else { setPageSize(s); setPage(1); } }, itemLabel: tab === 'interfaces' ? (zh ? '个接口' : 'interfaces') : undefined, pageUnitLabel: tab === 'interfaces' ? (zh ? '接口/页' : 'interfaces/page') : undefined, alwaysVisible: true, compactWhenSinglePage: true }} />
+            {isMobile ? (
+              <div className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white/95 shadow-sm dark:border-slate-800 dark:bg-slate-900/95">
+                {tab !== 'credentials' && tab !== 'interfaces' && (
+                  <div className="flex items-center justify-between border-b border-slate-100 px-3.5 py-2 text-xs text-slate-500">
+                    <span>{zh ? `共 ${totalForTab} 条` : `${totalForTab} items`}</span>
+                    <TableExportMenu filename={`cmdb-${tab}`} language={lang} disabled={loading} exportData={buildManagementExport} />
+                  </div>
+                )}
+                <div className="p-3">
+                  {loading ? (
+                    <div className="py-12 text-center text-xs text-slate-400">{zh ? '加载中…' : 'Loading…'}</div>
+                  ) : visibleRows.length === 0 ? (
+                    <div className="py-12 text-center text-xs text-slate-400">{zh ? '无匹配的数据记录' : 'No matching records found'}</div>
+                  ) : (
+                    <MobileCardList>
+                      {visibleRows.map((row, idx) => {
+                        const titleCol = tableColumns[0];
+                        const badgeCol = tableColumns.find(c => ['account_role', 'status', 'oper_status'].includes(c.key));
+                        const detailCols = tableColumns.filter(c => c.key !== titleCol?.key && c.key !== badgeCol?.key);
+                        const iid = String(row.id || '').trim();
+                        const canEditProf = canEditInterfaceProfile && Boolean(iid) && row.profile_editable !== false && !iid.startsWith('ipinv-') && !iid.startsWith('cmdb-interface-observed:');
+                        const cardActions = hasTableActions ? (
+                          tab === 'devices' ? (
+                            <button type="button" disabled={interfaceSyncing} onClick={() => void triggerInterfaceSync([String(row.id || '')], String(row.hostname || row.ip_address || row.id || ''))} className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-cyan-200 bg-cyan-50 px-3 text-xs font-semibold text-cyan-700 disabled:opacity-50"><RefreshCw size={13} className={interfaceSyncing ? 'animate-spin' : ''} />{zh ? '采集接口' : 'Collect interfaces'}</button>
+                          ) : tab === 'interfaces' ? (canEditProf ? (
+                            <button type="button" onClick={() => openInterfaceProfile(row)} className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-cyan-200 bg-cyan-50 px-3 text-xs font-semibold text-cyan-700"><Pencil size={13} />{zh ? '编辑监控配置' : 'Edit profile'}</button>
+                          ) : undefined) : (
+                            <>
+                              {canWrite && <button type="button" onClick={() => openEdit(row)} className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700"><Pencil size={13} />{zh ? '编辑' : 'Edit'}</button>}
+                              {canDelete && <button type="button" onClick={() => { setConfirmDelete(row); setSiteReplacementId(''); setDeleteError(''); }} className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-3 text-xs font-semibold text-rose-700"><Trash2 size={13} />{zh ? '删除' : 'Delete'}</button>}
+                            </>
+                          )
+                        ) : undefined;
+                        return (
+                          <MobileCard
+                            key={row.id ?? idx}
+                            title={titleCol ? renderCell(row, titleCol) : '—'}
+                            badge={badgeCol ? renderCell(row, badgeCol) : undefined}
+                            actions={cardActions}
+                          >
+                            {detailCols.map((col) => (
+                              <MobileCardField key={col.key} label={zh ? col.label : col.labelEn} value={renderCell(row, col)} />
+                            ))}
+                          </MobileCard>
+                        );
+                      })}
+                    </MobileCardList>
+                  )}
+                </div>
+                <Pagination
+                  currentPage={tab === 'interfaces' ? interfacePage : page}
+                  totalItems={tab === 'interfaces' ? interfaceListMeta.total : totalForTab}
+                  itemsPerPage={tab === 'interfaces' ? interfacePageSize : pageSize}
+                  onPageChange={tab === 'interfaces' ? setInterfacePage : setPage}
+                  onItemsPerPageChange={s => { if (tab === 'interfaces') { setInterfacePageSize(s); setInterfacePage(1); } else { setPageSize(s); setPage(1); } }}
+                  language={lang}
+                  itemLabel={tab === 'interfaces' ? (zh ? '个接口' : 'interfaces') : undefined}
+                  pageUnitLabel={tab === 'interfaces' ? (zh ? '接口/页' : 'interfaces/page') : undefined}
+                  alwaysVisible
+                  compactWhenSinglePage
+                />
+              </div>
+            ) : (
+              <VirtualDataTable rows={visibleRows} columns={genericColumns} getRowKey={(r, i) => r.id ?? i} language={lang} loading={loading} emptyTitle={zh ? '无匹配的数据记录' : 'No matching records found'} pagination={{ currentPage: tab === 'interfaces' ? interfacePage : page, totalItems: tab === 'interfaces' ? interfaceListMeta.total : totalForTab, itemsPerPage: tab === 'interfaces' ? interfacePageSize : pageSize, onPageChange: tab === 'interfaces' ? setInterfacePage : setPage, onItemsPerPageChange: s => { if (tab === 'interfaces') { setInterfacePageSize(s); setInterfacePage(1); } else { setPageSize(s); setPage(1); } }, itemLabel: tab === 'interfaces' ? (zh ? '个接口' : 'interfaces') : undefined, pageUnitLabel: tab === 'interfaces' ? (zh ? '接口/页' : 'interfaces/page') : undefined, alwaysVisible: true, compactWhenSinglePage: true }} />
+            )}
           </div>
         )}
       </div>
@@ -1858,7 +1968,24 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
                     <div key={String(k)} className="min-w-0"><dt className="text-[10px] font-semibold text-slate-400">{k}</dt><dd className="mt-0.5 truncate text-xs text-slate-700">{String(v)}</dd></div>
                   ))}
                 </dl>
-                {vlanDetailRows.length ? <VirtualDataTable rows={vlanDetailRows} columns={vlanDetailColumns} getRowKey={(i, idx) => `${i.source}-${i.device_hostname}-${i.interface_name}-${i.ip_address}-${idx}`} language={lang} density="compact" maxHeight={380} exportFilename={`cmdb-vlan-${vlanDetailRow.vlan_id}-details`} /> : <div className="rounded-xl border border-dashed border-slate-200 px-4 py-12 text-center text-sm text-slate-400">{zh ? '暂无接口或 ARP/MAC 明细' : 'No interface or ARP/MAC details'}</div>}
+                {vlanDetailRows.length ? isMobile ? (
+                  <MobileCardList>
+                    {vlanDetailRows.map((i, idx) => (
+                      <MobileCard
+                        key={`${i.source}-${i.device_hostname}-${i.interface_name}-${i.ip_address}-${idx}`}
+                        title={i.device_hostname || i.device_ip || '—'}
+                        subtitle={i.interface_name ? <span className="font-mono">{i.interface_name}</span> : undefined}
+                        badge={<span className="rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-semibold text-slate-600">{String(i.source || '—').toUpperCase()}</span>}
+                      >
+                        {i.device_ip && <MobileCardField label={zh ? '设备 IP' : 'Device IP'} value={<span className="font-mono">{i.device_ip}</span>} />}
+                        {i.description && <MobileCardField label={zh ? '接口描述' : 'Description'} value={i.description} />}
+                        {i.ip_address && <MobileCardField label={zh ? 'IP 地址' : 'IP address'} value={<span className="font-mono">{i.ip_address}</span>} />}
+                        {i.mac_address && <MobileCardField label={zh ? 'MAC 地址' : 'MAC address'} value={<span className="font-mono">{formatMacAddress(i.mac_address)}</span>} />}
+                        {i.last_updated && <MobileCardField label={zh ? '来源时间' : 'Collected at'} value={formatDateCell(i.last_updated, zh) || '—'} />}
+                      </MobileCard>
+                    ))}
+                  </MobileCardList>
+                ) : <VirtualDataTable rows={vlanDetailRows} columns={vlanDetailColumns} getRowKey={(i, idx) => `${i.source}-${i.device_hostname}-${i.interface_name}-${i.ip_address}-${idx}`} language={lang} density="compact" maxHeight={380} exportFilename={`cmdb-vlan-${vlanDetailRow.vlan_id}-details`} /> : <div className="rounded-xl border border-dashed border-slate-200 px-4 py-12 text-center text-sm text-slate-400">{zh ? '暂无接口或 ARP/MAC 明细' : 'No interface or ARP/MAC details'}</div>}
               </>
             )}
           </div>
@@ -1868,7 +1995,7 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
         {deviceListModal && (
           <div className="space-y-3">
             <div className="flex flex-wrap items-center gap-2">
-              <div className="relative min-w-[220px] flex-1">
+              <div className="relative min-w-0 flex-1">
                 <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
                 <input
                   type="search"
@@ -1877,14 +2004,14 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
                   onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); setDeviceListState(s => ({ ...s, q: s.qInput.trim(), page: 1 })); } }}
                   placeholder={zh ? '搜索主机名或 IP…' : 'Search hostname or IP…'}
                   aria-label={zh ? '搜索关联设备' : 'Search associated devices'}
-                  className="h-9 w-full rounded-lg border border-slate-200 bg-white pl-9 pr-3 text-xs text-slate-700 outline-none focus:border-blue-500"
+                  className="h-10 w-full rounded-lg border border-slate-200 bg-white pl-9 pr-3 text-xs text-slate-700 outline-none focus:border-blue-500 sm:h-9"
                 />
               </div>
-              <button type="button" onClick={() => setDeviceListState(s => ({ ...s, q: s.qInput.trim(), page: 1 }))} className="inline-flex h-9 items-center gap-1 rounded-lg border border-blue-200 bg-white px-3 text-xs font-medium text-blue-700 hover:bg-blue-50">
+              <button type="button" onClick={() => setDeviceListState(s => ({ ...s, q: s.qInput.trim(), page: 1 }))} className="inline-flex h-10 shrink-0 items-center gap-1 rounded-lg border border-blue-200 bg-white px-3 text-xs font-medium text-blue-700 hover:bg-blue-50 sm:h-9">
                 <Search size={13} />{zh ? '搜索' : 'Search'}
               </button>
               {deviceListState.q && (
-                <button type="button" onClick={() => setDeviceListState(s => ({ ...s, qInput: '', q: '', page: 1 }))} className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-500 hover:text-slate-800">{zh ? '重置' : 'Reset'}</button>
+                <button type="button" onClick={() => setDeviceListState(s => ({ ...s, qInput: '', q: '', page: 1 }))} className="h-10 shrink-0 rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-500 hover:text-slate-800 sm:h-9">{zh ? '重置' : 'Reset'}</button>
               )}
             </div>
             {deviceListState.error && (
@@ -1893,6 +2020,58 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
                 <button type="button" onClick={() => setDeviceListState(s => ({ ...s, reloadKey: s.reloadKey + 1 }))} className="font-semibold underline">{zh ? '重试' : 'Retry'}</button>
               </div>
             )}
+            {isMobile ? (
+              <div className="space-y-3">
+                {deviceListState.loading ? (
+                  <div className="py-10 text-center text-xs text-slate-400">{zh ? '加载中…' : 'Loading…'}</div>
+                ) : deviceListState.items.length === 0 ? (
+                  <div className="py-10 text-center text-xs text-slate-400">{zh ? '没有匹配的关联设备' : 'No matching bound devices'}</div>
+                ) : (
+                  <MobileCardList>
+                    {deviceListState.items.map((d: any, i: number) => {
+                      const r = d.binding_role, isSnmp = r === 'snmp', isPriv = r === 'admin', canManage = !isSnmp && isAdministrator;
+                      const roleLabel = r === 'snmp' ? 'SNMP' : r === 'admin' ? (zh ? '特权账号' : 'Privileged') : (zh ? '普通账号' : 'Normal');
+                      return (
+                        <MobileCard
+                          key={String(d.id ?? i)}
+                          title={d.hostname || d.ip_address || d.id}
+                          subtitle={<span className="font-mono">{d.ip_address || '—'}</span>}
+                          badge={<span className="inline-flex items-center gap-1.5 text-xs"><span className={`h-1.5 w-1.5 rounded-full ${isSnmp ? 'bg-violet-500' : isPriv ? 'bg-rose-500' : 'bg-sky-500'}`} />{roleLabel}</span>}
+                          actions={(
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (canManage) {
+                                  setBindingModal({ credentialId: deviceListModal.credentialId, credentialName: deviceListModal.credentialName, deviceId: String(d.id || ''), deviceName: String(d.hostname || d.ip_address || d.id || ''), bindingRole: isPriv ? 'admin' : 'normal' });
+                                  setBindingAction('replace');
+                                  setBindingError('');
+                                  setReplacementCredentialId('');
+                                } else {
+                                  setDeviceListModal(null);
+                                  navigate('/assets/network-devices');
+                                }
+                              }}
+                              className="inline-flex min-h-[38px] items-center rounded-md border border-slate-200 px-3 text-xs font-medium text-blue-700 hover:bg-blue-50"
+                            >
+                              {canManage ? (zh ? '管理' : 'Manage') : (zh ? '查看' : 'View')}
+                            </button>
+                          )}
+                        />
+                      );
+                    })}
+                  </MobileCardList>
+                )}
+                <Pagination
+                  currentPage={deviceListState.page}
+                  totalItems={deviceListState.total}
+                  itemsPerPage={CREDENTIAL_DEVICES_PAGE_SIZE}
+                  onPageChange={nextPage => setDeviceListState(s => ({ ...s, page: nextPage }))}
+                  language={lang}
+                  alwaysVisible
+                  compactWhenSinglePage
+                />
+              </div>
+            ) : (
             <VirtualDataTable
               rows={deviceListState.items}
               getRowKey={(d: any, i) => String(d.id ?? i)}
@@ -1940,6 +2119,7 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
                 compactWhenSinglePage: true,
               }}
             />
+            )}
           </div>
         )}
       </CrudModal>

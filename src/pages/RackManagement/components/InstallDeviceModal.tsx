@@ -259,21 +259,21 @@ export const InstallDeviceModal: React.FC<InstallDeviceModalProps> = ({
                 <Plus size={11} /> {zh ? '+ 添加物理成员' : '+ Add Physical Member'}
               </button>
             </div>
-            <div className="grid grid-cols-2 gap-2 text-[11px]">
+            <div className="grid grid-cols-1 gap-2 text-[11px] sm:grid-cols-2">
               <div><span style={{ color: 'var(--muted-text)' }}>{zh ? '设备名称' : 'Name'}: </span><b>{selectedAsset.hostname || selectedAsset.asset_tag}</b></div>
               <div><span style={{ color: 'var(--muted-text)' }}>IP / SN: </span><b className="font-mono">{[selectedAsset.management_ip, selectedAsset.serial_number].filter(Boolean).join(' · ') || '—'}</b></div>
             </div>
             {showAddMemberForm && (
               <div className="rounded-lg border border-indigo-500/35 bg-indigo-500/[0.05] p-3 space-y-2 text-[11px]">
                 <div className="text-xs font-bold text-indigo-700 dark:text-indigo-300">{zh ? '预录入物理堆叠成员' : 'Pre-register Physical Stack Member'}</div>
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                   <input aria-label={zh ? '新成员编号' : 'New member number'} type="number" min={1} value={newMemberForm.member_number} onChange={e => onChangeNewMemberForm(p => ({ ...p, member_number: parseInt(e.target.value, 10) || 1 }))} className="rounded border px-2 py-1 text-xs" />
                   <select aria-label={zh ? '新成员角色' : 'New member role'} value={newMemberForm.role} onChange={e => onChangeNewMemberForm(p => ({ ...p, role: e.target.value }))} className="rounded border px-2 py-1 text-xs">
                     <option value="master">Master</option><option value="standby">Standby</option><option value="member">Member</option><option value="unknown">Unknown</option>
                   </select>
                   <input aria-label={zh ? '新成员U高' : 'New member U height'} type="number" min={1} max={20} value={newMemberForm.u_height} onChange={e => onChangeNewMemberForm(p => ({ ...p, u_height: parseInt(e.target.value, 10) || 1 }))} className="rounded border px-2 py-1 text-xs" />
                 </div>
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   <input aria-label={zh ? '新成员物理SN' : 'New member serial number'} value={newMemberForm.serial_number} onChange={e => onChangeNewMemberForm(p => ({ ...p, serial_number: e.target.value }))} placeholder="SN-MEMBER-02" className="rounded border px-2 py-1 text-xs font-mono" />
                   <input aria-label={zh ? '新成员资产标签' : 'New member asset tag'} value={newMemberForm.physical_asset_tag} onChange={e => onChangeNewMemberForm(p => ({ ...p, physical_asset_tag: e.target.value }))} placeholder="TAG-M2" className="rounded border px-2 py-1 text-xs" />
                 </div>
@@ -301,7 +301,7 @@ export const InstallDeviceModal: React.FC<InstallDeviceModalProps> = ({
             ) : null}
             <div className="space-y-2.5 pt-2 border-t" style={{ borderColor: 'var(--card-border)' }}>
               <div className="text-xs font-bold" style={{ color: 'var(--heading-text)' }}>{zh ? '部署配置' : 'Deployment Configuration'}</div>
-              <div className="grid grid-cols-2 gap-2.5 text-xs">
+              <div className="grid grid-cols-1 gap-2.5 text-xs sm:grid-cols-2">
                 <label className="block">
                   <span className="text-[10px] font-semibold">{zh ? '设备名称' : 'Device Name'} *</span>
                   <input value={deviceForm.name} onChange={e => onChangeDeviceForm({ ...deviceForm, name: e.target.value })} className="mt-1 w-full rounded-lg border px-2.5 py-1.5" style={{ background: 'var(--card-bg)', borderColor: 'var(--card-border)', color: 'var(--body-text)' }} />
@@ -322,7 +322,7 @@ export const InstallDeviceModal: React.FC<InstallDeviceModalProps> = ({
                   </div>
                 </div>
               </div>
-              <div className="grid grid-cols-4 gap-2 text-xs">
+              <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
                 <label className="block">
                   <span className="text-[10px] font-semibold">{zh ? '安装方式' : 'Mount'}</span>
                   <select

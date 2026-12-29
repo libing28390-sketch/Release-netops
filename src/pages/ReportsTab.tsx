@@ -257,7 +257,7 @@ const ReportsTab: React.FC<ReportsTabProps> = ({devices, jobs, complianceOvervie
           </>
         }
       />
-      <div className="flex-1 overflow-auto px-6 py-5 space-y-10 pb-10">
+      <div className="flex-1 overflow-auto px-4 pt-4 md:px-6 md:pt-5 space-y-8 md:space-y-10 pb-[calc(2.5rem+var(--safe-bottom))]">
       {/* ══════════════════════════════════════════════════════════════
           Section 1 — Executive Overview
           ══════════════════════════════════════════════════════════════ */}
@@ -281,7 +281,7 @@ const ReportsTab: React.FC<ReportsTabProps> = ({devices, jobs, complianceOvervie
             </div>
         </div>
         {/* Core KPI — no card borders, data floats on page */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-x-8 gap-y-6">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-x-4 sm:gap-x-8 gap-y-5 sm:gap-y-6">
           {/* Health Score */}
           <motion.div initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0, duration: 0.5 }} className="flex items-start gap-4" >
             <div className="relative flex-shrink-0">
@@ -349,7 +349,7 @@ const ReportsTab: React.FC<ReportsTabProps> = ({devices, jobs, complianceOvervie
           Section 2 — Trend Analytics: Combo Chart
           ══════════════════════════════════════════════════════════════ */}
       <section>
-        <div className="flex items-center justify-between mb-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
           <div>
             <h2 className="text-sm font-bold text-[#00172D]"> {zh ? '故障趋势与修复效率' : 'Incident Trend & Resolution Efficiency'} </h2>
             <p className="text-[11px] text-black/30 mt-0.5"> {zh ? '过去 14 天 · 严重故障 vs MTTR' : 'Last 14 days · Critical Incidents vs MTTR'} </p>
@@ -395,10 +395,10 @@ const ReportsTab: React.FC<ReportsTabProps> = ({devices, jobs, complianceOvervie
           Section 3 — Actionable Insights: Top N Lists
           ══════════════════════════════════════════════════════════════ */}
       <section>
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-10">
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 lg:gap-10">
           {/* Left: Top Alerting Devices */}
           <div>
-            <div className="flex items-center justify-between mb-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
               <h2 className="text-sm font-bold text-[#00172D]"> {zh ? 'Top 5 故障频发设备' : 'Top 5 Alerting Devices'} </h2>
               <span className="text-[10px] text-black/25 font-semibold uppercase tracking-wider"> {zh ? '近 7 天' : 'Last 7 days'} </span>
             </div>
@@ -451,7 +451,7 @@ const ReportsTab: React.FC<ReportsTabProps> = ({devices, jobs, complianceOvervie
           </div>
           {/* Right: Top Resource Consumers */}
           <div>
-            <div className="flex items-center justify-between mb-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
               <h2 className="text-sm font-bold text-[#00172D]"> {zh ? 'Top 5 资源消耗大户' : 'Top 5 Resource Consumers'} </h2>
               <span className="text-[10px] text-black/25 font-semibold uppercase tracking-wider"> {zh ? '实时监控' : 'Live monitor'} </span>
             </div>
@@ -469,16 +469,16 @@ const ReportsTab: React.FC<ReportsTabProps> = ({devices, jobs, complianceOvervie
                     transition={{ delay: i * 0.06, duration: 0.4 }}
                     onMouseEnter={() => setHoveredConsumerRow(i)}
                     onMouseLeave={() => setHoveredConsumerRow(-1)}
-                    className={`flex items-center gap-4 px-4 py-3.5 rounded-xl transition-colors cursor-default ${
+                    className={`flex flex-wrap sm:flex-nowrap items-center gap-3 sm:gap-4 px-3 sm:px-4 py-3.5 rounded-xl transition-colors cursor-default ${
                       hoveredConsumerRow === i ? 'bg-black/[0.025]' : ''
                     }`}
                   >
-                    <span className={`text-xs font-black w-5 text-center monitoring-data ${
+                    <span className={`text-xs font-black w-5 shrink-0 text-center monitoring-data ${
                       i === 0 ? 'text-rose-500' : i === 1 ? 'text-orange-400' : 'text-black/20'
                     }`}>
                       {i + 1}
                     </span>
-                    <div className="min-w-0 w-40 flex-shrink-0">
+                    <div className="min-w-0 flex-1 sm:w-40 sm:flex-none">
                       <p className="text-[13px] font-semibold text-[#00172D] truncate">{item.name}</p>
                       <div className="flex items-center gap-2 mt-0.5">
                         <span className="text-[10px] text-black/30 monitoring-data">{item.ip}</span>
@@ -490,7 +490,7 @@ const ReportsTab: React.FC<ReportsTabProps> = ({devices, jobs, complianceOvervie
                         </span>
                       </div>
                     </div>
-                    <div className="flex-1">
+                    <div className="min-w-[80px] flex-1 basis-full sm:basis-auto">
                       <div className="h-[6px] bg-black/[0.04] rounded-full overflow-hidden">
                         <motion.div
                           initial={{ width: 0 }}

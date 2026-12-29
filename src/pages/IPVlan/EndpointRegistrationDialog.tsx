@@ -101,7 +101,8 @@ export default function EndpointRegistrationDialog({ item, zh, onClose, onRegist
         body: JSON.stringify({ observation_id: item.id, subnet_id: prefixId, expected_observed_at: item.observed_at, confirmed_scope: true }),
       });
       if (!response.ok) { setError(await registrationError(response, zh)); return; }
-      onRegistered();
+      // A background authorization failure may have closed this dialog.
+      if (dialogRef.current) onRegistered();
     } catch {
       setError(zh ? '网络错误，登记未确认完成，请刷新台账后重试。' : 'Network error. Refresh the ledger before retrying.');
     } finally {
@@ -110,13 +111,13 @@ export default function EndpointRegistrationDialog({ item, zh, onClose, onRegist
     }
   };
   return <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/45 p-3">
-    <section ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="endpoint-registration-title" className="w-full max-w-lg overflow-hidden rounded-2xl border border-[var(--ui-border)] bg-[var(--ui-surface)] shadow-2xl">
-      <form onSubmit={submit}>
-        <header className="flex justify-between border-b border-[var(--ui-border)] px-5 py-4">
+    <section ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="endpoint-registration-title" className="flex max-h-[92dvh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-[var(--ui-border)] bg-[var(--ui-surface)] shadow-2xl">
+      <form onSubmit={submit} className="flex min-h-0 flex-1 flex-col">
+        <header className="flex shrink-0 items-center justify-between border-b border-[var(--ui-border)] px-4 py-3.5 sm:px-5 sm:py-4">
           <h2 id="endpoint-registration-title" className="font-bold">{zh ? '登记到 IPAM' : 'Register in IPAM'}</h2>
-          <button type="button" disabled={saving} onClick={onClose} aria-label={zh ? '关闭登记' : 'Close registration'}><X size={16} /></button>
+          <button type="button" disabled={saving} onClick={onClose} aria-label={zh ? '关闭登记' : 'Close registration'} className="flex min-h-[44px] min-w-[44px] items-center justify-center md:min-h-0 md:min-w-0 md:p-1"><X size={16} /></button>
         </header>
-        <div className="space-y-4 p-5 text-xs">
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4 text-xs sm:p-5">
           <div><strong className="font-mono">{item.ip}</strong> · {item.mac} · {item.site_name}</div>
           <p>{zh ? 'ARP / ND 提供 IP 与 MAC 关系；FDB 提供 MAC 所在端口。登记后可到 IP 地址页补充用途、分配设备与接口。采集交换机不会被当作此 IP 的分配设备。' : 'ARP / ND provides IP-to-MAC mappings; FDB provides MAC locations. After registration, edit the IP record to assign its purpose, device, and interface.'}</p>
           {autoScopeConfirmed && autoMatchedPrefix ? <div role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-emerald-900">
@@ -139,7 +140,7 @@ export default function EndpointRegistrationDialog({ item, zh, onClose, onRegist
           {!autoScopeConfirmed && !resolvedScopeWithoutPrefix && <label className="flex items-start gap-2"><input type="checkbox" checked={confirmed} disabled={saving} onChange={event => setConfirmed(event.target.checked)} /><span>{zh ? '来源范围未能自动确认；我确认此 IP 属于所选网段及其 Global / VRF 地址空间。' : 'The source scope could not be confirmed automatically. I confirm this IP belongs to the selected prefix and Global / VRF address space.'}</span></label>}
           {error && <div role="alert" className="rounded-lg bg-rose-50 p-3 text-rose-700">{error}{!prefixes.length && <button type="button" className="ml-2 underline" onClick={() => setRetry(value => value + 1)}>{zh ? '重试' : 'Retry'}</button>}</div>}
         </div>
-        <footer className="flex justify-end gap-2 border-t border-[var(--ui-border)] px-5 py-3">
+        <footer className="flex shrink-0 flex-wrap justify-end gap-2 border-t border-[var(--ui-border)] px-4 pt-3 pb-[calc(0.75rem+var(--safe-bottom))] sm:px-5">
           <button type="button" disabled={saving} onClick={onClose} className="rounded-lg border px-3 py-2 text-xs">{zh ? '取消' : 'Cancel'}</button>
           <button type="submit" disabled={loading || saving || !prefixId || resolvedScopeWithoutPrefix || (!autoScopeConfirmed && !confirmed)} className="rounded-lg bg-cyan-600 px-3 py-2 text-xs text-white disabled:opacity-50">{saving ? (zh ? '登记中…' : 'Registering…') : (zh ? '确认登记' : 'Confirm registration')}</button>
         </footer>

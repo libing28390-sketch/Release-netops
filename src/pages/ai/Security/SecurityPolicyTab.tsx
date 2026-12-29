@@ -1,4 +1,6 @@
 import { DataTable } from '../../../components/DataTable';
+import { useIsMobile } from '../../../hooks/useIsMobile';
+import { MobileCard, MobileCardField, MobileCardList } from '../../../components/ui/MobileCardList';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
@@ -183,6 +185,7 @@ const GuardrailRow: React.FC<GuardrailRowProps> = ({ icon, label, description, e
 };
 
 export const SecurityPolicyTab: React.FC = () => {
+  const isMobile = useIsMobile();
   const [policy, setPolicy] = useState<AISecurityPolicy>(DEFAULT_POLICY);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -687,7 +690,7 @@ export const SecurityPolicyTab: React.FC = () => {
         />
         <div className="p-4">
           <form onSubmit={(event) => { event.preventDefault(); setIncidentPage(1); setIncidentSearchApplied(incidentSearch.trim()); }} className="flex flex-wrap gap-2">
-            <div className="relative min-w-[240px] flex-1">
+            <div className="relative w-full min-w-0 flex-1 sm:w-auto sm:min-w-[240px]">
               <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-fg-subtle" aria-hidden="true" />
               <input type="search" value={incidentSearch} onChange={(event) => setIncidentSearch(event.target.value)} placeholder="搜索请求 ID、任务、类型或分类" aria-label="搜索安全事件" className={cn(filterControlClass, 'w-full pl-9')} />
             </div>
@@ -726,14 +729,38 @@ export const SecurityPolicyTab: React.FC = () => {
         />
         <div className="p-4">
           <form onSubmit={(event) => { event.preventDefault(); setEventPage(1); setEventSearchApplied(eventSearch.trim()); }} className="flex flex-wrap gap-2">
-            <div className="relative min-w-[240px] flex-1">
+            <div className="relative w-full min-w-0 flex-1 sm:w-auto sm:min-w-[240px]">
               <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-fg-subtle" aria-hidden="true" />
               <input type="search" value={eventSearch} onChange={(event) => setEventSearch(event.target.value)} placeholder="搜索 Request ID、Provider、Model 或错误码" aria-label="搜索审计事件" className={cn(filterControlClass, 'w-full pl-9')} />
             </div>
             <select value={eventDecision} onChange={(event) => { setEventDecision(event.target.value); setEventPage(1); }} aria-label="按决定筛选审计事件" className={filterControlClass}><option value="">全部决定</option><option value="ALLOW">ALLOW</option><option value="MINIMIZE">MINIMIZE</option><option value="TOKENIZE">TOKENIZE</option><option value="BLOCK">BLOCK</option></select>
           </form>
-          <div className="mt-3 overflow-x-auto rounded-lg border border-line">
-            <DataTable unstyled exportConfig={{ filename: 'ai-security-events', language: 'zh', disabled: eventsLoading || eventTotal === 0, exportData: exportAllEvents }} className="min-w-[900px] text-left">
+          {isMobile ? (
+            <div className="mt-3">
+              {eventsLoading ? (
+                <div className="py-6 text-center text-xs text-fg-muted">正在加载审计事件…</div>
+              ) : events.length === 0 ? (
+                <div className="py-6 text-center text-xs text-fg-muted">当前筛选没有匹配的审计事件</div>
+              ) : (
+                <MobileCardList>
+                  {events.map((event) => (
+                    <MobileCard
+                      key={event.id}
+                      title={<StatusBadge tone={decisionTone(event.decision)} mono>{event.decision}</StatusBadge>}
+                      subtitle={event.created_at}
+                      badge={<StatusBadge mono>{event.classification}</StatusBadge>}
+                    >
+                      <MobileCardField label="Provider ID" value={<span className="font-mono text-[11px]">{event.provider_id || '—'}</span>} />
+                      <MobileCardField label="Model ID" value={<span className="font-mono text-[11px]">{event.model_id || '—'}</span>} />
+                      <MobileCardField label="发现项" value={event.finding_categories?.join('、') || '无'} />
+                    </MobileCard>
+                  ))}
+                </MobileCardList>
+              )}
+            </div>
+          ) : (
+          <div className="nx-scroll-hint-x mt-3 overflow-x-auto rounded-lg border border-line">
+            <DataTable unstyled stickyFirstColumn exportConfig={{ filename: 'ai-security-events', language: 'zh', disabled: eventsLoading || eventTotal === 0, exportData: exportAllEvents }} className="min-w-[900px] text-left">
               <thead className="bg-surface-muted">
                 <tr>
                   <th className={tableHeadClass}>时间</th>
@@ -763,6 +790,7 @@ export const SecurityPolicyTab: React.FC = () => {
               <div className="py-6 text-center text-xs text-fg-muted">当前筛选没有匹配的审计事件</div>
             )}
           </div>
+          )}
           <Pagination currentPage={eventPage} totalItems={eventTotal} itemsPerPage={eventPageSize} onPageChange={setEventPage} onItemsPerPageChange={(size) => { setEventPageSize(size); setEventPage(1); }} language="zh" alwaysVisible />
         </div>
       </Panel>

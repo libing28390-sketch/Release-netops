@@ -96,3 +96,68 @@ describe('IPAM module navigation', () => {
   });
 });
 
+describe('Mobile drawer navigation (<768px)', () => {
+  it('renders an overlay drawer with close button and version footer instead of the 48px rail', () => {
+    const onClose = vi.fn();
+    const prevWidth = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 375 });
+    try {
+      const { container } = render(
+        <MemoryRouter initialEntries={['/ipam/prefixes?prefix_id=prefix-example']}>
+          <ModuleSubNav language="zh" userRole="Administrator" isMobile onClose={onClose} />
+          <CurrentRoute />
+        </MemoryRouter>,
+      );
+      const aside = container.querySelector('aside') as HTMLElement;
+      expect(aside.getAttribute('role')).toBe('dialog');
+      expect(aside.getAttribute('aria-modal')).toBe('true');
+      expect(aside.className).toContain('fixed');
+      expect(aside.className).toContain('w-[min(85vw,300px)]');
+      expect(aside.style.width).not.toBe('48px');
+      expect(screen.queryByRole('separator')).toBeNull();
+      expect(screen.getByRole('button', { name: '关闭导航' })).toBeTruthy();
+      expect(aside.textContent).toContain('vtest');
+      expect(aside.querySelector('[class*="calc(0.75rem+var(--safe-bottom))"]')).toBeTruthy();
+      const backdrop = screen.getByTestId('mobile-nav-backdrop');
+      expect(backdrop).toBeTruthy();
+      expect(backdrop.className).toContain('z-[45]');
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: prevWidth });
+    }
+  });
+
+  it('supports nested submenu expansion and auto-closes only on leaf route click', () => {
+    const onClose = vi.fn();
+    render(
+      <MemoryRouter initialEntries={['/ipam/prefixes?prefix_id=prefix-example']}>
+        <ModuleSubNav language="zh" userRole="Administrator" isMobile onClose={onClose} />
+        <CurrentRoute />
+      </MemoryRouter>,
+    );
+    const nav = within(screen.getByRole('navigation'));
+    const advanced = nav.getByRole('button', { name: '高级配置' });
+    fireEvent.click(advanced);
+    expect(advanced.getAttribute('aria-expanded')).toBe('true');
+    expect(onClose).not.toHaveBeenCalled();
+
+    fireEvent.click(nav.getByRole('button', { name: '地址池' }));
+    expect(screen.getByTestId('route').textContent).toBe('/ipam/pools?prefix_id=prefix-example');
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('calls onClose on backdrop click, Escape key, and header close button', () => {
+    const onClose = vi.fn();
+    render(
+      <MemoryRouter initialEntries={['/ipam/prefixes']}>
+        <ModuleSubNav language="zh" userRole="Administrator" isMobile onClose={onClose} />
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByTestId('mobile-nav-backdrop'));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(2);
+    fireEvent.click(screen.getByRole('button', { name: '关闭导航' }));
+    expect(onClose).toHaveBeenCalledTimes(3);
+  });
+});
+

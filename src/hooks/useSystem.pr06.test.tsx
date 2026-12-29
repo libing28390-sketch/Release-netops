@@ -67,6 +67,40 @@ describe('PR06 useSystem fail-closed entitlement resolution', () => {
     vi.restoreAllMocks();
   });
 
+  it('never renders anonymous or previous-account policy during same-tab login', async () => {
+    const privateResult = deferred<Response>();
+    const anonymous = lic({ modules: undefined, effective_state: 'minimal_recovery' });
+    const fetchMock = stubFetchRoutes((_url, init) => new Headers(init?.headers).has('Authorization')
+      ? privateResult.promise : infoResponse(anonymous));
+    const { result, rerender } = await mount();
+    expect(result.current.isMinimalRecovery).toBe(true);
+    localStorage.setItem('netops_token', 'signed-in');
+    rerender();
+    expect(result.current.systemInfo).toBeNull();
+    expect(result.current.isMinimalRecovery).toBe(false);
+    expect(result.current.loading).toBe(true);
+    await act(async () => {
+      const pending = result.current.fetchSystemInfo();
+      privateResult.resolve(infoResponse(lic({ modules: ['monitoring'] })));
+      await pending;
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(result.current.hasModule('monitoring')).toBe(true);
+    localStorage.setItem('netops_token', 'another-account');
+    rerender();
+    expect(result.current.hasModule('monitoring')).toBe(false);
+    expect(result.current.loading).toBe(true);
+  });
+
+  it('does not treat a redacted response to an authenticated request as a recovery policy', async () => {
+    localStorage.setItem('netops_token', 'expired-session');
+    stubFetchRoutes(() => infoResponse(lic({ modules: undefined })));
+    const { result } = await mount();
+    expect(result.current.systemInfo).toBeNull();
+    expect(result.current.error).toBeTruthy();
+    expect(result.current.hasModule('cmdb')).toBe(false);
+  });
+
   it('hasModule is false for every module while system info is still loading', async () => {
     const gate = deferred<Response>();
     stubFetchRoutes(() => gate.promise);

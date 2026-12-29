@@ -7,6 +7,8 @@ import { useChartTheme } from '../hooks/useChartTheme';
 import { useMonitoringStore } from '../store/monitoringStore';
 import { VirtualizedDeviceList } from './VirtualizedDeviceList';
 import { fmtFullTime, formatSampleTime, MonitoringTimeControls, SERVER_RANGES } from './MonitoringTimeControls';
+import { useIsMobile } from '../hooks/useIsMobile';
+import { MobileBottomSheet } from './ui/MobileBottomSheet';
 
 interface ServerMonitoringProps {
   language: 'zh' | 'en';
@@ -329,6 +331,8 @@ const ServerMonitoring: React.FC<ServerMonitoringProps> = ({ language, devices, 
   const zh = language === 'zh';
   const ct = useChartTheme();
   const [search, setSearch] = useState('');
+  const isMobile = useIsMobile();
+  const [serverPickerOpen, setServerPickerOpen] = useState(false);
   const [metricCatalog, setMetricCatalog] = useState<MetricItem[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   // Read ?q= URL param on mount to pre-fill search (deep-link from NPA hop popover)
@@ -605,8 +609,99 @@ const ServerMonitoring: React.FC<ServerMonitoringProps> = ({ language, devices, 
           </div>
         }
       />
-      <div className="flex-1 overflow-hidden flex">
-        {/* ── Left: server list ── */}
+      <div className="flex-1 overflow-hidden flex flex-col md:flex-row">
+        {/* ── Left: server list (inline on >=768px, bottom sheet on <768px) ── */}
+        {isMobile ? (
+          <>
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-gray-200/70 dark:border-zinc-800/80 bg-gray-50/40 dark:bg-zinc-900/30 px-3 py-2">
+              <button
+                type="button"
+                onClick={() => setServerPickerOpen(true)}
+                className="flex min-h-[40px] min-w-0 flex-1 items-center gap-2 rounded-xl border border-gray-200/80 dark:border-zinc-700 bg-white dark:bg-zinc-800 px-3 py-1.5 text-left text-xs shadow-2xs"
+              >
+                <Server size={14} className="shrink-0 text-blue-600 dark:text-blue-400" />
+                <span className="min-w-0 flex-1 truncate font-semibold text-gray-800 dark:text-zinc-100">
+                  {selectedDevice ? `${selectedDevice.hostname || selectedDevice.ip_address}` : (zh ? '选择服务器' : 'Select server')}
+                </span>
+                <span className="shrink-0 text-[10px] font-medium text-blue-600 dark:text-blue-400">{zh ? '切换' : 'Switch'}</span>
+              </button>
+              <span className="shrink-0 text-[11px] tabular-nums text-gray-400">{filteredServers.length}</span>
+            </div>
+            <MobileBottomSheet
+              open={serverPickerOpen}
+              onClose={() => setServerPickerOpen(false)}
+              title={zh ? '选择服务器' : 'Select server'}
+              subtitle={`${filteredServers.length} ${zh ? '台在管服务器' : 'servers'}`}
+            >
+              <div className="space-y-2.5">
+                <div className="relative">
+                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" size={13} />
+                  <input
+                    type="search"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder={zh ? '搜索主机名 / IP...' : 'Search host / IP...'}
+                    className="w-full pl-8 pr-3 py-2 bg-white dark:bg-zinc-800 border border-gray-200/80 dark:border-zinc-700 rounded-xl text-xs outline-none focus:border-blue-500 text-gray-800 dark:text-zinc-100 placeholder-gray-400"
+                  />
+                </div>
+                <select
+                  value={siteFilter}
+                  onChange={(e) => setSiteFilter(e.target.value)}
+                  className="w-full bg-white dark:bg-zinc-800 border border-gray-200/80 dark:border-zinc-700 rounded-xl px-2.5 py-2 text-xs outline-none text-gray-700 dark:text-zinc-200"
+                >
+                  <option value="all">{zh ? '全部区域' : 'All Sites'}</option>
+                  {uniqueSites.map((site) => ( <option key={site} value={site}>{site}</option> ))}
+                </select>
+                <div className="flex rounded-xl bg-gray-200/60 dark:bg-zinc-800 p-0.5">
+                  {(['all', 'online', 'offline'] as const).map((status) => (
+                    <button key={status} type="button" onClick={() => setStatusFilter(status)} className={`flex-1 py-1.5 rounded-lg text-[11px] font-semibold ${statusFilter === status ? 'bg-white dark:bg-zinc-700 text-gray-900 dark:text-white shadow-2xs' : 'text-gray-500 dark:text-zinc-400'}`}>
+                      {status === 'all' && (zh ? '全部' : 'All')}
+                      {status === 'online' && (zh ? '在线' : 'Online')}
+                      {status === 'offline' && (zh ? '离线' : 'Offline')}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex rounded-xl bg-gray-200/60 dark:bg-zinc-800 p-0.5">
+                  {(['all', 'windows', 'linux'] as const).map((os) => (
+                    <button key={os} type="button" onClick={() => setOsFilter(os)} className={`flex-1 py-1.5 rounded-lg text-[11px] font-semibold ${osFilter === os ? 'bg-white dark:bg-zinc-700 text-gray-900 dark:text-white shadow-2xs' : 'text-gray-500 dark:text-zinc-400'}`}>
+                      {os === 'all' ? (zh ? '全部系统' : 'All OS') : os === 'windows' ? 'Windows' : 'Linux'}
+                    </button>
+                  ))}
+                </div>
+                <div className="space-y-1.5">
+                  {filteredServers.length === 0 ? (
+                    <p className="py-6 text-center text-xs text-gray-400">{zh ? '无匹配服务器' : 'No match'}</p>
+                  ) : filteredServers.map((srv) => {
+                    const online = String(srv.status || '').toLowerCase() === 'online';
+                    const active = selectedId === srv.id;
+                    return (
+                      <button
+                        key={srv.id}
+                        type="button"
+                        onClick={() => { setSelectedId(srv.id); setServerPickerOpen(false); }}
+                        className={`w-full flex items-center gap-2.5 rounded-xl border px-3 py-2.5 text-left ${active ? 'border-blue-500/50 bg-blue-50/70 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300' : 'border-gray-200/70 dark:border-zinc-700 bg-white dark:bg-zinc-800/40'}`}
+                      >
+                        <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${active ? 'bg-blue-600 text-white' : 'bg-gray-100 dark:bg-zinc-700 text-gray-500 dark:text-zinc-400'}`}>
+                          <Server size={14} />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-1.5">
+                            <p className="truncate text-xs font-bold">{srv.hostname || srv.ip_address}</p>
+                            <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${online ? 'bg-emerald-500' : 'bg-gray-300'}`} />
+                          </div>
+                          <div className="flex items-center justify-between gap-1.5 mt-0.5">
+                            <p className="truncate text-[10px] font-mono text-gray-400">{srv.isLocalHost ? (zh ? '当前部署主机' : 'Local Host') : srv.ip_address}</p>
+                            <span className="shrink-0 rounded-md bg-gray-100 dark:bg-zinc-700/80 px-1.5 py-0.5 text-[9px] font-medium text-gray-500 dark:text-zinc-400">{serverOsLabel(srv)}</span>
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </MobileBottomSheet>
+          </>
+        ) : (
         <div className="w-[270px] shrink-0 border-r border-gray-200/70 dark:border-zinc-800/80 bg-gray-50/40 dark:bg-zinc-900/30 flex flex-col overflow-hidden">
           <div className="p-3 border-b border-gray-200/70 dark:border-zinc-800/80 space-y-2.5">
             {/* Search Input */}
@@ -695,14 +790,15 @@ const ServerMonitoring: React.FC<ServerMonitoringProps> = ({ language, devices, 
             }}
           />
         </div>
+        )}
         {/* ── Right: metrics ── */}
-        <div className="flex-1 overflow-auto p-5 space-y-5">
+        <div className="flex-1 overflow-auto p-3 sm:p-5 space-y-5">
           {!selectedDevice ? (
             <div className="flex h-full items-center justify-center text-sm text-[var(--muted-text)]"> {zh ? '从左侧选择一台服务器' : 'Select a server from the left'} </div>
           ) : (
             <>
               {/* Header strip */}
-              <div className="flex items-center justify-between rounded-2xl border border-gray-200/70 dark:border-zinc-800/80 bg-white dark:bg-zinc-900/90 p-4 shadow-2xs">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-gray-200/70 dark:border-zinc-800/80 bg-white dark:bg-zinc-900/90 p-4 shadow-2xs">
                 <div className="flex items-center gap-3.5">
                   <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400">
                     <Server size={18} />
@@ -730,7 +826,7 @@ const ServerMonitoring: React.FC<ServerMonitoringProps> = ({ language, devices, 
               ) : (
                 <>
               {/* Services row */}
-              <div className="grid grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 {SERVICE_KEYS.map((srv) => {
                   const up = latest?.[srv.key] === 1;
                   const hasData = latest?.[srv.key] != null;
@@ -898,7 +994,7 @@ const ServerMonitoring: React.FC<ServerMonitoringProps> = ({ language, devices, 
                       </div>
                     </div>
                     {/* Stat summary row */}
-                    <div className="mt-3 grid grid-cols-4 gap-2.5">
+                    <div className="mt-3 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
                       {[
                         { label: zh ? '当前' : 'Current', v: curV },
                         { label: zh ? '最小' : 'Min', v: minV },

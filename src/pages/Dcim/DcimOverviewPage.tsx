@@ -548,8 +548,8 @@ export const DcimOverviewPage: React.FC<DcimOverviewPageProps> = ({language, ini
           const { counts, u_capacity, odf, power, action_items } = summary;
           return <>
         <div className="shrink-0 overflow-hidden rounded-xl border shadow-sm" style={{ background: 'var(--card-bg)', borderColor: 'var(--card-border)' }}>
-          <div className="grid grid-cols-2">
-            <div className="border-b border-r p-3" style={{ borderColor: 'var(--card-border)' }}>
+          <div className="grid grid-cols-1 min-[360px]:grid-cols-2">
+            <div className="min-w-0 border-b p-3 min-[360px]:border-r" style={{ borderColor: 'var(--card-border)' }}>
               <div className="flex items-center justify-between text-[11px]" style={{ color: 'var(--muted-text)' }}>
                 <span>{zh ? '空间与机柜' : 'Spatial & Racks'}</span>
                 <span className="rounded-md bg-cyan-500/10 p-1 text-cyan-500"><Building2 size={12} /></span>
@@ -575,7 +575,7 @@ export const DcimOverviewPage: React.FC<DcimOverviewPageProps> = ({language, ini
                 </button>
               )}
             </div>
-            <div className="border-b p-3" style={{ borderColor: 'var(--card-border)' }}>
+            <div className="min-w-0 border-b p-3" style={{ borderColor: 'var(--card-border)' }}>
               <div className="flex items-center justify-between text-[11px]" style={{ color: 'var(--muted-text)' }}>
                 <span>{zh ? '已上架设备' : 'Mounted Dev'}</span>
                 <span className="rounded-md bg-indigo-500/10 p-1 text-indigo-500"><Server size={12} /></span>
@@ -597,7 +597,7 @@ export const DcimOverviewPage: React.FC<DcimOverviewPageProps> = ({language, ini
                   : '—'}
               </div>
             </div>
-            <div className="border-r p-3" style={{ borderColor: 'var(--card-border)' }}>
+            <div className="min-w-0 border-b p-3 min-[360px]:border-b-0 min-[360px]:border-r" style={{ borderColor: 'var(--card-border)' }}>
               <div className="flex items-center justify-between text-[11px]" style={{ color: 'var(--muted-text)' }}>
                 <span>{zh ? 'U 位利用率' : 'U Utilization'}</span>
                 <span className="rounded-md bg-emerald-500/10 p-1 text-emerald-500"><Layers size={12} /></span>
@@ -610,7 +610,7 @@ export const DcimOverviewPage: React.FC<DcimOverviewPageProps> = ({language, ini
                 <div className="h-full rounded-full bg-emerald-500 transition-all" style={{ width: `${u_capacity.total_u > 0 ? Math.min(100, (u_capacity.used_u / u_capacity.total_u) * 100) : 0}%` }} />
               </div>
             </div>
-            <div className="p-3" style={{ borderColor: 'var(--card-border)' }}>
+            <div className="min-w-0 p-3" style={{ borderColor: 'var(--card-border)' }}>
               <div className="flex items-center justify-between text-[11px]" style={{ color: 'var(--muted-text)' }}>
                 <span>{zh ? '光纤端子' : 'Optical Ports'}</span>
                 <span className="rounded-md bg-sky-500/10 p-1 text-sky-500"><Cable size={12} /></span>
@@ -755,7 +755,7 @@ export const DcimOverviewPage: React.FC<DcimOverviewPageProps> = ({language, ini
           </>;
         })()}
         {/* Compact Quick Workspace Strip */}
-        <div className="grid shrink-0 grid-cols-3 gap-2">
+        <div className="grid shrink-0 grid-cols-3 gap-1.5 sm:gap-2">
           {[
             { title: zh ? '机房管理' : 'Rooms', icon: Building2, color: 'text-cyan-500', bg: 'bg-cyan-500/10', path: buildDcimRoomsPath(siteQuery) },
             { title: zh ? '机柜管理' : 'Racks', icon: HardDrive, color: 'text-indigo-500', bg: 'bg-indigo-500/10', path: buildDcimRacksPath(siteQuery) },
@@ -767,11 +767,11 @@ export const DcimOverviewPage: React.FC<DcimOverviewPageProps> = ({language, ini
                 key={item.path}
                 type="button"
                 onClick={() => navigatePath(item.path, onNavigateDcim)}
-                className="flex flex-col items-center justify-center gap-1.5 rounded-xl border px-2 py-2.5 text-center shadow-sm transition-all hover:-translate-y-px hover:border-cyan-500/50"
+                className="flex min-h-[44px] min-w-0 flex-col items-center justify-center gap-1.5 rounded-xl border px-1.5 py-2.5 text-center shadow-sm transition-all hover:-translate-y-px hover:border-cyan-500/50 sm:px-2"
                 style={{ background: 'var(--card-bg)', borderColor: 'var(--card-border)' }}
               >
                 <span className={`rounded-lg p-1.5 ${item.bg} ${item.color}`}><Icon size={14} /></span>
-                <span className="text-[11px] font-semibold" style={{ color: 'var(--heading-text)' }}>{item.title}</span>
+                <span className="max-w-full truncate text-[11px] font-semibold" style={{ color: 'var(--heading-text)' }}>{item.title}</span>
               </button>
             );
           })}

@@ -68,3 +68,15 @@ describe('asset table export contract', () => {
   });
 });
 
+
+
+it('refuses a page repeated during asset export', async () => {
+  const load = async () => ({ items: [{ id: 'a' } as Asset], total: 2 });
+  await expect(fetchAllAssetPages(load, 1)).rejects.toThrow(/重复/);
+});
+
+it('exports missing monitoring evidence as pending', () => {
+  const asset = { status: 'active' } as Asset;
+  const status = { key: 'status', zh: '状态', en: 'Status' } as AssetExportColumn;
+  expect(buildAssetExportData([asset], [status], 'en').rows).toEqual([['Pending']]);
+});

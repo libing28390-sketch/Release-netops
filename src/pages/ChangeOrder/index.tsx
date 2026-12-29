@@ -149,6 +149,51 @@ const getDefaultPrePostCheck = (platformKey: string, category?: string, name?: s
   return { pre_check: [], post_check: [] };
 };
 
+const buildScenarioOptions = (
+  configTemplates: ConfigTemplate[],
+  scenarios: ScenarioTemplate[],
+  platforms: Record<string, PlatformMeta>,
+  zh: boolean,
+): ScenarioTemplate[] => {
+  const groups: Record<string, ConfigTemplate[]> = {};
+  (configTemplates || []).forEach((tpl) => { if (tpl?.id && tpl.name) (groups[tpl.name.trim()] ||= []).push(tpl); });
+  const fallbackPlatforms = ['cisco_ios', 'huawei_vrp', 'h3c_comware', 'linux'];
+  const allPlatformKeys = Object.keys(platforms);
+  const configTemplateItems = Object.entries(groups).map(([name, tpls]) => {
+    const allPlatforms: string[] = [];
+    const phases: Record<string, Partial<any>> = {};
+    const variablesMap = new Map<string, any>();
+    tpls.forEach((tpl) => {
+      const matched = Object.entries(platforms).filter(([, m]) => !tpl.vendor || (m as PlatformMeta)?.vendor === tpl.vendor).map(([k]) => k);
+      const supported = matched.length > 0 ? matched : (allPlatformKeys.length > 0 ? allPlatformKeys : fallbackPlatforms);
+      supported.forEach((pk) => {
+        if (!allPlatforms.includes(pk)) allPlatforms.push(pk);
+        const { pre_check, post_check } = getDefaultPrePostCheck(pk, tpl.category, tpl.name);
+        phases[pk] = { pre_check, execute: tpl.content ? [tpl.content] : [], post_check, rollback: tpl.rollback ? [tpl.rollback] : [] };
+      });
+      [...new Set([...(tpl.content || '').matchAll(/\{\{\s*([\w.-]+)(?:\s*\|\s*[^}]+)?\s*\}\}/g)].map((m) => m[1]))].forEach((key) => {
+        if (!variablesMap.has(key)) variablesMap.set(key, { key, label: key, label_zh: key, ...inferVariableMeta(key) });
+      });
+    });
+    const first = tpls[0];
+    return {
+      id: toConfigTemplateScenarioId(first.id), source_kind: 'config_template' as const, source_template_id: first.id,
+      name, name_zh: name, description: first.category || '', description_zh: first.category || '',
+      category: first.category, icon: '📄', risk: 'medium', supported_platforms: allPlatforms,
+      default_platform: allPlatforms[0] || '', variables: Array.from(variablesMap.values()), platform_phases: phases, templates: tpls,
+    } as ScenarioTemplate;
+  });
+  return [...(scenarios || []), ...configTemplateItems].sort((a, b) => (zh ? (a.name_zh || a.name) : a.name).localeCompare(zh ? (b.name_zh || b.name) : b.name));
+};
+
+const isStatusCompatibleWithView = (status: string, view: ViewTab): boolean => {
+  if (!status) return true;
+  if (view === 'my_drafts') return false;
+  if (view === 'group_todo') return status === 'initial_review' || status === 'final_review';
+  if (view === 'my_todo') return !['completed', 'rolled_back', 'cancelled'].includes(status);
+  return true;
+};
+
 interface Props {
   language: string;
   t: (key: string) => string;
@@ -182,6 +227,7 @@ const ChangeOrderComponent: React.FC<Props> = ({language, scenarios, configTempl
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [priorityFilter, setPriorityFilter] = useState('');
   const [requesterFilter, setRequesterFilter] = useState('');
@@ -202,15 +248,34 @@ const ChangeOrderComponent: React.FC<Props> = ({language, scenarios, configTempl
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<ChangeOrderRequestError | null>(null);
   const detailRequestSequence = useRef(0);
+  const detailInFlightOrderIdRef = useRef<string | null>(null);
+  const locationRef = useRef({ pathname: location.pathname, search: location.search });
+  locationRef.current = { pathname: location.pathname, search: location.search };
+  const syncOrderIdQuery = useCallback((orderId: string | null) => {
+    const { pathname, search: currentSearch } = locationRef.current;
+    const next = new URLSearchParams(currentSearch);
+    const existing = next.get('order_id');
+    if (orderId) {
+      if (existing === orderId) return;
+      next.set('order_id', orderId);
+    } else {
+      if (!existing) return;
+      next.delete('order_id');
+    }
+    const nextSearch = next.toString();
+    navigate({ pathname, search: nextSearch ? `?${nextSearch}` : '' }, { replace: true });
+  }, [navigate]);
   const [timeline, setTimeline] = useState<any[]>([]);
   const [timelineLoading, setTimelineLoading] = useState(false);
   const timelineRequestSequence = useRef(0);
   const closeDetail = useCallback(() => {
     detailRequestSequence.current += 1;
+    detailInFlightOrderIdRef.current = null;
     timelineRequestSequence.current += 1;
     setDetailLoading(false); setDetailError(null); setTimelineLoading(false);
     setSelectedOrder(null); setTimeline([]);
-  }, []);
+    syncOrderIdQuery(null);
+  }, [syncOrderIdQuery]);
   const [actionPrompt, setActionPrompt] = useState<{ title: string; placeholder: string; value: string; required: boolean; sensitive?: boolean; onConfirm: (val: string) => void } | null>(null);
   const [executeModal, setExecuteModal] = useState<{ order: IChangeOrder; phase: 'confirm' | 'running' | 'done'; output: string; error: string; success: boolean; requestSent?: boolean } | null>(null);
   const [sentExecutionRequestKeys, setSentExecutionRequestKeys] = useState<Set<string>>(() => new Set());
@@ -229,31 +294,79 @@ const ChangeOrderComponent: React.FC<Props> = ({language, scenarios, configTempl
   const [selectedScenarioPlatform, setSelectedScenarioPlatform] = useState('');
   const [templateVariables, setTemplateVariables] = useState<Record<string, string>>({});
   const [toast, setToast] = useState<{ msg: string; type: 'success' | 'error' } | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const prevInitialViewRef = useRef<ViewTab | 'create' | undefined>(initialView);
+  const assignmentUsersLoadedForRef = useRef<string | null>(null);
   useEffect(() => {
-    if (initialView && initialView !== 'create') setViewTab(initialView);
-    if (initialView !== 'create') { setShowCreateModal(false); if (initialView) closeDetail(); }
+    if (!search) {
+      setDebouncedSearch('');
+      return;
+    }
+    const timer = window.setTimeout(() => setDebouncedSearch(search), 300);
+    return () => window.clearTimeout(timer);
+  }, [search]);
+  useEffect(() => {
+    const viewChanged = prevInitialViewRef.current !== initialView;
+    prevInitialViewRef.current = initialView;
+    if (initialView && initialView !== 'create') {
+      if (viewChanged) {
+        setPage(1);
+        setStatusFilter((current) => (isStatusCompatibleWithView(current, initialView) ? current : ''));
+        closeDetail();
+      }
+      setViewTab(initialView);
+    }
+    if (initialView !== 'create') setShowCreateModal(false);
   }, [closeDetail, initialView]);
+  useEffect(() => () => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+  }, []);
   const showToast = useCallback((msg: unknown, type: 'success' | 'error' = 'success') => {
     const safe = formatChangeOrderApiMessage(msg, language, L('操作失败，请稍后重试。', 'Request failed. Please try again.'));
     setToast({ msg: zh ? (TOAST_ZH_MAP[safe] || safe) : safe, type });
-    setTimeout(() => setToast(null), type === 'error' ? 5000 : 3000);
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => {
+      toastTimerRef.current = null;
+      setToast(null);
+    }, type === 'error' ? 5000 : 3000);
   }, [L, language, zh]);
   const authHeaders = useCallback((withJson = false) => sharedAuthHeaders(withJson) as Record<string, string>, []);
+  const resetTemplateComposer = useCallback(() => { setCommandMode('manual'); setSelectedScenarioId(''); setSelectedScenarioPlatform(''); setTemplateVariables({}); }, []);
+  const editorVisible = isCreateView || showCreateModal;
+  const needAssignmentUsers = showAdvancedSearch || editorVisible || Boolean(selectedOrder) || Boolean(initialApproverPrompt) || Boolean(finalApproverPrompt);
   useEffect(() => {
+    const userIdKey = String(currentUser.id || '');
+    if (assignmentUsersLoadedForRef.current !== null && assignmentUsersLoadedForRef.current !== userIdKey) {
+      assignmentUsersLoadedForRef.current = null;
+      setAssignmentUsers([]);
+    }
+    if (!needAssignmentUsers || assignmentUsersLoadedForRef.current === userIdKey) return;
     let active = true;
-    setAssignmentUsers([]);
+    let completed = false;
+    assignmentUsersLoadedForRef.current = userIdKey;
     void (async () => {
       try {
         const res = await fetch('/api/change-orders/assignment-options', { headers: authHeaders() });
         if (!res.ok) return;
         const payload = await res.json();
-        if (active && Array.isArray(payload?.data)) setAssignmentUsers(payload.data);
-      } catch { if (active) setAssignmentUsers([]); }
+        if (active && Array.isArray(payload?.data)) {
+          setAssignmentUsers(payload.data);
+          completed = true;
+        }
+      } catch {
+        if (active) setAssignmentUsers([]);
+      } finally {
+        if (!completed && assignmentUsersLoadedForRef.current === userIdKey) assignmentUsersLoadedForRef.current = null;
+      }
     })();
-    return () => { active = false; };
-  }, [authHeaders, currentUser.id]);
-  const resetTemplateComposer = useCallback(() => { setCommandMode('manual'); setSelectedScenarioId(''); setSelectedScenarioPlatform(''); setTemplateVariables({}); }, []);
-  const editorVisible = isCreateView || showCreateModal;
+    return () => {
+      active = false;
+      if (!completed && assignmentUsersLoadedForRef.current === userIdKey) assignmentUsersLoadedForRef.current = null;
+    };
+  }, [authHeaders, currentUser.id, needAssignmentUsers]);
   const isDirty = useMemo(() => {
     if (!editorVisible) return false;
     if (editingOrder) {
@@ -322,36 +435,9 @@ const ChangeOrderComponent: React.FC<Props> = ({language, scenarios, configTempl
     return () => { cancelled = true; };
   }, [editingOrder, incidentIdFromQuery, isCreateView]);
   const scenarioOptions = useMemo(() => {
-    const groups: Record<string, ConfigTemplate[]> = {};
-    (configTemplates || []).forEach((tpl) => { if (tpl?.id && tpl.name) (groups[tpl.name.trim()] ||= []).push(tpl); });
-    const fallbackPlatforms = ['cisco_ios', 'huawei_vrp', 'h3c_comware', 'linux'];
-    const allPlatformKeys = Object.keys(platforms);
-    const configTemplateItems = Object.entries(groups).map(([name, tpls]) => {
-      const allPlatforms: string[] = [];
-      const phases: Record<string, Partial<any>> = {};
-      const variablesMap = new Map<string, any>();
-      tpls.forEach((tpl) => {
-        const matched = Object.entries(platforms).filter(([, m]) => !tpl.vendor || (m as PlatformMeta)?.vendor === tpl.vendor).map(([k]) => k);
-        const supported = matched.length > 0 ? matched : (allPlatformKeys.length > 0 ? allPlatformKeys : fallbackPlatforms);
-        supported.forEach((pk) => {
-          if (!allPlatforms.includes(pk)) allPlatforms.push(pk);
-          const { pre_check, post_check } = getDefaultPrePostCheck(pk, tpl.category, tpl.name);
-          phases[pk] = { pre_check, execute: tpl.content ? [tpl.content] : [], post_check, rollback: tpl.rollback ? [tpl.rollback] : [] };
-        });
-        [...new Set([...(tpl.content || '').matchAll(/\{\{\s*([\w.-]+)(?:\s*\|\s*[^}]+)?\s*\}\}/g)].map((m) => m[1]))].forEach((key) => {
-          if (!variablesMap.has(key)) variablesMap.set(key, { key, label: key, label_zh: key, ...inferVariableMeta(key) });
-        });
-      });
-      const first = tpls[0];
-      return {
-        id: toConfigTemplateScenarioId(first.id), source_kind: 'config_template' as const, source_template_id: first.id,
-        name, name_zh: name, description: first.category || '', description_zh: first.category || '',
-        category: first.category, icon: '📄', risk: 'medium', supported_platforms: allPlatforms,
-        default_platform: allPlatforms[0] || '', variables: Array.from(variablesMap.values()), platform_phases: phases, templates: tpls,
-      } as ScenarioTemplate;
-    });
-    return [...(scenarios || []), ...configTemplateItems].sort((a, b) => (zh ? (a.name_zh || a.name) : a.name).localeCompare(zh ? (b.name_zh || b.name) : b.name));
-  }, [configTemplates, scenarios, platforms, zh]);
+    if (!editorVisible) return [];
+    return buildScenarioOptions(configTemplates, scenarios, platforms, zh);
+  }, [editorVisible, configTemplates, scenarios, platforms, zh]);
   const selectedScenario = useMemo(() => scenarioOptions.find((i) => i.id === selectedScenarioId) || null, [scenarioOptions, selectedScenarioId]);
   const selectedScenarioPlatforms = useMemo(() => {
     if (!selectedScenario) return [] as string[];
@@ -375,20 +461,24 @@ const ChangeOrderComponent: React.FC<Props> = ({language, scenarios, configTempl
     let requestError: ChangeOrderRequestError = 'load';
     setLoading(true); setListError(null);
     try {
-      const params = new URLSearchParams({ page: String(page), page_size: String(pageSize) });
+      const params = new URLSearchParams({ page: String(page), page_size: String(pageSize), mode: 'summary' });
       const strParams: Array<[string, string]> = [
-        ['search', search], ['status', statusFilter], ['priority', priorityFilter],
+        ['search', debouncedSearch], ['status', statusFilter], ['priority', priorityFilter],
         ['requester', requesterFilter], ['assignee', assigneeFilter], ['order_type', orderTypeFilter],
       ];
       strParams.forEach(([k, v]) => { if (v) params.set(k, v); });
       const dateParams: Array<[string, string]> = [
         ['created_from', createdFrom], ['created_to', createdTo], ['completed_from', completedFrom],
-        ['completed_to', completedTo], ['scheduled_from', scheduledFrom], ['scheduled_to', scheduledTo],
+        ['completed_to', completedTo],
       ];
       dateParams.forEach(([k, v]) => { if (v) params.set(k, localDateTimeInputToIso(v)); });
+      if (scheduledFrom) params.set('scheduled_from', scheduledFrom);
+      if (scheduledTo) params.set('scheduled_to', scheduledTo);
       if (bookmarkFilter && currentUser.id) params.set('bookmarked', String(currentUser.id));
       if (viewTab === 'my_todo' && currentUser.username) params.set('my_todo', currentUser.username);
-      else if (viewTab === 'group_todo' && Array.isArray(currentUser.change_groups) && currentUser.change_groups.length > 0) params.set('group_todo', currentUser.change_groups.join(','));
+      else if (viewTab === 'group_todo') {
+        params.set('group_todo', Array.isArray(currentUser.change_groups) && currentUser.change_groups.length > 0 ? currentUser.change_groups.join(',') : '__none__');
+      }
       else if (viewTab === 'my_focus' && currentUser.id) params.set('bookmarked', String(currentUser.id));
       else if (viewTab === 'my_participated' && currentUser.username) params.set('my_participated', currentUser.username);
       else if (viewTab === 'my_drafts' && currentUser.username) params.set('my_drafts', currentUser.username);
@@ -405,7 +495,7 @@ const ChangeOrderComponent: React.FC<Props> = ({language, scenarios, configTempl
     } finally {
       if (reqSeq === orderListRequestSequence.current) { orderListRequestController.current = null; setLoading(false); }
     }
-  }, [L, page, pageSize, search, statusFilter, priorityFilter, requesterFilter, assigneeFilter, bookmarkFilter, orderTypeFilter, createdFrom, createdTo, completedFrom, completedTo, scheduledFrom, scheduledTo, viewTab, currentUser.id, currentUser.username, currentUser.change_groups, showToast, authHeaders]);
+  }, [L, page, pageSize, debouncedSearch, statusFilter, priorityFilter, requesterFilter, assigneeFilter, bookmarkFilter, orderTypeFilter, createdFrom, createdTo, completedFrom, completedTo, scheduledFrom, scheduledTo, viewTab, currentUser.id, currentUser.username, currentUser.change_groups, showToast, authHeaders]);
   useEffect(() => { const safe = clampChangeOrderPage(page, total, pageSize); if (safe !== page) setPage(safe); }, [page, pageSize, total]);
   const fetchBookmarks = useCallback(async () => {
     try { const d = await (await fetch('/api/change-orders-bookmarks', { headers: authHeaders() })).json(); if (d.success) setBookmarkedIds(new Set(d.data)); } catch { /* ignore */ }
@@ -645,6 +735,7 @@ const ChangeOrderComponent: React.FC<Props> = ({language, scenarios, configTempl
       if (data.success) {
         showToast(data.message || L('已删除', 'Deleted'));
         if (selectedOrder?.id === orderId) closeDetail();
+        window.dispatchEvent(new CustomEvent('refresh-todo-badge'));
         void fetchOrders(); void fetchSummary();
       } else showToast(formatChangeOrderApiMessage(data.detail ?? data.message, language, L('删除失败', 'Delete failed')), 'error');
     } catch { showToast(L('删除失败', 'Delete failed'), 'error'); }
@@ -654,6 +745,8 @@ const ChangeOrderComponent: React.FC<Props> = ({language, scenarios, configTempl
       const data = await (await fetch(`/api/change-orders/${orderId}/bookmark`, { method: 'POST', headers: authHeaders() })).json();
       if (data.success) {
         setBookmarkedIds((prev) => { const next = new Set(prev); data.data.bookmarked ? next.add(orderId) : next.delete(orderId); return next; });
+        window.dispatchEvent(new CustomEvent('refresh-todo-badge'));
+        if (viewTab === 'my_focus' || bookmarkFilter) void fetchOrders();
         showToast(data.data.bookmarked ? L('已收藏', 'Bookmarked') : L('已取消收藏', 'Unbookmarked'));
       }
     } catch { showToast(L('操作失败', 'Failed'), 'error'); }
@@ -712,18 +805,51 @@ const ChangeOrderComponent: React.FC<Props> = ({language, scenarios, configTempl
         [L('回退方案', 'Rollback Plan'), cs.rollback_plan || ''],
       );
       if (atts.length > 0) {
-        rows.push(['', ''], [L('=== 控制表附件 ===', '=== Control Sheet Attachments ==='), ''], [L('文件名', 'Filename'), L('大小', 'Size'), L('上传人', 'Uploaded By'), L('上传时间', 'Uploaded At')].join('\t'));
-        atts.forEach((a) => rows.push([a.filename, `${a.size_bytes} B`, a.uploaded_by_username, fmtDate(a.uploaded_at)].join('\t')));
+        rows.push(
+          ['', ''],
+          [L('=== 控制表附件 ===', '=== Control Sheet Attachments ==='), ''],
+          [L('文件名', 'Filename'), L('大小', 'Size'), L('上传人', 'Uploaded By'), L('上传时间', 'Uploaded At')],
+        );
+        atts.forEach((a) => rows.push([
+          a.filename || a.file_name || '',
+          `${a.size_bytes ?? a.file_size ?? 0} B`,
+          a.uploaded_by_username || '',
+          fmtDate(a.uploaded_at || a.created_at || ''),
+        ]));
       }
     }
     const csv = '\ufeff' + rows.map((r) => Array.isArray(r) ? r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(',') : r).join('\n');
     triggerBlobDownload(new Blob([csv], { type: 'text/csv;charset=utf-8;' }), `${order.order_number}_${new Date().toISOString().slice(0, 10)}.csv`);
     showToast(L('导出成功', 'Exported successfully'));
   };
+  const fetchFullOrder = useCallback(async (orderId: string): Promise<IChangeOrder | null> => {
+    try {
+      const resp = await fetch(`/api/change-orders/${encodeURIComponent(orderId)}`, { headers: authHeaders() });
+      if (!resp.ok) return null;
+      const data = await resp.json();
+      return data?.success && data?.data ? (data.data as IChangeOrder) : null;
+    } catch { return null; }
+  }, [authHeaders]);
+  const handleCopyFromList = (order: IChangeOrder) => {
+    if (selectedOrder?.id === order.id && !detailLoading && !detailError) {
+      handleCopyOrder(selectedOrder);
+      return;
+    }
+    void (async () => {
+      const fullOrder = await fetchFullOrder(order.id);
+      if (!fullOrder) {
+        showToast(L('加载工单详情失败', 'Failed to load order details'), 'error');
+        return;
+      }
+      handleCopyOrder(fullOrder);
+    })();
+  };
   const openDetail = async (order: IChangeOrder) => {
     const reqSeq = ++detailRequestSequence.current;
+    detailInFlightOrderIdRef.current = order.id;
     timelineRequestSequence.current += 1;
     setDetailLoading(true); setDetailError(null); setTimelineLoading(false); setSelectedOrder(order); setTimeline([]);
+    syncOrderIdQuery(order.id);
     let requestError: ChangeOrderRequestError = 'load';
     let loaded = false;
     try {
@@ -733,7 +859,13 @@ const ChangeOrderComponent: React.FC<Props> = ({language, scenarios, configTempl
       if (reqSeq !== detailRequestSequence.current) return;
       if (data.success) { setSelectedOrder(data.data); loaded = true; } else setDetailError(requestError);
     } catch { if (reqSeq === detailRequestSequence.current) setDetailError(requestError); }
-    finally { if (reqSeq === detailRequestSequence.current) { setDetailLoading(false); if (loaded) void fetchTimeline(order.id); } }
+    finally {
+      if (reqSeq === detailRequestSequence.current) {
+        detailInFlightOrderIdRef.current = null;
+        setDetailLoading(false);
+        if (loaded) void fetchTimeline(order.id);
+      }
+    }
   };
   const handleControlSheetUpload = async (orderId: string, file: File): Promise<ControlSheetUploadResult> => {
     const requiresReview = selectedOrder?.id === orderId && ['final_review', 'approved', 'implementing'].includes(selectedOrder.status);
@@ -765,16 +897,24 @@ const ChangeOrderComponent: React.FC<Props> = ({language, scenarios, configTempl
   };
   useEffect(() => {
     if (!orderIdFromQuery || isCreateView) return;
+    if (selectedOrder?.id === orderIdFromQuery || detailInFlightOrderIdRef.current === orderIdFromQuery) return;
     let cancelled = false;
+    detailInFlightOrderIdRef.current = orderIdFromQuery;
     void (async () => {
       try {
         const data = await (await fetch(`/api/change-orders/${encodeURIComponent(orderIdFromQuery)}`, { headers: authHeaders() })).json();
         if (!cancelled && data.success && data.data) { setSelectedOrder(data.data); void fetchTimeline(data.data.id); }
       } catch { /* ignore */ }
+      finally {
+        if (detailInFlightOrderIdRef.current === orderIdFromQuery) detailInFlightOrderIdRef.current = null;
+      }
     })();
-    return () => { cancelled = true; };
-  }, [authHeaders, fetchTimeline, isCreateView, orderIdFromQuery]);
-  const openEdit = (order: IChangeOrder) => {
+    return () => {
+      cancelled = true;
+      if (detailInFlightOrderIdRef.current === orderIdFromQuery) detailInFlightOrderIdRef.current = null;
+    };
+  }, [authHeaders, fetchTimeline, isCreateView, orderIdFromQuery, selectedOrder?.id]);
+  const applyOrderToEditor = (order: IChangeOrder) => {
     const snap = isCommandTemplateSnapshot(order.command_template) ? order.command_template : null;
     closeDetail(); setEditingOrder(order);
     setForm({
@@ -788,18 +928,33 @@ const ChangeOrderComponent: React.FC<Props> = ({language, scenarios, configTempl
       commands: order.commands || [], control_sheet: extractControlSheetForm(order),
     });
     if (snap) {
+      const availableOptions = scenarioOptions.length > 0 ? scenarioOptions : buildScenarioOptions(configTemplates, scenarios, platforms, zh);
       setCommandMode('template');
       const snapId = String(snap.scenario_id || '');
       const asCfgId = toConfigTemplateScenarioId(snapId);
-      const matchCfg = scenarioOptions.find((i) => i.id === asCfgId || i.templates?.some((tpl) => toConfigTemplateScenarioId(tpl.id) === asCfgId));
-      const preferredId = scenarioOptions.some((i) => i.id === snapId) ? snapId
+      const matchCfg = availableOptions.find((i) => i.id === asCfgId || i.templates?.some((tpl) => toConfigTemplateScenarioId(tpl.id) === asCfgId));
+      const preferredId = availableOptions.some((i) => i.id === snapId) ? snapId
         : matchCfg ? matchCfg.id
-        : scenarioOptions.find((i) => (snap.scenario_name && i.name === snap.scenario_name) || (snap.scenario_name_zh && i.name_zh === snap.scenario_name_zh))?.id || '';
+        : availableOptions.find((i) => (snap.scenario_name && i.name === snap.scenario_name) || (snap.scenario_name_zh && i.name_zh === snap.scenario_name_zh))?.id || '';
       setSelectedScenarioId(preferredId);
       setSelectedScenarioPlatform(String(snap.platform || ''));
       setTemplateVariables(Object.fromEntries(Object.entries(snap.variables || {}).map(([k, v]) => [k, String(v ?? '')])));
     } else resetTemplateComposer();
     setShowCreateModal(true);
+  };
+  const openEdit = (order: IChangeOrder) => {
+    if (selectedOrder?.id === order.id && !detailLoading && !detailError) {
+      applyOrderToEditor(selectedOrder);
+      return;
+    }
+    void (async () => {
+      const fullOrder = await fetchFullOrder(order.id);
+      if (!fullOrder) {
+        showToast(L('加载工单详情失败', 'Failed to load order details'), 'error');
+        return;
+      }
+      applyOrderToEditor(fullOrder);
+    })();
   };
   const initialReviewerOptions = useMemo(() => getInitialReviewerCandidates(assignmentUsers, String(currentUser.id || ''), String(form.control_sheet?.implementer_id || '')), [assignmentUsers, currentUser.id, form.control_sheet?.implementer_id]);
   const groupedInitialReviewers = useMemo(() => groupUsersBySearch(initialReviewerOptions, initialApproverSearch, zh), [initialReviewerOptions, initialApproverSearch, zh]);
@@ -844,9 +999,10 @@ const ChangeOrderComponent: React.FC<Props> = ({language, scenarios, configTempl
   };
   return (
     <div className="h-full flex flex-col overflow-hidden">
-      <PageHero icon={ClipboardList} title={heroTitle} subtitle={heroSubtitle} />
-      <div className="flex flex-col gap-4 flex-1 min-h-0 overflow-y-auto custom-scrollbar px-4 py-4 sm:px-6 sm:py-5">
+      {!selectedOrder && <PageHero compact icon={ClipboardList} title={heroTitle} subtitle={heroSubtitle} />}
+      <div className="flex flex-col gap-3 flex-1 min-h-0 overflow-x-hidden overflow-y-auto custom-scrollbar px-3 pt-3 pb-[calc(0.75rem+var(--safe-bottom))] sm:px-5 sm:py-4">
         <AnimatePresence>{toast && <ToastNotification toast={{ message: toast.msg, type: toast.type }} onClose={() => setToast(null)} />}</AnimatePresence>
+        <div className="shrink-0">
         {editorVisible ? (
           <ChangeOrderEditor
             language={language} currentUser={currentUser} users={assignmentUsers} platforms={platforms} editingOrder={editingOrder}
@@ -883,11 +1039,12 @@ const ChangeOrderComponent: React.FC<Props> = ({language, scenarios, configTempl
             completedTo={completedTo} setCompletedTo={setCompletedTo} scheduledFrom={scheduledFrom} setScheduledFrom={setScheduledFrom}
             scheduledTo={scheduledTo} setScheduledTo={setScheduledTo} viewTab={viewTab} myTodoSubTab={myTodoSubTab}
             FEATURE_TODO_SUBTABS={false} DEFAULT_PAGE_SIZE={DEFAULT_PAGE_SIZE} setMyTodoSubTab={setMyTodoSubTab}
-            bookmarkedIds={bookmarkedIds} openDetail={openDetail} openEdit={openEdit} handleDelete={handleDelete}
+            bookmarkedIds={bookmarkedIds} openDetail={openDetail} openEdit={openEdit} onCopyOrder={handleCopyFromList} handleDelete={handleDelete}
             fetchOrders={fetchOrders} fetchSummary={fetchSummary} fetchBookmarks={fetchBookmarks}
             users={assignmentUsers} currentUser={currentUser} advancedFilterCount={advancedFilterCount}
           />
         )}
+        </div>
       </div>
       {executeModal && <TerminalExecution language={language} executeModal={executeModal} setExecuteModal={setExecuteModal} runOrderCommands={runOrderCommands} />}
       {actionPrompt && (

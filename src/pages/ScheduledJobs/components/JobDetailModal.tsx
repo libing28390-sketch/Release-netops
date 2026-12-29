@@ -229,14 +229,14 @@ export const JobDetailModal: React.FC<JobDetailModalProps> = ({
   const shortHash = manifestHash.length > 20 ? `${manifestHash.slice(0, 10)}…${manifestHash.slice(-8)}` : (manifestHash || '—');
   return (
     <AnimatePresence>
-      <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed inset-0 z-[60] flex items-center justify-center p-4" >
+      <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed inset-0 z-[60] flex items-center justify-center p-2 sm:p-4" >
         <div className="fixed inset-0 bg-slate-950/45 backdrop-blur-[2px]" onClick={onClose} />
         <motion.div
           initial={{ opacity: 0, scale: 0.96, y: 16 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
           exit={{ opacity: 0, scale: 0.96, y: 16 }}
           transition={{ duration: 0.16 }}
-          className="relative w-full max-w-3xl max-h-[86vh] bg-white dark:bg-slate-900 rounded-2xl shadow-2xl flex flex-col overflow-hidden border border-slate-200/80 dark:border-white/10"
+          className="relative w-full max-w-3xl max-h-[92dvh] sm:max-h-[86vh] bg-white dark:bg-slate-900 rounded-2xl shadow-2xl flex flex-col overflow-hidden border border-slate-200/80 dark:border-white/10 pb-[env(safe-area-inset-bottom,0px)]"
         >
           {/* Header */}
           <div className="px-6 py-4 border-b border-slate-100 dark:border-white/10 flex items-center justify-between bg-gradient-to-r from-slate-50/90 via-white to-blue-50/40 dark:from-slate-900 dark:via-slate-900 dark:to-slate-800/60">

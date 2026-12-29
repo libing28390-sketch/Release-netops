@@ -5,8 +5,18 @@ const TOPOLOGY_EXPORT_MAX_PIXEL_RATIO = 5;
 const TOPOLOGY_EXPORT_MAX_PIXELS = 16_000_000;
 const TOPOLOGY_EXPORT_MAX_CANVAS_DIMENSION = 32_767;
 const TOPOLOGY_EXPORT_CONTENT_PADDING = 72;
+export const TOPOLOGY_EXPORT_BLOB_REVOKE_DELAY_MS = 1_000;
 const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
 const XLINK_NAMESPACE = 'http://www.w3.org/1999/xlink';
+
+export interface TopologyExportLegendConfig {
+  title: string;
+  tiers: ReadonlyArray<{ label: string; color: string }>;
+}
+
+export interface PrepareTopologySvgExportOptions {
+  legend?: TopologyExportLegendConfig;
+}
 
 export const sanitizeTopologyFilenamePart = (value: unknown): string => {
   const normalized = String(value ?? '') .trim() .replace(INVALID_FILENAME_CHARS, '-') .replace(/\s+/g, '_') .replace(/[. ]+$/g, '');
@@ -70,21 +80,27 @@ const includeTransformedBounds = (
   return { minX: Math.min(union.minX, minX), minY: Math.min(union.minY, minY), maxX: Math.max(union.maxX, maxX), maxY: Math.max(union.maxY, maxY), };
 };
 
+const IDENTITY_MATRIX: Matrix2D = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+
 const getWorldBounds = (world: SVGGElement): ExportBounds | null => {
   let bounds: ExportBounds | null = null;
   try {
-    const worldMatrix = world.getCTM() as Matrix2D | null;
+    const hasCtm = typeof world.getCTM === 'function';
+    const worldMatrix = hasCtm ? (world.getCTM() as Matrix2D | null) : IDENTITY_MATRIX;
     if (!worldMatrix) return null;
     const inverseWorldMatrix = invertMatrix(worldMatrix);
     if (!inverseWorldMatrix) return null;
     Array.from(world.children).forEach((child) => {
       if (child.classList.contains('topology-grid-background')) return;
       const graphic = child as SVGGraphicsElement;
+      if (typeof graphic.getBBox !== 'function') return;
       const box = graphic.getBBox();
       if (!Number.isFinite(box.x) || !Number.isFinite(box.y)
         || !Number.isFinite(box.width) || !Number.isFinite(box.height)
         || box.width <= 0 || box.height <= 0) return;
-      const childMatrix = graphic.getCTM() as Matrix2D | null;
+      const childMatrix = hasCtm && typeof graphic.getCTM === 'function'
+        ? (graphic.getCTM() as Matrix2D | null)
+        : IDENTITY_MATRIX;
       if (!childMatrix) return;
       bounds = includeTransformedBounds(bounds, box, multiplyMatrices(inverseWorldMatrix, childMatrix));
     });
@@ -92,6 +108,69 @@ const getWorldBounds = (world: SVGGElement): ExportBounds | null => {
     return null;
   }
   return bounds;
+};
+
+const appendExportLegend = (
+  exportSvg: SVGSVGElement,
+  legend: TopologyExportLegendConfig,
+  minX: number,
+  minY: number,
+  width: number,
+  height: number,
+): void => {
+  if (exportSvg.querySelector('.topology-link-color-legend')) return;
+  const doc = exportSvg.ownerDocument || document;
+  const makeSvg = (tag: string, attrs: Record<string, string>, text?: string) => {
+    const el = doc.createElementNS(SVG_NAMESPACE, tag);
+    Object.entries(attrs).forEach(([k, v]) => el.setAttribute(k, v));
+    if (text != null) el.textContent = text;
+    return el;
+  };
+  const overlay = makeSvg('g', { class: 'topology-export-overlay', 'pointer-events': 'none' });
+  const legendGroup = makeSvg('g', { transform: `translate(${minX + 16}, ${minY + Math.max(16, height - 50)})` });
+  const boxWidth = Math.max(120, Math.min(Math.max(390, 76 + legend.tiers.length * 61), Math.max(120, width - 32)));
+  legendGroup.appendChild(makeSvg('rect', {
+    x: '0',
+    y: '0',
+    width: String(boxWidth),
+    height: '34',
+    rx: '10',
+    fill: '#ffffff',
+    'fill-opacity': '0.94',
+    stroke: '#cbd5e1',
+    'stroke-opacity': '0.9',
+  }));
+  legendGroup.appendChild(makeSvg('text', {
+    x: '12',
+    y: '21',
+    fill: '#475569',
+    'font-family': 'Segoe UI, Microsoft YaHei, sans-serif',
+    'font-size': '10',
+    'font-weight': '700',
+  }, legend.title));
+  legend.tiers.forEach((tier, i) => {
+    const x = 76 + i * 61;
+    if (x > width - 50) return;
+    legendGroup.appendChild(makeSvg('line', {
+      x1: String(x),
+      y1: '17',
+      x2: String(x + 18),
+      y2: '17',
+      stroke: tier.color,
+      'stroke-width': tier.label === 'Unknown' || tier.label === '未知' ? '2' : '3',
+      'stroke-linecap': 'round',
+    }));
+    legendGroup.appendChild(makeSvg('text', {
+      x: String(x + 23),
+      y: '21',
+      fill: '#475569',
+      'font-family': 'Segoe UI, Microsoft YaHei, sans-serif',
+      'font-size': '9',
+      'font-weight': '600',
+    }, tier.label));
+  });
+  overlay.appendChild(legendGroup);
+  exportSvg.appendChild(overlay);
 };
 
 const blobAsDataUrl = async (blob: Blob): Promise<string> => {
@@ -138,22 +217,25 @@ const inlineLocalImages = async (svg: SVGSVGElement): Promise<void> => {
 /** Crop a cloned topology SVG to its visible world content and inline local device icons. */
 export const prepareTopologySvgExport = async (
   svg: SVGSVGElement,
+  options?: PrepareTopologySvgExportOptions,
 ): Promise<{ source: string; width: number; height: number } | null> => {
   const exportSvg = svg.cloneNode(true) as SVGSVGElement;
   const world = svg.querySelector<SVGGElement>('.topology-world');
+  let minX = 0;
+  let minY = 0;
   let width = Math.max(1, Number(svg.clientWidth) || Number(svg.getAttribute('width')) || 1);
   let height = Math.max(1, Number(svg.clientHeight) || Number(svg.getAttribute('height')) || 1);
+  const background = exportSvg.querySelector<SVGRectElement>('.topology-canvas-background');
   if (world) {
     const bounds = getWorldBounds(world);
     if (bounds) {
-      const minX = Math.floor(bounds.minX - TOPOLOGY_EXPORT_CONTENT_PADDING);
-      const minY = Math.floor(bounds.minY - TOPOLOGY_EXPORT_CONTENT_PADDING);
+      minX = Math.floor(bounds.minX - TOPOLOGY_EXPORT_CONTENT_PADDING);
+      minY = Math.floor(bounds.minY - TOPOLOGY_EXPORT_CONTENT_PADDING);
       width = Math.ceil(bounds.maxX + TOPOLOGY_EXPORT_CONTENT_PADDING - minX);
       height = Math.ceil(bounds.maxY + TOPOLOGY_EXPORT_CONTENT_PADDING - minY);
       const exportWorld = exportSvg.querySelector<SVGGElement>('.topology-world');
       exportWorld?.removeAttribute('transform');
       exportWorld?.querySelectorAll('.topology-grid-background').forEach((element) => element.remove());
-      const background = exportSvg.querySelector<SVGRectElement>('.topology-canvas-background');
       background?.setAttribute('x', String(minX));
       background?.setAttribute('y', String(minY));
       background?.setAttribute('width', String(width));
@@ -162,6 +244,12 @@ export const prepareTopologySvgExport = async (
       exportSvg.setAttribute('width', String(width));
       exportSvg.setAttribute('height', String(height));
     }
+  }
+  if (background && String(background.getAttribute('fill') || '').trim().toLowerCase() === 'transparent') {
+    background.setAttribute('fill', '#ffffff');
+  }
+  if (options?.legend) {
+    appendExportLegend(exportSvg, options.legend, minX, minY, width, height);
   }
   await inlineLocalImages(exportSvg);
   const source = new XMLSerializer().serializeToString(exportSvg);
@@ -191,5 +279,124 @@ export const getTopologyExportPixelRatio = (width: number, height: number): numb
   const safeRatio = Math.min(preferredRatio, memorySafeRatio, dimensionSafeRatio);
   const minimumRatio = sourcePixels <= TOPOLOGY_EXPORT_MAX_PIXELS && longEdge <= TOPOLOGY_EXPORT_MAX_CANVAS_DIMENSION ? 1 : Number.EPSILON;
   return Math.max(minimumRatio, safeRatio);
+};
+
+export const getTopologyExportCanvasSize = (
+  width: number,
+  height: number,
+): { width: number; height: number; pixelRatio: number } => {
+  const sourceWidth = Math.max(1, Number(width) || 1);
+  const sourceHeight = Math.max(1, Number(height) || 1);
+  const pixelRatio = getTopologyExportPixelRatio(sourceWidth, sourceHeight);
+  const canvasWidth = Math.max(1, Math.min(TOPOLOGY_EXPORT_MAX_CANVAS_DIMENSION, Math.floor(sourceWidth * pixelRatio)));
+  const canvasHeight = Math.max(1, Math.min(TOPOLOGY_EXPORT_MAX_CANVAS_DIMENSION, Math.floor(sourceHeight * pixelRatio)));
+  return { width: canvasWidth, height: canvasHeight, pixelRatio };
+};
+
+export const scheduleBlobUrlRevoke = (
+  url: string,
+  delayMs = TOPOLOGY_EXPORT_BLOB_REVOKE_DELAY_MS,
+): void => {
+  if (!url || typeof URL === 'undefined' || typeof URL.revokeObjectURL !== 'function') return;
+  const safeDelay = Math.max(100, Number.isFinite(delayMs) ? delayMs : TOPOLOGY_EXPORT_BLOB_REVOKE_DELAY_MS);
+  if (typeof window !== 'undefined' && typeof window.setTimeout === 'function') {
+    window.setTimeout(() => {
+      try { URL.revokeObjectURL(url); } catch { /* ignore */ }
+    }, safeDelay);
+  } else {
+    try { URL.revokeObjectURL(url); } catch { /* ignore */ }
+  }
+};
+
+export const releaseTemporaryCanvas = (canvas: HTMLCanvasElement | null | undefined): void => {
+  if (!canvas) return;
+  try {
+    canvas.width = 0;
+    canvas.height = 0;
+  } catch { /* ignore */ }
+};
+
+export const triggerTopologyFileDownload = (href: string, filename: string): void => {
+  const anchor = document.createElement('a');
+  anchor.download = filename;
+  anchor.href = href;
+  document.body.appendChild(anchor);
+  try {
+    anchor.click();
+  } finally {
+    anchor.remove();
+  }
+};
+
+export const downloadTopologySvgBlob = (
+  source: string,
+  filename: string,
+  revokeDelayMs = TOPOLOGY_EXPORT_BLOB_REVOKE_DELAY_MS,
+): void => {
+  const url = URL.createObjectURL(new Blob([source], { type: 'image/svg+xml;charset=utf-8' }));
+  try {
+    triggerTopologyFileDownload(url, filename);
+  } finally {
+    scheduleBlobUrlRevoke(url, revokeDelayMs);
+  }
+};
+
+export const renderTopologySvgToPngDataUrl = async (
+  source: string,
+  width: number,
+  height: number,
+  options?: { backgroundColor?: string; signal?: AbortSignal },
+): Promise<string> => {
+  if (options?.signal?.aborted) {
+    throw new DOMException('Topology export aborted', 'AbortError');
+  }
+  const blobUrl = URL.createObjectURL(new Blob([source], { type: 'image/svg+xml;charset=utf-8' }));
+  let canvas: HTMLCanvasElement | null = null;
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const image = new Image();
+      const onAbort = () => {
+        image.onload = null;
+        image.onerror = null;
+        reject(new DOMException('Topology export aborted', 'AbortError'));
+      };
+      if (options?.signal) {
+        if (options.signal.aborted) {
+          onAbort();
+          return;
+        }
+        options.signal.addEventListener('abort', onAbort, { once: true });
+      }
+      const cleanupListeners = () => {
+        options?.signal?.removeEventListener('abort', onAbort);
+        image.onload = null;
+        image.onerror = null;
+      };
+      image.onload = () => {
+        cleanupListeners();
+        resolve(image);
+      };
+      image.onerror = () => {
+        cleanupListeners();
+        reject(new Error('Failed to decode topology SVG for PNG export'));
+      };
+      image.src = blobUrl;
+    });
+    const { width: canvasWidth, height: canvasHeight } = getTopologyExportCanvasSize(width, height);
+    canvas = document.createElement('canvas');
+    canvas.width = canvasWidth;
+    canvas.height = canvasHeight;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Failed to acquire 2D canvas context for topology export');
+    }
+    ctx.fillStyle = options?.backgroundColor || '#ffffff';
+    ctx.fillRect(0, 0, canvasWidth, canvasHeight);
+    ctx.drawImage(img, 0, 0, canvasWidth, canvasHeight);
+    return canvas.toDataURL('image/png');
+  } finally {
+    releaseTemporaryCanvas(canvas);
+    try { URL.revokeObjectURL(blobUrl); } catch { /* ignore */ }
+  }
 };
 

@@ -66,11 +66,11 @@ const BusinessPortal: React.FC<BusinessPortalProps> = ({ session }) => {
   const role = isStaff ? (zh ? '业务人员' : 'Business Staff') : (zh ? '销售' : 'Sales');
   const currentLabel = items.find((item) => item.key === page)?.label;
   return (
-    <div lang={language} className="flex h-screen min-w-0 flex-col bg-[var(--ui-bg,#f7f8fa)] text-[var(--ui-fg)] supports-[height:100dvh]:h-dvh">
+    <div lang={language} className="flex h-screen min-w-0 flex-col bg-[var(--ui-bg,#f7f8fa)] text-[var(--ui-fg)] supports-[height:100dvh]:h-[100dvh]">
       <a href="#business-main" className="sr-only focus:not-sr-only focus:fixed focus:left-2 focus:top-2 focus:z-50 focus:rounded-lg focus:bg-[var(--ui-surface)] focus:p-3">
         {zh ? '跳至主要内容' : 'Skip to content'}
       </a>
-      <header className="grid min-h-14 shrink-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2 border-b border-[var(--header-border,var(--ui-border))] bg-[var(--header-bg,var(--ui-surface))] px-3 py-2 sm:grid-cols-[auto_auto_minmax(0,1fr)_auto] sm:gap-x-3 sm:px-5">
+      <header className="grid min-h-14 shrink-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2 border-b border-[var(--header-border,var(--ui-border))] bg-[var(--header-bg,var(--ui-surface))] pt-[calc(0.5rem+var(--safe-top))] pb-2 pl-[calc(0.75rem+var(--safe-left))] pr-[calc(0.75rem+var(--safe-right))] sm:grid-cols-[auto_auto_minmax(0,1fr)_auto] sm:gap-x-3 sm:px-5">
         <span className="row-span-2 flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--ui-accent)] text-white sm:row-span-1">
           <Briefcase size={16} aria-hidden="true" />
         </span>
@@ -88,10 +88,10 @@ const BusinessPortal: React.FC<BusinessPortalProps> = ({ session }) => {
       </header>
       <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
         <nav aria-label={zh ? '业务运营导航' : 'Business navigation'}
-          className="shrink-0 border-b border-[var(--ui-border)] bg-[var(--ui-surface)] p-1.5 lg:w-52 lg:overflow-y-auto lg:border-b-0 lg:border-r lg:px-3 lg:py-4">
-          <ul className={`grid gap-1 ${isStaff ? 'grid-cols-3' : 'grid-cols-4'} lg:grid-cols-1`}>
+          className="shrink-0 border-b border-[var(--ui-border)] bg-[var(--ui-surface)] pt-1.5 pb-1.5 pl-[calc(0.375rem+var(--safe-left))] pr-[calc(0.375rem+var(--safe-right))] lg:w-52 lg:overflow-y-auto lg:border-b-0 lg:border-r lg:px-3 lg:py-4">
+          <ul className="flex gap-1 overflow-x-auto lg:grid lg:grid-cols-1 lg:overflow-visible">
             {items.map((item) => (
-              <li key={item.key}>
+              <li key={item.key} className="shrink-0 lg:shrink">
                 <a
                   href={PAGE_PATHS[item.key]}
                   aria-current={page === item.key ? 'page' : undefined}
@@ -100,7 +100,7 @@ const BusinessPortal: React.FC<BusinessPortalProps> = ({ session }) => {
                     event.preventDefault();
                     go(item.key);
                   }}
-                  className={`flex h-full min-h-11 flex-col items-center justify-center gap-1 rounded-lg px-0.5 py-1.5 text-center text-[11px] leading-tight [overflow-wrap:anywhere] transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--ui-accent)] sm:flex-row sm:gap-2 sm:px-2 sm:text-[13px] lg:min-h-10 lg:justify-start lg:px-3 lg:text-left ${page === item.key
+                  className={`flex h-full min-h-[44px] items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-2 text-center text-[13px] leading-tight transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--ui-accent)] lg:min-h-10 lg:justify-start lg:text-left ${page === item.key
                     ? 'bg-[var(--ui-accent-subtle)] font-semibold text-[var(--ui-accent)]'
                     : 'font-medium text-[var(--ui-fg-muted)] hover:bg-[var(--ui-surface-muted)] hover:text-[var(--ui-fg)]'}`}>
                   <item.icon size={16} className="shrink-0" aria-hidden="true" />
@@ -119,7 +119,7 @@ const BusinessPortal: React.FC<BusinessPortalProps> = ({ session }) => {
         </main>
       </div>
       {toast && (
-        <div role="status" aria-live="polite" className="pointer-events-none fixed bottom-4 right-4 z-[120] max-w-[calc(100%-2rem)] [overflow-wrap:anywhere] rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-4 py-2.5 text-sm shadow-lg">{toast}</div>
+        <div role="status" aria-live="polite" className="pointer-events-none fixed bottom-[calc(1rem+var(--safe-bottom))] right-4 z-[120] max-w-[calc(100%-2rem)] [overflow-wrap:anywhere] rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-4 py-2.5 text-sm shadow-lg">{toast}</div>
       )}
     </div>
   );

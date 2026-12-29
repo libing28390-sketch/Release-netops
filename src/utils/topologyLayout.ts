@@ -23,9 +23,88 @@ export type TopologyLayoutRepairOptions = Partial<TopologyLayoutBounds> & {
 export type TopologyLayoutMetrics = {crossings: number; edgeNodeConflicts: number; edgeNodeViolation: number; nodeOverlaps: number; minEdgeNodeDistance: number | null;};
 
 /**
+ * Order the vertices of a connected RING component along its cycle adjacency
+ * (starting from the lexicographically smallest ID and stepping deterministically
+ * to the smallest unvisited neighbor), so cyclic rings render around the circle
+ * without self-intersecting bowtie crossings. Any remaining vertices (e.g. chords
+ * or attached spurs) are appended deterministically.
+ */
+const orderRingMembersByCycle = (
+  members: string[],
+  adjacency: Map<string, Set<string>>,
+): string[] => {
+  if (members.length <= 3) return [...members].sort();
+  const memberSet = new Set(members);
+  const sortedMembers = [...members].sort();
+  const start = sortedMembers[0];
+
+  // Build deterministic sorted neighbor lists restricted to this component.
+  const neighborsOf = new Map<string, string[]>();
+  for (const id of sortedMembers) {
+    const raw = adjacency.get(id);
+    const list: string[] = [];
+    if (raw) {
+      raw.forEach((n) => {
+        if (memberSet.has(n)) list.push(n);
+      });
+      list.sort();
+    }
+    neighborsOf.set(id, list);
+  }
+
+  // Greedy cycle walk starting from `start`, preferring degree-2 neighbors first
+  // (or lowest unvisited degree) so pure cycles & cycles with spurs trace the
+  // perimeter without jumping across chords.
+  const ordered: string[] = [start];
+  const visited = new Set<string>([start]);
+  let current = start;
+  while (ordered.length < sortedMembers.length) {
+    const nbrs = neighborsOf.get(current) || [];
+    let next: string | null = null;
+    let bestScore = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < nbrs.length; i += 1) {
+      const cand = nbrs[i];
+      if (visited.has(cand)) continue;
+      // Count remaining unvisited neighbors (Warnsdorff-style tie-break keeps
+      // Hamiltonian cycles intact without dead-ending on chords).
+      const candNbrs = neighborsOf.get(cand) || [];
+      let unvisitedDeg = 0;
+      for (let j = 0; j < candNbrs.length; j += 1) {
+        if (!visited.has(candNbrs[j])) unvisitedDeg += 1;
+      }
+      // Prefer nodes that still allow continuation (unvisitedDeg > 0) unless it's
+      // the last vertex, and among those prefer smaller remaining degree.
+      const isLast = ordered.length + 1 === sortedMembers.length;
+      const score = (!isLast && unvisitedDeg === 0 ? 10000 : unvisitedDeg);
+      if (score < bestScore) {
+        bestScore = score;
+        next = cand;
+      }
+    }
+    if (next === null) {
+      // Disconnected tail after a spur: pick the smallest unvisited vertex
+      // adjacent to an already-placed vertex if possible, else smallest unvisited.
+      for (let i = 0; i < sortedMembers.length; i += 1) {
+        if (!visited.has(sortedMembers[i])) {
+          next = sortedMembers[i];
+          break;
+        }
+      }
+      if (next === null) break;
+    }
+    visited.add(next);
+    ordered.push(next);
+    current = next;
+  }
+  return ordered;
+};
+
+/**
  * Place each connected RING relation component on a deterministic circle.
  * The generic force/layer layout remains the seed for the component centre,
  * so multiple rings and sites stay in their natural lanes.
+ * `layoutWidth` (optional) lets wide hierarchy layouts place rings across the
+ * full virtual canvas width instead of clamping them into the viewport width.
  */
 export const buildRingGroupPositions = (
   nodes: Array<{ id: string }>,
@@ -33,7 +112,9 @@ export const buildRingGroupPositions = (
   width: number,
   height: number,
   seedPositions: Record<string, TopologyLayoutPoint> = {},
+  layoutWidth?: number,
 ): Record<string, TopologyLayoutPoint> => {
+  const effectiveWidth = Number.isFinite(layoutWidth) ? Math.max(width, Number(layoutWidth)) : width;
   const nodeIds = new Set(nodes.map((node) => String(node.id)));
   const adjacency = new Map<string, Set<string>>();
   const resolveEndpoint = (endpoint: TopologyLayoutLink['source'] | TopologyLayoutLink['target'], fallback: unknown) => {
@@ -62,18 +143,27 @@ export const buildRingGroupPositions = (
       members.push(current);
       Array.from(adjacency.get(current) || []).sort().forEach((neighbor) => { if (visited.has(neighbor)) return; visited.add(neighbor); queue.push(neighbor); });
     }
-    if (members.length >= 3) components.push(members.sort());
+    if (members.length >= 3) components.push(orderRingMembersByCycle(members, adjacency));
   });
   const positions: Record<string, TopologyLayoutPoint> = {};
   components.sort((left, right) => left[0].localeCompare(right[0])).forEach((members, componentIndex) => {
     const seeded = members.map((member) => seedPositions[member]).filter(Boolean);
-    const fallbackX = width * (componentIndex + 1) / (components.length + 1);
+    const maxSeededX = seeded.reduce((maxX, pt) => Math.max(maxX, pt.x), 0);
+    const maxSeededY = seeded.reduce((maxY, pt) => Math.max(maxY, pt.y), 0);
+    const ringBoundsWidth = Math.max(effectiveWidth, maxSeededX + 72);
+    const ringBoundsHeight = Math.max(height, maxSeededY + 82);
+    const fallbackX = ringBoundsWidth * (componentIndex + 1) / (components.length + 1);
     const centerX = seeded.length ? seeded.reduce((sum, point) => sum + point.x, 0) / seeded.length : fallbackX;
     const centerY = seeded.length ? seeded.reduce((sum, point) => sum + point.y, 0) / seeded.length : height / 2;
-    const radius = Math.min(Math.max(110, members.length * 34), Math.max(110, Math.min(width, height) * 0.32));
+    const radius = Math.min(Math.max(110, members.length * 34), Math.max(110, Math.min(ringBoundsWidth, ringBoundsHeight) * 0.32));
+    const maxX = Math.max(72, ringBoundsWidth - 72);
+    const maxY = Math.max(82, ringBoundsHeight - 82);
     members.forEach((member, index) => {
       const angle = -Math.PI / 2 + (2 * Math.PI * index) / members.length;
-      positions[member] = {x: Math.max(72, Math.min(width - 72, centerX + Math.cos(angle) * radius)), y: Math.max(82, Math.min(height - 82, centerY + Math.sin(angle) * radius)),};
+      positions[member] = {
+        x: Math.max(72, Math.min(maxX, centerX + Math.cos(angle) * radius)),
+        y: Math.max(82, Math.min(maxY, centerY + Math.sin(angle) * radius)),
+      };
     });
   });
   return positions;

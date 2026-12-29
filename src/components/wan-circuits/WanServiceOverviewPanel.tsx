@@ -648,8 +648,8 @@ export const WanServiceOverviewPanel: React.FC<Props> = ({ language, canEdit, si
                   </div>
                 </div>}
       </div>
-      {formOpen && canEdit && <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/40 p-4" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) closeForm(); }}>
-        <section role="dialog" aria-modal="true" aria-label={formItem ? (zh ? '编辑逻辑服务' : 'Edit logical service') : (zh ? '新建逻辑服务' : 'New logical service')} className="my-4 w-full max-w-4xl rounded-2xl border border-[var(--ui-border)] bg-[var(--ui-surface)] p-4 shadow-xl md:p-6">
+      {formOpen && canEdit && <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/40 p-2 sm:p-4" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) closeForm(); }}>
+        <section role="dialog" aria-modal="true" aria-label={formItem ? (zh ? '编辑逻辑服务' : 'Edit logical service') : (zh ? '新建逻辑服务' : 'New logical service')} className="my-2 max-h-[92dvh] w-full max-w-4xl overflow-y-auto rounded-2xl border border-[var(--ui-border)] bg-[var(--ui-surface)] px-4 pt-4 pb-[calc(1rem+var(--safe-bottom))] shadow-xl sm:my-4 md:px-6 md:pt-6 md:pb-[calc(1.5rem+var(--safe-bottom))]">
           <div className="flex items-start justify-between gap-3">
             <div><h3 className="text-base font-bold text-[var(--heading-text)]">{formItem ? (zh ? '编辑逻辑服务' : 'Edit logical service') : (zh ? '新建逻辑服务' : 'New logical service')}</h3><p className="mt-1 text-[10px] text-[var(--muted-text)]">{zh ? '成员线路与服务路径状态分开呈现；提交后由服务端校验访问范围和版本。' : 'Member circuits are separate from service path status; the server validates scope and version on save.'}</p></div>
             <ActionButton icon={X} size="sm" disabled={saving} onClick={closeForm}>{zh ? '关闭' : 'Close'}</ActionButton>
@@ -700,7 +700,7 @@ export const WanServiceOverviewPanel: React.FC<Props> = ({ language, canEdit, si
             </div>
             <div>
               <div className="flex flex-wrap items-end gap-2">
-                <div className="min-w-[240px] flex-1">
+                <div className="min-w-0 sm:min-w-[240px] flex-1">
                   <h4 className="text-xs font-bold text-[var(--heading-text)]">{zh ? '成员接入线路' : 'Member access circuits'}</h4>
                   <select value={memberToAdd} onChange={(event) => setMemberToAdd(event.target.value)} disabled={candidatesLoading || Boolean(candidatesError)} aria-label={zh ? '添加成员线路' : 'Add member circuit'} className="mt-2 w-full rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-2 py-2 text-xs text-[var(--ui-fg)]">
                     <option value="">{candidatesLoading ? (zh ? '加载可见线路…' : 'Loading visible circuits…') : zh ? '选择要加入的线路' : 'Select a circuit to add'}</option>
@@ -715,7 +715,7 @@ export const WanServiceOverviewPanel: React.FC<Props> = ({ language, canEdit, si
                 const candidate = candidateLinks.find((link) => link.id === member.circuit_id);
                 const memberName = candidate?.link_name || member.circuit_id;
                 return <div key={member.circuit_id} className="flex flex-wrap items-center gap-2 rounded-lg border border-[var(--ui-border)] px-3 py-2">
-                  <span className="min-w-[180px] flex-1 text-xs text-[var(--heading-text)]">{memberName}{candidate?.circuit_number ? ` · ${candidate.circuit_number}` : ''}</span>
+                  <span className="min-w-0 sm:min-w-[180px] flex-1 break-words text-xs text-[var(--heading-text)]">{memberName}{candidate?.circuit_number ? ` · ${candidate.circuit_number}` : ''}</span>
                   <select aria-label={`${memberName} ${zh ? '成员角色' : 'membership role'}`} value={member.membership_role} onChange={(event) => setDraft((current) => ({ ...current, members: current.members.map((item) => item.circuit_id === member.circuit_id ? { ...item, membership_role: event.target.value } : item) }))} className="rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-2 py-1.5 text-[10px] text-[var(--ui-fg)]">
                     <option value="">{zh ? '角色未指定' : 'No role'}</option>
                     {!MEMBERSHIP_ROLES.includes(member.membership_role as typeof MEMBERSHIP_ROLES[number]) && member.membership_role && <option value={member.membership_role} disabled>{member.membership_role} · {zh ? '未知值已保留' : 'unknown value preserved'}</option>}

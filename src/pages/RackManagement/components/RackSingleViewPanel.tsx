@@ -1,9 +1,11 @@
-import React from 'react';
-import { ChevronsUpDown, Crosshair, Download, Layers, Maximize2, PanelRightClose, PanelRightOpen, Plus, Zap, ZoomIn, ZoomOut } from 'lucide-react';
+import React, { useState } from 'react';
+import { ChevronsUpDown, Crosshair, Download, Layers, List, Maximize2, PanelRightClose, PanelRightOpen, Plus, Zap, ZoomIn, ZoomOut } from 'lucide-react';
 import type { RackLayout, RackSummary, RackVM } from '../types';
 import RackElevation from './RackElevation';
 import { lazyWithRetry } from '../../../utils/lazyWithRetry';
 import { useSystem } from '../../../hooks/useSystem';
+import { useIsMobile } from '../../../hooks/useIsMobile';
+import { MobileCard, MobileCardField, MobileCardList } from '../../../components/ui/MobileCardList';
 
 const Rack3DContainer = lazyWithRetry(() => import('../Rack3D').then(m => ({ default: m.Rack3DContainer })));
 
@@ -48,11 +50,35 @@ export const RackSingleViewPanel: React.FC<RackSingleViewPanelProps> = React.mem
   onOpenInstallDeviceAtU, onDeviceMove, onDeviceSelect, onFallbackTo2D, onToggleFullscreen,
 }) => {
   const { hasModule } = useSystem();
+  const isMobile = useIsMobile();
+  const [mobileView, setMobileView] = useState<'list' | 'canvas'>('canvas');
   const monitoringAllowed = hasModule('monitoring');
   return (
   <>
     <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 border-b" style={{ borderColor: 'var(--card-border)' }}>
       <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+        {isMobile && (
+          <div className="flex shrink-0 items-center rounded-lg p-0.5" role="group" aria-label={zh ? '移动端视图切换' : 'Mobile view toggle'} style={{ background: 'var(--app-hover-bg)' }}>
+            <button
+              type="button"
+              data-testid="rack-single-mobile-list-btn"
+              onClick={() => setMobileView('list')}
+              className={`inline-flex min-h-[44px] items-center gap-1 rounded-md px-2.5 text-xs font-semibold ${mobileView === 'list' ? 'bg-cyan-600 text-white shadow-sm' : ''}`}
+              style={mobileView !== 'list' ? { color: 'var(--muted-text)' } : undefined}
+            >
+              <List size={14} />{zh ? '列表' : 'List'}
+            </button>
+            <button
+              type="button"
+              data-testid="rack-single-mobile-canvas-btn"
+              onClick={() => setMobileView('canvas')}
+              className={`inline-flex min-h-[44px] items-center gap-1 rounded-md px-2.5 text-xs font-semibold ${mobileView === 'canvas' ? 'bg-cyan-600 text-white shadow-sm' : ''}`}
+              style={mobileView !== 'canvas' ? { color: 'var(--muted-text)' } : undefined}
+            >
+              <Layers size={14} />{zh ? '画布' : 'Canvas'}
+            </button>
+          </div>
+        )}
         {viewMode === '2d' ? (
           <>
             <div className="flex shrink-0 items-center rounded-lg p-0.5" style={{ background: 'var(--app-hover-bg)' }}>
@@ -63,10 +89,10 @@ export const RackSingleViewPanel: React.FC<RackSingleViewPanelProps> = React.mem
               ))}
             </div>
             <div className="flex shrink-0 items-center gap-0.5 rounded-lg p-0.5" style={{ background: 'var(--app-hover-bg)' }}>
-              <button type="button" onClick={onZoomOut} className="shrink-0 p-1 rounded-md hover:bg-cyan-500/15" style={{ color: 'var(--muted-text)' }} title={zh ? '缩小' : 'Zoom out'} aria-label={zh ? '缩小' : 'Zoom out'}><ZoomOut size={12} /></button>
-              <button type="button" onClick={onResetZoom} className="shrink-0 whitespace-nowrap px-1.5 py-0.5 rounded-md text-[10.5px] font-mono font-medium hover:bg-cyan-500/15" style={{ color: 'var(--muted-text)' }}>{Math.round(rackScale * 100)}%</button>
-              <button type="button" onClick={onZoomIn} className="shrink-0 p-1 rounded-md hover:bg-cyan-500/15" style={{ color: 'var(--muted-text)' }} title={zh ? '放大' : 'Zoom in'} aria-label={zh ? '放大' : 'Zoom in'}><ZoomIn size={12} /></button>
-              <button type="button" onClick={onFitToScreen} className="shrink-0 p-1 rounded-md hover:bg-cyan-500/15" style={{ color: 'var(--muted-text)' }} title={zh ? '适应屏幕高度' : 'Fit height'} aria-label={zh ? '适应屏幕高度' : 'Fit height'}><Maximize2 size={12} /></button>
+              <button type="button" onClick={onZoomOut} className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-md p-1 hover:bg-cyan-500/15 md:min-h-0 md:min-w-0" style={{ color: 'var(--muted-text)' }} title={zh ? '缩小' : 'Zoom out'} aria-label={zh ? '缩小' : 'Zoom out'}><ZoomOut size={12} /></button>
+              <button type="button" onClick={onResetZoom} className="inline-flex min-h-[44px] shrink-0 items-center whitespace-nowrap rounded-md px-1.5 py-0.5 font-mono text-[10.5px] font-medium hover:bg-cyan-500/15 md:min-h-0" style={{ color: 'var(--muted-text)' }}>{Math.round(rackScale * 100)}%</button>
+              <button type="button" onClick={onZoomIn} className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-md p-1 hover:bg-cyan-500/15 md:min-h-0 md:min-w-0" style={{ color: 'var(--muted-text)' }} title={zh ? '放大' : 'Zoom in'} aria-label={zh ? '放大' : 'Zoom in'}><ZoomIn size={12} /></button>
+              <button type="button" onClick={onFitToScreen} className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-md p-1 hover:bg-cyan-500/15 md:min-h-0 md:min-w-0" style={{ color: 'var(--muted-text)' }} title={zh ? '适应屏幕高度' : 'Fit height'} aria-label={zh ? '适应屏幕高度' : 'Fit height'}><Maximize2 size={12} /></button>
               <button type="button" onClick={onScrollToDevices} className="flex shrink-0 whitespace-nowrap items-center gap-1 px-1.5 py-0.5 rounded-md text-[10.5px] font-medium text-cyan-600 hover:bg-cyan-500/15" title={zh ? '定位设备' : 'Locate'}>
                 <Crosshair size={11} /><span className="hidden xl:inline">{zh ? '定位设备' : 'Locate'}</span>
               </button>
@@ -139,8 +165,35 @@ export const RackSingleViewPanel: React.FC<RackSingleViewPanelProps> = React.mem
       </div>
     </div>
 
-    {viewMode === '3d' && rackVM ? (
-      <div className="flex-1 min-h-0 relative" style={{ paddingRight: drawerVisible ? 396 : undefined }}>
+    {isMobile && mobileView === 'list' ? (
+      <div className="flex-1 min-h-0 overflow-y-auto p-3" data-testid="rack-single-mobile-list">
+        {layout.devices.length === 0 ? (
+          <div className="py-10 text-center text-xs" style={{ color: 'var(--muted-text)' }}>{zh ? '当前机柜暂无已上架设备' : 'No devices installed in this rack'}</div>
+        ) : (
+          <MobileCardList>
+            {layout.devices.map((dev) => {
+              const isUMount = (dev.mount_kind || 'u_mount') === 'u_mount';
+              const hU = dev.height_u ?? dev.u_height ?? 1;
+              const uLabel = isUMount ? `U${dev.start_u ?? '—'}${hU > 1 && dev.start_u != null ? `–U${dev.start_u + hU - 1}` : ''}` : (dev.mount_kind || '—');
+              return (
+                <MobileCard
+                  key={dev.id}
+                  title={dev.name}
+                  subtitle={[dev.vendor, dev.model].filter(Boolean).join(' ') || dev.device_role}
+                  badge={<span className="rounded bg-cyan-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-cyan-700 dark:text-cyan-300">{uLabel}</span>}
+                  onClick={() => onDeviceSelect(dev.id)}
+                >
+                  <MobileCardField label={zh ? '高度' : 'Height'} value={`${hU}U`} />
+                  <MobileCardField label={zh ? '安装面' : 'Position'} value={dev.position || 'front'} />
+                  <MobileCardField label={zh ? '功率' : 'Power'} value={`${dev.power_watts ?? 0} W`} />
+                </MobileCard>
+              );
+            })}
+          </MobileCardList>
+        )}
+      </div>
+    ) : viewMode === '3d' && rackVM ? (
+      <div className="flex-1 min-h-0 relative touch-none" style={{ paddingRight: drawerVisible && !isMobile ? 396 : undefined }}>
         <React.Suspense fallback={<div className="flex items-center justify-center h-full text-xs" style={{ color: 'var(--muted-text)' }}>{zh ? '正在加载 3D 引擎...' : 'Loading 3D Engine...'}</div>}>
           <Rack3DContainer
             rackVM={rackVM}
@@ -154,7 +207,7 @@ export const RackSingleViewPanel: React.FC<RackSingleViewPanelProps> = React.mem
         </React.Suspense>
       </div>
     ) : (
-      <div className="flex-1 min-h-0 overflow-auto p-3" ref={rackScrollRef} style={{ paddingRight: drawerVisible ? 396 : undefined }}>
+      <div className="flex-1 min-h-0 overflow-auto p-3 touch-pan-x touch-pan-y" ref={rackScrollRef} style={{ paddingRight: drawerVisible && !isMobile ? 396 : undefined }}>
         <div style={{ transform: `scale(${rackScale})`, transformOrigin: 'top center' }}>
           {viewSide === 'both' ? (
             <div className="mx-auto flex w-full max-w-[960px] flex-wrap items-start justify-center gap-6">

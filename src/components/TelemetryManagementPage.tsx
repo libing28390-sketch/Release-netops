@@ -136,11 +136,11 @@ function CapacityTable({ capacity }: { capacity: TelemetryCollectorCapacity }) {
   ];
   const cell = (v: number | null | undefined, f?: (n: number) => string) => (v == null ? '—' : f ? f(v) : v.toLocaleString('zh-CN'));
   return (
-    <div className="mt-3 overflow-x-auto rounded-xl border border-[var(--card-border)]">
+    <div className="nx-scroll-hint-x mt-3 overflow-x-auto rounded-xl border border-[var(--card-border)]">
       <table className="w-full min-w-[500px] text-left text-[11px]">
-        <thead className="bg-black/[0.025] text-[10px] font-bold text-[var(--muted-text)] dark:bg-white/[0.035]"><tr><th className="px-3 py-2">容量维度</th><th className="px-3 py-2">上限</th><th className="px-3 py-2">已预留</th><th className="px-3 py-2">实测</th></tr></thead>
+        <thead className="bg-black/[0.025] text-[10px] font-bold text-[var(--muted-text)] dark:bg-white/[0.035]"><tr><th className="nx-mobile-sticky-col px-3 py-2">容量维度</th><th className="px-3 py-2">上限</th><th className="px-3 py-2">已预留</th><th className="px-3 py-2">实测</th></tr></thead>
         <tbody className="divide-y divide-[var(--card-border)]">
-          {dims.map(([k, l, f]) => <tr key={k}><th scope="row" className="px-3 py-2 font-semibold text-[var(--app-text)]">{l}</th><td className="px-3 py-2 text-[var(--muted-text)]">{cell(capacity.limit?.[k], f)}</td><td className="px-3 py-2 text-[var(--muted-text)]">{cell(capacity.reserved?.[k], f)}</td><td className="px-3 py-2 font-semibold text-[var(--app-text)]">{cell(capacity.observed?.[k], f)}</td></tr>)}
+          {dims.map(([k, l, f]) => <tr key={k}><th scope="row" className="nx-mobile-sticky-col px-3 py-2 font-semibold text-[var(--app-text)]">{l}</th><td className="px-3 py-2 text-[var(--muted-text)]">{cell(capacity.limit?.[k], f)}</td><td className="px-3 py-2 text-[var(--muted-text)]">{cell(capacity.reserved?.[k], f)}</td><td className="px-3 py-2 font-semibold text-[var(--app-text)]">{cell(capacity.observed?.[k], f)}</td></tr>)}
         </tbody>
       </table>
       <p className="border-t border-[var(--card-border)] px-3 py-2 text-[10px] text-[var(--muted-text)]">容量统计时间：{displayDate(capacity.measured_at)}</p>
@@ -450,7 +450,7 @@ const TelemetryManagementPage: React.FC<TelemetryManagementPageProps> = ({ canMa
               </div>
             </div>
             <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--card-border)] pt-3">
-              <FilterSearch className="relative min-w-[220px] flex-1 max-w-md" placeholder="搜索订阅设备、订阅名称或协议档..." value={subSearch} onChange={(v) => { setSubSearch(v); setPage(1); }} />
+              <FilterSearch className="relative min-w-0 flex-1 sm:min-w-[220px] max-w-md" placeholder="搜索订阅设备、订阅名称或协议档..." value={subSearch} onChange={(v) => { setSubSearch(v); setPage(1); }} />
               <div className="flex flex-wrap items-center gap-1">
                 {([['all', `全部 (${summaryTotal})`], ['connected', `已连接推流 (${count('connected')})`], ['awaiting', `等待设备推流 (${count('awaiting')})`], ['disabled', `已停用 (${count('disabled')})`], ['failed', `异常 / 告警 (${failedCount})`]] as const).map(([k, l]) => (
                   <button key={k} type="button" onClick={() => { setSubStateFilter(k); setPage(1); }} className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${subStateFilter === k ? 'bg-cyan-700 text-white' : 'border border-[var(--card-border)] bg-black/[0.02] text-[var(--muted-text)] hover:text-[var(--app-text)] dark:bg-white/[0.04]'}`}>{l}</button>
@@ -460,10 +460,10 @@ const TelemetryManagementPage: React.FC<TelemetryManagementPageProps> = ({ canMa
             {isLoading && currentPageSubscriptions.length === 0 ? (
               <div className="mt-4 flex items-center justify-center gap-2 rounded-xl border border-dashed border-[var(--card-border)] py-12 text-xs text-[var(--muted-text)]"><Loader2 size={15} className="animate-spin" />正在加载订阅…</div>
             ) : filteredSubscriptions.length ? (
-              <div className="mt-3 overflow-x-auto rounded-xl border border-[var(--card-border)]">
+              <div className="nx-scroll-hint-x mt-3 overflow-x-auto rounded-xl border border-[var(--card-border)]">
                 <table className="w-full min-w-[980px] text-left text-[11px]">
                   <thead className="bg-black/[0.025] text-[10px] font-bold text-[var(--muted-text)] dark:bg-white/[0.035]">
-                    <tr>{['设备', '订阅 / 协议档', '期望', '发布', '连接', '数据', '最近有效样本', '操作'].map((h) => <th key={h} className="px-3 py-2.5">{h}</th>)}</tr>
+                    <tr>{['设备', '订阅 / 协议档', '期望', '发布', '连接', '数据', '最近有效样本', '操作'].map((h, i) => <th key={h} className={`${i === 0 ? 'nx-mobile-sticky-col ' : ''}px-3 py-2.5`}>{h}</th>)}</tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--card-border)]">
                     {filteredSubscriptions.map((sub) => {
@@ -471,7 +471,7 @@ const TelemetryManagementPage: React.FC<TelemetryManagementPageProps> = ({ canMa
                       return (
                         <Fragment key={sub.id}>
                           <tr className="align-top">
-                            <td className="px-3 py-3"><p className="font-bold text-[var(--app-text)]">{label}</p><p className="mt-0.5 font-mono text-[10px] text-[var(--muted-text)]">{sub.asset_tag || sub.device_id}</p></td>
+                            <td className="nx-mobile-sticky-col px-3 py-3"><p className="font-bold text-[var(--app-text)]">{label}</p><p className="mt-0.5 font-mono text-[10px] text-[var(--muted-text)]">{sub.asset_tag || sub.device_id}</p></td>
                             <td className="px-3 py-3">
                               <p className="font-semibold text-[var(--app-text)]">{sub.name}</p>
                               <p className="mt-0.5 text-[10px] text-[var(--muted-text)]">{sub.profile_name || '未关联协议档'}{sub.template_name ? ` · ${sub.template_name} v${sub.template_version ?? '—'}` : ''}</p>
@@ -538,7 +538,7 @@ const TelemetryManagementPage: React.FC<TelemetryManagementPageProps> = ({ canMa
               )}
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <FilterSearch className="relative w-64" placeholder={protocolViewTab === 'profiles' ? '搜索协议名称或 Sensor Path...' : '搜索型号 (如 S5135S / CE6885 / Catalyst 9300 / Nexus 9300)...'} value={modelSearch} onChange={(v) => { setModelSearch(v); setModelPage(1); }} />
+              <FilterSearch className="relative w-full sm:w-64" placeholder={protocolViewTab === 'profiles' ? '搜索协议名称或 Sensor Path...' : '搜索型号 (如 S5135S / CE6885 / Catalyst 9300 / Nexus 9300)...'} value={modelSearch} onChange={(v) => { setModelSearch(v); setModelPage(1); }} />
               <div className="inline-flex rounded-xl border border-[var(--card-border)] bg-black/[0.02] p-0.5 dark:bg-white/[0.04]">
                 {([['all', '全部'], ['h3c', '华三 H3C'], ['huawei', '华为 Huawei'], ['cisco', '思科 Cisco']] as const).map(([k, l]) => (
                   <button key={k} type="button" onClick={() => { setModelVendorFilter(k); setModelPage(1); }} className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${modelVendorFilter === k ? 'bg-cyan-700 text-white' : 'text-[var(--muted-text)] hover:text-[var(--app-text)]'}`}>{l}</button>
@@ -548,11 +548,11 @@ const TelemetryManagementPage: React.FC<TelemetryManagementPageProps> = ({ canMa
           </div>
 
           {protocolViewTab === 'profiles' && (
-            <div className="mt-3.5 overflow-x-auto rounded-xl border border-[var(--card-border)]">
+            <div className="nx-scroll-hint-x mt-3.5 overflow-x-auto rounded-xl border border-[var(--card-border)]">
               <table className="w-full min-w-[960px] text-left text-xs">
                 <thead className="bg-black/[0.02] text-[11px] font-bold text-[var(--muted-text)] dark:bg-white/[0.03]">
                   <tr>
-                    {['协议档名称', '厂商', '封装协议', '适用机型系列', '软件版本', '默认采集路径 (Sensor Paths)', '状态'].map((h, i) => <th key={h} className={`whitespace-nowrap ${i === 0 ? 'px-3.5' : 'px-3'} py-2.5`}>{h}</th>)}
+                    {['协议档名称', '厂商', '封装协议', '适用机型系列', '软件版本', '默认采集路径 (Sensor Paths)', '状态'].map((h, i) => <th key={h} className={`whitespace-nowrap ${i === 0 ? 'nx-mobile-sticky-col px-3.5' : 'px-3'} py-2.5`}>{h}</th>)}
                     <th className="whitespace-nowrap px-3.5 py-2.5 text-right">操作</th>
                   </tr>
                 </thead>
@@ -564,7 +564,7 @@ const TelemetryManagementPage: React.FC<TelemetryManagementPageProps> = ({ canMa
                     return (
                       <Fragment key={profile.id}>
                         <tr className="align-middle transition hover:bg-black/[0.015] dark:hover:bg-white/[0.02]">
-                          <td className="px-3.5 py-3"><p className="whitespace-nowrap font-bold text-[var(--app-text)]">{profileDisplayName(profile)}</p><code className="mt-0.5 block whitespace-nowrap font-mono text-[10px] text-[var(--muted-text)]">{profile.profile_key}</code></td>
+                          <td className="nx-mobile-sticky-col px-3.5 py-3"><p className="whitespace-nowrap font-bold text-[var(--app-text)]">{profileDisplayName(profile)}</p><code className="mt-0.5 block whitespace-nowrap font-mono text-[10px] text-[var(--muted-text)]">{profile.profile_key}</code></td>
                           <td className="whitespace-nowrap px-3 py-3"><span className={`inline-flex items-center whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-bold ${vendorBadgeCls(vKey)}`}>{vKey === 'huawei' ? '华为 Huawei' : vKey === 'cisco' ? '思科 Cisco' : '华三 H3C'}</span></td>
                           <td className="whitespace-nowrap px-3 py-3"><span className="inline-flex whitespace-nowrap rounded-md border border-[var(--card-border)] bg-black/[0.02] px-2 py-0.5 font-mono text-[11px] font-semibold text-[var(--app-text)] dark:bg-white/[0.04]">{encap}</span></td>
                           <td className="px-3 py-3">
@@ -615,16 +615,16 @@ const TelemetryManagementPage: React.FC<TelemetryManagementPageProps> = ({ canMa
           )}
 
           {protocolViewTab === 'models' && (
-            <div className="mt-3.5 overflow-x-auto rounded-xl border border-[var(--card-border)]">
+            <div className="nx-scroll-hint-x mt-3.5 overflow-x-auto rounded-xl border border-[var(--card-border)]">
               <table className="w-full min-w-[920px] text-left text-xs">
                 <thead className="bg-black/[0.02] text-[11px] font-bold text-[var(--muted-text)] dark:bg-white/[0.03]">
-                  <tr><th className="w-12 whitespace-nowrap px-3 py-2.5 text-center">#</th>{['设备具体型号 (SKU)', '厂商', '所属系列', '设备分类', '软件版本要求', '默认匹配协议档', '状态'].map((h) => <th key={h} className="whitespace-nowrap px-3 py-2.5">{h}</th>)}</tr>
+                  <tr><th className="w-12 whitespace-nowrap px-3 py-2.5 text-center">#</th>{['设备具体型号 (SKU)', '厂商', '所属系列', '设备分类', '软件版本要求', '默认匹配协议档', '状态'].map((h, colIdx) => <th key={h} className={`${colIdx === 0 ? 'nx-mobile-sticky-col ' : ''}whitespace-nowrap px-3 py-2.5`}>{h}</th>)}</tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--card-border)]">
                   {pagedModelRows.map((row, idx) => (
                     <tr key={`${row.vendor}:${row.sku}`} className="hover:bg-black/[0.015] dark:hover:bg-white/[0.02]">
                       <td className="whitespace-nowrap px-3 py-2.5 text-center font-mono text-[11px] text-[var(--muted-text)]">{(safeModelPage - 1) * modelPageSize + idx + 1}</td>
-                      <td className="whitespace-nowrap px-3 py-2.5 font-mono font-extrabold text-[var(--app-text)]">{row.sku}</td>
+                      <td className="nx-mobile-sticky-col whitespace-nowrap px-3 py-2.5 font-mono font-extrabold text-[var(--app-text)]">{row.sku}</td>
                       <td className="whitespace-nowrap px-3 py-2.5"><span className={`inline-flex items-center whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-bold ${vendorBadgeCls(row.vendor)}`}>{row.vendorLabel}</span></td>
                       <td className="whitespace-nowrap px-3 py-2.5 font-semibold text-[var(--app-text)]">{row.seriesName}</td>
                       <td className="whitespace-nowrap px-3 py-2.5 text-[var(--muted-text)]">{row.category}</td>
@@ -645,14 +645,14 @@ const TelemetryManagementPage: React.FC<TelemetryManagementPageProps> = ({ canMa
         <div className="space-y-4">
           <section className="rounded-2xl border border-[var(--card-border)] bg-[var(--card-bg)] p-4 shadow-sm md:p-5">
             <h2 className="flex items-center gap-2 text-sm font-extrabold text-[var(--app-text)]"><Server size={16} className="text-cyan-700" />gRPC Dial-out 接收器端点与协议解包服务列表</h2>
-            <div className="mt-3 overflow-x-auto rounded-xl border border-[var(--card-border)]">
+            <div className="nx-scroll-hint-x mt-3 overflow-x-auto rounded-xl border border-[var(--card-border)]">
               <table className="w-full min-w-[760px] text-left text-[11px]">
                 <thead className="bg-black/[0.025] text-[10px] font-bold text-[var(--muted-text)] dark:bg-white/[0.035]">
-                  <tr>{['服务模块', 'gRPC 服务标识 / 监听端点', 'Protobuf 消息帧格式', '安全与认证模式', '运行状态'].map((h) => <th key={h} className="px-3 py-2.5">{h}</th>)}</tr>
+                  <tr>{['服务模块', 'gRPC 服务标识 / 监听端点', 'Protobuf 消息帧格式', '安全与认证模式', '运行状态'].map((h, colIdx) => <th key={h} className={`${colIdx === 0 ? 'nx-mobile-sticky-col ' : ''}px-3 py-2.5`}>{h}</th>)}</tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--card-border)]">
                   <tr>
-                    <td className="px-3 py-2.5 font-bold text-[var(--app-text)]">本地 Telemetry gRPC 接收器</td>
+                    <td className="nx-mobile-sticky-col px-3 py-2.5 font-bold text-[var(--app-text)]">本地 Telemetry gRPC 接收器</td>
                     <td className={`px-3 py-2.5 font-mono font-bold ${collectors[0]?.endpoint_configured && collectors[0]?.target_address ? 'text-cyan-700 dark:text-cyan-300' : 'text-amber-700 dark:text-amber-300'}`}>
                       {collectors[0]?.endpoint_configured && collectors[0]?.target_address ? `${collectors[0].target_address}:${collectors[0].grpc_port || 10051}` : `${UNCONFIGURED_TELEMETRY_ENDPOINT_PLACEHOLDER}:${collectors[0]?.grpc_port || 10051}`}
                     </td>
@@ -677,7 +677,7 @@ const TelemetryManagementPage: React.FC<TelemetryManagementPageProps> = ({ canMa
                   </tr>
                   {STATIC_DECODERS.map(([name, svc, fmt, auth]) => (
                     <tr key={svc}>
-                      <td className="px-3 py-2.5 font-bold text-[var(--app-text)]">{name}</td>
+                      <td className="nx-mobile-sticky-col px-3 py-2.5 font-bold text-[var(--app-text)]">{name}</td>
                       <td className="px-3 py-2.5 font-mono text-[var(--app-text)]">{svc}</td>
                       <td className="px-3 py-2.5 font-mono text-[var(--muted-text)]">{fmt}</td>
                       <td className="px-3 py-2.5 text-[var(--muted-text)]">{auth}</td>

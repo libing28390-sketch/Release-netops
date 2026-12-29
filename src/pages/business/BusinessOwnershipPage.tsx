@@ -11,9 +11,11 @@ import { StatusBadge } from '../../components/ui/StatusBadge';
 import { TableActionCell, TableActionHeader } from '../../components/ui/TableActionColumn';
 import { ListSearchInput, ListToolbar } from '../../components/ui/TableListControls';
 import { TicketDialog } from '../../components/tickets/TicketUI';
+import { MobileCard, MobileCardField, MobileCardList } from '../../components/ui/MobileCardList';
+import { useIsMobile } from '../../hooks/useIsMobile';
 import { formatBandwidth } from '../../domain/businessProfile';
 import { businessApi, type AssignmentHistoryRow, type EvidenceSourceRow, type SalesOption, type ServiceChangeRow, type ServiceOwnerRow } from './api';
-import { FailureState, InlineError, LoadingState, PageShell, Section, StaleNotice, usePagedList } from './components';
+import { BUSINESS_DIALOG_CLASS, FailureState, InlineError, LoadingState, PageShell, Section, StaleNotice, usePagedList } from './components';
 import { formatDateTime, serviceTypeLabel } from './labels';
 import { useAdminSubmit, type AdminPageProps } from './adminForms';
 
@@ -25,6 +27,7 @@ const ownerError = (code: string | undefined, zh: boolean, onConflict?: () => vo
 
 const BusinessOwnershipPage: React.FC<AdminPageProps> = ({ language, showToast }) => {
   const zh = language === 'zh';
+  const isMobile = useIsMobile();
   const [searchInput, setSearchInput] = useState('');
   const [search, setSearch] = useState('');
   const [owner, setOwner] = useState('');
@@ -75,12 +78,12 @@ const BusinessOwnershipPage: React.FC<AdminPageProps> = ({ language, showToast }
       />
       <div className="overflow-hidden rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface)] shadow-sm">
         <ListToolbar className="p-3 sm:p-4">
-          <ListSearchInput language={language} value={searchInput} className="min-w-[260px] flex-1"
+          <ListSearchInput language={language} value={searchInput} className="w-full min-w-0 sm:min-w-[260px] sm:flex-1"
             aria-label={zh ? '搜索业务编号、名称、客户或销售' : 'Search'} placeholder={zh ? '业务编号 / 名称 / 客户 / 销售' : 'Code / name / customer / sales'}
             onChange={(e) => setSearchInput(e.target.value)} onSearch={() => { setPage(1); setSearch(searchInput.trim()); }}
             onClear={() => { setSearchInput(''); setSearch(''); setPage(1); }} />
           <select aria-label={zh ? '归属状态' : 'Ownership'} value={owner} onChange={(e) => { setOwner(e.target.value); setPage(1); }}
-            className="rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface)] px-3 py-2 text-xs outline-none focus:border-[var(--ui-accent)]">
+            className="min-h-[44px] w-full rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface)] px-3 py-2 text-xs outline-none focus:border-[var(--ui-accent)] sm:min-h-0 sm:w-auto">
             <option value="">{zh ? '全部归属' : 'All'}</option>
             <option value="assigned">{zh ? '已分配' : 'Assigned'}</option>
             <option value="unassigned">{zh ? '未分配' : 'Unassigned'}</option>
@@ -97,7 +100,49 @@ const BusinessOwnershipPage: React.FC<AdminPageProps> = ({ language, showToast }
         {phase === 'loading' && <LoadingState zh={zh} />}
         {phase !== 'loading' && phase !== 'ready' && <FailureState failure={phase} zh={zh} onRetry={() => void reload()} />}
         {phase === 'ready' && rows.length === 0 && <EmptyState className="m-4" icon={UserCheck} title={zh ? '没有符合条件的业务' : 'No services'} description={zh ? '专线业务在专线中心维护，或在开通实施归档后自动生成。' : 'Services come from the WAN center or from archived activations.'} />}
-        {phase === 'ready' && rows.length > 0 && (
+        {phase === 'ready' && rows.length > 0 && isMobile && (
+          <MobileCardList className="p-3">
+            {rows.map((row) => (
+              <MobileCard
+                key={row.id}
+                title={row.name}
+                subtitle={<span className="font-mono text-[11px]">{row.service_code} · {serviceTypeLabel(row.service_type, zh)}</span>}
+                badge={row.sales_user_id
+                  ? (row.sales_status !== 'active'
+                    ? <StatusBadge tone="danger">{zh ? '账号已停用，需转交' : 'Disabled — hand over'}</StatusBadge>
+                    : <StatusBadge tone="success">{zh ? '已分配' : 'Assigned'}</StatusBadge>)
+                  : <StatusBadge tone="warning">{zh ? '未分配' : 'Unassigned'}</StatusBadge>}
+                actions={(
+                  <>
+                    <ActionButton
+                      size="sm"
+                      icon={Pencil}
+                      className="min-h-[44px]"
+                      aria-label={row.sales_user_id ? (zh ? `转交或解除 ${row.service_code}` : 'Transfer / clear') : (zh ? `分配 ${row.service_code}` : 'Assign')}
+                      onClick={() => setEditing(row)}
+                    >
+                      {row.sales_user_id ? (zh ? '转交/解除' : 'Transfer') : (zh ? '分配' : 'Assign')}
+                    </ActionButton>
+                    <ActionButton
+                      size="sm"
+                      icon={History}
+                      className="min-h-[44px]"
+                      aria-label={zh ? `归属历史与监控来源 ${row.service_code}` : 'History & sources'}
+                      onClick={() => setViewing(row)}
+                    >
+                      {zh ? '历史与来源' : 'History'}
+                    </ActionButton>
+                  </>
+                )}
+              >
+                <MobileCardField label={zh ? '客户' : 'Customer'} value={row.customer_name || (zh ? '未关联' : 'Not linked')} />
+                <MobileCardField label={zh ? '负责销售' : 'Sales owner'} value={row.sales_user_id ? (row.sales_name || '—') : (zh ? '未分配' : 'Unassigned')} />
+                <MobileCardField label={zh ? '分配时间' : 'Assigned'} value={formatDateTime(row.assigned_at)} />
+              </MobileCard>
+            ))}
+          </MobileCardList>
+        )}
+        {phase === 'ready' && rows.length > 0 && !isMobile && (
           <div className="overflow-x-auto">
             <DataTable unstyled className="nx-data-table min-w-[900px] text-[13px]" exportConfig={{ filename: 'business-ownership', language: zh ? 'zh' : 'en' }}>
               <thead className="sticky top-0 z-10 border-b border-[var(--ui-border)] bg-[var(--ui-surface-muted)]">
@@ -171,7 +216,7 @@ const AssignDialog: React.FC<{
   );
   return (
     <TicketDialog title={row.sales_user_id ? (zh ? '转交或解除负责销售' : 'Transfer or clear owner') : (zh ? '分配负责销售' : 'Assign owner')}
-      description={`${row.service_code} · ${row.name}`} onClose={onClose} closeDisabled={busy} language={language} widthClassName="max-w-lg" bodyClassName="space-y-4"
+      description={`${row.service_code} · ${row.name}`} onClose={onClose} closeDisabled={busy} language={language} widthClassName="max-w-lg" className={BUSINESS_DIALOG_CLASS} bodyClassName="space-y-4"
       actions={<><ActionButton onClick={onClose} disabled={busy}>{zh ? '取消' : 'Cancel'}</ActionButton><ActionButton variant="primary" disabled={busy || unchanged || !reason.trim()} onClick={() => void save()}>{zh ? '保存' : 'Save'}</ActionButton></>}>
       <SelectField label={zh ? '负责销售' : 'Sales owner'} value={target} onChange={setTarget} language={zh ? 'zh' : 'en'} disabled={busy}
         placeholder={zh ? '（解除，不分配）' : '(clear)'} options={options.map((o) => ({ value: o.id, label: o.display_name }))}
@@ -204,6 +249,7 @@ const BW_QUICK = ['50', '100', '200', '500', '1000', '10000'] as const;
 
 const ServiceInfoDialog: React.FC<{ row: ServiceOwnerRow; language: string; onClose: () => void; showToast: AdminPageProps['showToast'] }> = ({ row, language, onClose, showToast }) => {
   const zh = language === 'zh';
+  const isMobile = useIsMobile();
   const [history, setHistory] = useState<AssignmentHistoryRow[] | null>(null);
   const [sources, setSources] = useState<EvidenceSourceRow[] | null>(null);
   const [changes, setChanges] = useState<ServiceChangeRow[]>([]);
@@ -285,7 +331,7 @@ const ServiceInfoDialog: React.FC<{ row: ServiceOwnerRow; language: string; onCl
   );
   return (
     <TicketDialog title={`${row.service_code} · ${row.name}`} description={zh ? '生命周期变更履历、归属历史与监控数据来源' : 'Lifecycle change history, ownership and monitoring sources'}
-      onClose={onClose} language={language} widthClassName="max-w-4xl" bodyClassName="space-y-4">
+      onClose={onClose} language={language} widthClassName="max-w-4xl" className={BUSINESS_DIALOG_CLASS} bodyClassName="space-y-4">
       {failed && <FailureState failure="error" zh={zh} onRetry={() => void load()} />}
       {!failed && !history && <LoadingState zh={zh} />}
       {history && (
@@ -295,7 +341,7 @@ const ServiceInfoDialog: React.FC<{ row: ServiceOwnerRow; language: string; onCl
           actions={<ActionButton size="sm" variant={showChangeForm ? 'default' : 'primary'} icon={Plus} onClick={() => setShowChangeForm((v) => !v)}>{showChangeForm ? (zh ? '收起表单' : 'Hide form') : (zh ? '登记升降速 / 变更' : 'Record change')}</ActionButton>}
         >
           {showChangeForm && (
-            <div className="mb-4 grid grid-cols-1 gap-3 rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface-muted)]/30 p-3.5 md:grid-cols-2">
+            <div className="mb-4 grid grid-cols-1 gap-3 rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface-muted)]/30 p-3.5 sm:grid-cols-2">
               <SelectField label={zh ? '变更类型' : 'Change type'} value={changeForm.change_type} onChange={(v) => setChangeForm({ ...changeForm, change_type: v })} language={zh ? 'zh' : 'en'} disabled={changeBusy}
                 options={Object.entries(CHANGE_TYPE_LABELS).map(([value, [zhL, enL]]) => ({ value, label: zh ? zhL : enL }))} />
               <div>
@@ -305,17 +351,17 @@ const ServiceInfoDialog: React.FC<{ row: ServiceOwnerRow; language: string; onCl
                   value={changeForm.effective_date}
                   disabled={changeBusy}
                   onChange={(e) => setChangeForm({ ...changeForm, effective_date: e.target.value })}
-                  className="h-[38px] w-full rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-3 text-xs text-[var(--ui-fg)] outline-none focus:border-[var(--ui-accent)]"
+                  className="min-h-[44px] w-full rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-3 text-xs text-[var(--ui-fg)] outline-none focus:border-[var(--ui-accent)] sm:min-h-[38px]"
                 />
               </div>
               {(changeForm.change_type === 'activation' || changeForm.change_type === 'upgrade' || changeForm.change_type === 'downgrade') && (
                 <>
-                  <div className="md:col-span-2 flex flex-wrap items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5 sm:col-span-2">
                     <span className="text-[11px] text-[var(--ui-fg-muted)]">{zh ? '目标对称带宽快捷选择：' : 'Target bandwidth:'}</span>
                     {BW_QUICK.map((mbps) => (
                       <button key={mbps} type="button" disabled={changeBusy}
                         onClick={() => setChangeForm((cur) => ({ ...cur, down: mbps, up: mbps }))}
-                        className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${changeForm.down === mbps && changeForm.up === mbps ? 'border-[var(--ui-accent)] bg-[var(--ui-accent-subtle)] text-[var(--ui-accent)]' : 'border-[var(--ui-border)] bg-[var(--ui-surface)] text-[var(--ui-fg-muted)] hover:text-[var(--ui-fg)]'}`}>
+                        className={`rounded-full border px-2.5 py-1 text-[11px] font-medium sm:py-0.5 ${changeForm.down === mbps && changeForm.up === mbps ? 'border-[var(--ui-accent)] bg-[var(--ui-accent-subtle)] text-[var(--ui-accent)]' : 'border-[var(--ui-border)] bg-[var(--ui-surface)] text-[var(--ui-fg-muted)] hover:text-[var(--ui-fg)]'}`}>
                         {Number(mbps) >= 1000 ? `${Number(mbps) / 1000}G` : `${mbps}M`}
                       </button>
                     ))}
@@ -326,8 +372,8 @@ const ServiceInfoDialog: React.FC<{ row: ServiceOwnerRow; language: string; onCl
               )}
               <TextField label={zh ? '关联工单 / 变更单号（选填）' : 'Ticket / change order ref (optional)'} value={changeForm.ticket_ref} onChange={(v) => setChangeForm({ ...changeForm, ticket_ref: v })} disabled={changeBusy} placeholder="CO-20261214-001" />
               <TextField label={zh ? '变更原因 *' : 'Reason (required)'} value={changeForm.reason} onChange={(v) => setChangeForm({ ...changeForm, reason: v })} disabled={changeBusy} placeholder={zh ? '例如：客户业务增长，由 100M 扩容至 200M' : 'e.g. Customer upgrade 100M -> 200M'} />
-              {changeError && <div className="md:col-span-2"><InlineError message={changeError} /></div>}
-              <div className="flex justify-end gap-2 md:col-span-2">
+              {changeError && <div className="sm:col-span-2"><InlineError message={changeError} /></div>}
+              <div className="flex flex-wrap justify-end gap-2 sm:col-span-2">
                 <ActionButton onClick={() => setShowChangeForm(false)} disabled={changeBusy}>{zh ? '取消' : 'Cancel'}</ActionButton>
                 <ActionButton variant="primary" disabled={changeBusy || !changeForm.reason.trim()} onClick={() => void submitChange()}>{zh ? '保存变更记录' : 'Save change'}</ActionButton>
               </div>
@@ -374,6 +420,23 @@ const ServiceInfoDialog: React.FC<{ row: ServiceOwnerRow; language: string; onCl
       {history && (
         <Section title={zh ? '归属历史' : 'Ownership history'} icon={History}>
           {history.length ? (
+            isMobile ? (
+              <MobileCardList>
+                {history.map((h) => (
+                  <MobileCard
+                    key={h.id}
+                    title={h.sales_name || h.sales_user_id}
+                    badge={!h.revoked_at ? <StatusBadge tone="success">{zh ? '当前' : 'Current'}</StatusBadge> : undefined}
+                  >
+                    <MobileCardField label={zh ? '分配' : 'Assigned'} value={`${formatDateTime(h.assigned_at)} · ${h.assigned_by}`} />
+                    <MobileCardField label={zh ? '原因' : 'Reason'} value={h.reason || '—'} />
+                    {h.revoked_at && (
+                      <MobileCardField label={zh ? '结束' : 'Ended'} value={`${formatDateTime(h.revoked_at)} · ${h.revoked_by || ''}${h.revoke_reason ? ` · ${h.revoke_reason}` : ''}`} />
+                    )}
+                  </MobileCard>
+                ))}
+              </MobileCardList>
+            ) : (
             <div className="overflow-x-auto">
               <DataTable density="compact" className="min-w-[640px] text-[13px]">
                 <thead><tr><th scope="col">{zh ? '销售' : 'Sales'}</th><th scope="col">{zh ? '分配' : 'Assigned'}</th><th scope="col">{zh ? '原因' : 'Reason'}</th><th scope="col">{zh ? '结束' : 'Ended'}</th></tr></thead>
@@ -389,6 +452,7 @@ const ServiceInfoDialog: React.FC<{ row: ServiceOwnerRow; language: string; onCl
                 </tbody>
               </DataTable>
             </div>
+            )
           ) : <p className="text-[var(--ui-text-caption)] text-[var(--ui-fg-muted)]">{zh ? '从未分配过负责销售。' : 'Never assigned.'}</p>}
         </Section>
       )}
@@ -398,8 +462,8 @@ const ServiceInfoDialog: React.FC<{ row: ServiceOwnerRow; language: string; onCl
             <ul className="divide-y divide-[var(--ui-border)]">
               {sources.map((s) => (
                 <li key={s.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-[var(--ui-text-body)]">
-                  <span><span className="font-semibold">{s.source_kind === 'nqa' ? 'NQA' : (zh ? '线路探测' : 'Line probe')}</span> · <span className="font-mono">{s.source_ref}</span> · {(PATH_SCOPES[s.path_scope] || [s.path_scope, s.path_scope])[zh ? 0 : 1]}</span>
-                  <span className="flex items-center gap-2 text-xs text-[var(--ui-fg-muted)]">
+                  <span className="min-w-0 break-words"><span className="font-semibold">{s.source_kind === 'nqa' ? 'NQA' : (zh ? '线路探测' : 'Line probe')}</span> · <span className="break-all font-mono">{s.source_ref}</span> · {(PATH_SCOPES[s.path_scope] || [s.path_scope, s.path_scope])[zh ? 0 : 1]}</span>
+                  <span className="flex flex-wrap items-center gap-2 text-xs text-[var(--ui-fg-muted)]">
                     {s.current && s.enabled ? <StatusBadge tone="success">{zh ? '生效' : 'Active'}</StatusBadge> : <StatusBadge>{zh ? '配置已变更，停用' : 'Stale config'}</StatusBadge>}
                     {s.approved_by} · {formatDateTime(s.approved_at)}
                   </span>
@@ -407,15 +471,15 @@ const ServiceInfoDialog: React.FC<{ row: ServiceOwnerRow; language: string; onCl
               ))}
             </ul>
           ) : <p className="text-[var(--ui-text-caption)] text-[var(--ui-fg-muted)]">{zh ? '未登记来源时，销售看到“监控未配置”，不会显示任何数值。' : 'Without a source, sales see “monitoring not configured”.'}</p>}
-          <div className="mt-3 grid grid-cols-1 gap-3 border-t border-[var(--ui-border)] pt-3 md:grid-cols-2">
+          <div className="mt-3 grid grid-cols-1 gap-3 border-t border-[var(--ui-border)] pt-3 sm:grid-cols-2">
             <SelectField label={zh ? '来源类型' : 'Kind'} value={form.source_kind} onChange={(v) => setForm({ ...form, source_kind: v })} language={zh ? 'zh' : 'en'} disabled={busy}
               options={[{ value: 'line_probe', label: zh ? '线路探测（line probe）' : 'Line probe' }, { value: 'nqa', label: 'NQA' }]} />
             <TextField label={zh ? '来源编号（探测任务/NQA 测试 ID）' : 'Source ID'} value={form.source_ref} onChange={(v) => setForm({ ...form, source_ref: v })} disabled={busy} />
             <SelectField label={zh ? '测量路径' : 'Path scope'} value={form.path_scope} onChange={(v) => setForm({ ...form, path_scope: v })} language={zh ? 'zh' : 'en'} disabled={busy}
               options={Object.entries(PATH_SCOPES).map(([value, label]) => ({ value, label: label[zh ? 0 : 1] }))} />
             <TextField label={zh ? '数据新鲜度窗口（秒）' : 'Freshness window (s)'} type="number" min={30} max={86400} value={form.freshness} onChange={(v) => setForm({ ...form, freshness: v })} disabled={busy} />
-            {error && <div className="md:col-span-2"><InlineError message={error} /></div>}
-            <div className="flex justify-end md:col-span-2"><ActionButton variant="primary" disabled={busy || !form.source_ref.trim()} onClick={() => void register()}>{zh ? '登记来源' : 'Register'}</ActionButton></div>
+            {error && <div className="sm:col-span-2"><InlineError message={error} /></div>}
+            <div className="flex justify-end sm:col-span-2"><ActionButton variant="primary" disabled={busy || !form.source_ref.trim()} onClick={() => void register()}>{zh ? '登记来源' : 'Register'}</ActionButton></div>
           </div>
         </Section>
       )}

@@ -10,6 +10,8 @@ import { ActionIconButton } from '../../components/ui/ActionIconButton';
 import { CrudModal } from '../../components/ui/CrudModal';
 import { TableActionCell, TableActionHeader } from '../../components/ui/TableActionColumn';
 import { useEscapeClose } from '../../hooks/useEscapeClose';
+import { useIsMobile } from '../../hooks/useIsMobile';
+import { MobileCard, MobileCardField, MobileCardList } from '../../components/ui/MobileCardList';
 import Pagination from '../../components/Pagination';
 import { DataTable } from '../../components/DataTable';
 import PageHero from '../../components/PageHero';
@@ -73,6 +75,7 @@ const sameManifest = (l: ScheduledJobOperationManifest | null, r: ScheduledJobOp
 
 const ScheduledJobsTab: React.FC<ScheduledJobsTabProps> = ({ language, showToast }) => {
   const zh = language === 'zh';
+  const isMobile = useIsMobile();
   const L = <T,>(a: T, b: T): T => (zh ? a : b);
   const navigate = useNavigate();
   const location = useLocation();
@@ -639,13 +642,13 @@ const ScheduledJobsTab: React.FC<ScheduledJobsTabProps> = ({ language, showToast
               </button>
             ) : undefined}
           >
-            <div className="flex items-center gap-1 overflow-x-auto custom-scrollbar py-0.5">
+            <div className="flex w-full md:w-auto max-w-full items-center gap-1 overflow-x-auto custom-scrollbar py-0.5">
               {categoryTabs.map(({ key, label, count, icon: Icon, dividerBefore }) => (
                 <React.Fragment key={key}>
                   {dividerBefore && <div className="w-px h-5 bg-slate-300/60 mx-1" />}
                   <button
                     onClick={() => { setPage(1); setActiveCategory(key); if (key === 'system') setSystemCollapsed(false); }}
-                    className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all whitespace-nowrap shrink-0 ${activeCategory === key ? 'bg-white text-blue-700 shadow-sm border border-blue-100' : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'}`}
+                    className={`min-h-9 sm:min-h-0 flex items-center gap-2 px-3 sm:px-3.5 py-2 rounded-xl text-xs font-bold transition-all whitespace-nowrap shrink-0 ${activeCategory === key ? 'bg-white text-blue-700 shadow-sm border border-blue-100' : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'}`}
                   >
                     {Icon && <Icon size={13} className={activeCategory === key ? 'text-blue-600' : 'text-slate-400'} />}
                     <span>{label}</span>
@@ -684,6 +687,33 @@ const ScheduledJobsTab: React.FC<ScheduledJobsTabProps> = ({ language, showToast
                 <button className="text-slate-400 hover:text-slate-600 p-1"><ChevronUp size={16} className={`transition-transform duration-200 ${systemCollapsed ? 'rotate-180' : ''}`} /></button>
               </div>
               {!systemCollapsed && (
+                isMobile ? (
+                  <div className="p-3">
+                    <MobileCardList>
+                      {filteredSystemJobs.map((sj) => {
+                        const Icon = sj.action_type === 'backup' ? Database : sj.action_type === 'inspection' ? Activity : sj.action_type === 'password_rotation' ? Shield : CalendarClock;
+                        const tone = sj.action_type === 'inspection' ? 'bg-emerald-50 text-emerald-600 border-emerald-100' : sj.action_type === 'backup' ? 'bg-indigo-50 text-indigo-600 border-indigo-100' : sj.action_type === 'password_rotation' ? 'bg-amber-50 text-amber-600 border-amber-100' : 'bg-cyan-50 text-cyan-600 border-cyan-100';
+                        const nextAt = sj.next_run_at ? new Date(sj.next_run_at).toLocaleString(zh ? 'zh-CN' : 'en-US', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '-';
+                        return (
+                          <MobileCard
+                            key={sj.id}
+                            title={(
+                              <span className="inline-flex items-center gap-2">
+                                <span className={`w-6 h-6 rounded flex items-center justify-center shrink-0 border ${tone}`}><Icon size={13} /></span>
+                                <span>{zh ? sj.name_zh : sj.name_en}</span>
+                              </span>
+                            )}
+                            subtitle={zh ? sj.description_zh : sj.description_en}
+                            actions={sj.deep_link ? <ActionIconButton icon={Settings2} label={L('配置规则', 'Configure rule')} variant="accent" className="min-h-9 min-w-9" onClick={() => navigate(sj.deep_link!)} /> : <span className="text-[11px] text-slate-400 italic">{L('内核保护', 'Kernel Protected')}</span>}
+                          >
+                            <MobileCardField label={L('触发发条', 'Trigger')} value={<span className="bg-cyan-50 px-2 py-0.5 rounded border border-cyan-100 font-mono text-[11px] text-cyan-700">{sj.trigger || 'CRON Daemon'}</span>} />
+                            {nextAt !== '-' && <MobileCardField label={L('下次执行', 'Next Run')} value={<span className="font-mono text-[11px]">{nextAt}</span>} />}
+                          </MobileCard>
+                        );
+                      })}
+                    </MobileCardList>
+                  </div>
+                ) : (
                 <div className="overflow-x-auto">
                   <DataTable className="text-left" exportConfig={{ filename: 'scheduled-jobs-system', language: zh ? 'zh' : 'en', disabled: filteredSystemJobs.length === 0, exportData: exportSystemJobs }}>
                     <thead>
@@ -711,6 +741,7 @@ const ScheduledJobsTab: React.FC<ScheduledJobsTabProps> = ({ language, showToast
                     </tbody>
                   </DataTable>
                 </div>
+                )
               )}
             </div>
           )}
@@ -726,6 +757,50 @@ const ScheduledJobsTab: React.FC<ScheduledJobsTabProps> = ({ language, showToast
               </div>
               {loading ? (
                 <div className="flex items-center justify-center py-16 text-slate-400"><RotateCcw size={16} className="animate-spin mr-2 text-cyan-600" /><span className="text-xs">{L('数据加载中...', 'Loading jobs...')}</span></div>
+              ) : jobs.length > 0 && isMobile ? (
+                <div data-testid="scheduled-jobs-mobile-list">
+                  <MobileCardList>
+                    {jobs.map((job) => {
+                      const isEnabled = !!job.enabled;
+                      const isSystemManaged = job.authorization_mode === 'system';
+                      let scopeDesc = describeScope(job.device_scope, job.device_filter, zh);
+                      if (job.device_scope === 'composite') {
+                        try { const f: unknown = JSON.parse(job.device_filter || '{}'); if (f && typeof f === 'object' && !Array.isArray(f) && (f as CollectionPlanFilters).platform) scopeDesc = `${scopeDesc} · ${(f as CollectionPlanFilters).platform}`; } catch { /* ignore */ }
+                      }
+                      const scriptLabel = job.script_id ? (availableScripts.find((s) => s.id === job.script_id)?.name || job.script_id) : '';
+                      return (
+                        <MobileCard
+                          key={job.id}
+                          title={job.name || '—'}
+                          subtitle={scriptLabel || undefined}
+                          badge={<span className={`inline-flex whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-bold ${isEnabled ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600'}`}>{isEnabled ? L('已启用', 'Enabled') : L('已停用', 'Disabled')}</span>}
+                          onClick={() => setDetailJob(job)}
+                          actions={(
+                            <>
+                              <ActionIconButton icon={Eye} label={L('查看详情', 'View details')} className="min-h-9 min-w-9" onClick={() => setDetailJob(job)} />
+                              {!isSystemManaged && (
+                                <>
+                                  <ActionIconButton icon={Pencil} label={L('编辑作业', 'Edit job')} className="min-h-9 min-w-9" onClick={() => openEditModal(job)} />
+                                  <ActionIconButton icon={isEnabled ? PowerOff : Power} label={isEnabled ? L('停用作业', 'Disable job') : L('启用作业', 'Enable job')} variant={isEnabled ? 'default' : 'success'} className="min-h-9 min-w-9" onClick={() => void toggleJobEnabled(job)} />
+                                  {deleteConfirmId === job.id ? (
+                                    <div className="flex items-center gap-1.5">
+                                      <button onClick={() => void openDeleteApproval(job)} className="min-h-9 px-2.5 py-1.5 rounded-xl bg-rose-600 text-white text-xs font-bold hover:bg-rose-700 shadow-sm">{L('确认删除', 'Confirm')}</button>
+                                      <button onClick={() => setDeleteConfirmId(null)} className="min-h-9 px-2.5 py-1.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-100">{L('取消', 'Cancel')}</button>
+                                    </div>
+                                  ) : <ActionIconButton icon={Trash2} label={L('删除作业', 'Delete job')} variant="danger" className="min-h-9 min-w-9" onClick={() => setDeleteConfirmId(job.id)} />}
+                                </>
+                              )}
+                            </>
+                          )}
+                        >
+                          <MobileCardField label={L('任务对象', 'Target')} value={scopeDesc} />
+                          <MobileCardField label={L('执行周期', 'Schedule')} value={<code className="rounded-md border border-cyan-100 bg-cyan-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-cyan-800">{job.cron_expr || '—'}</code>} />
+                          <MobileCardField label={L('修改时间', 'Modified At')} value={<span className="font-mono text-[11px]">{formatJobDateTime(job.updated_at || job.created_at)}</span>} />
+                        </MobileCard>
+                      );
+                    })}
+                  </MobileCardList>
+                </div>
               ) : jobs.length > 0 ? (
                 <div className="flex-1 overflow-auto max-h-[calc(100vh-320px)] rounded-2xl border border-slate-200 bg-white shadow-sm custom-scrollbar">
                   <DataTable className="w-full min-w-[1060px] text-left" exportConfig={{ filename: 'scheduled-jobs', language: zh ? 'zh' : 'en', disabled: jobs.length === 0 }}>

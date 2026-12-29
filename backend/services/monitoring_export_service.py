@@ -137,21 +137,25 @@ def _metric_value(result, *, current_only: bool = True) -> float | None:
         return None
     return result.value
 
+_ADMIN_STATUS = {1: "UP", 2: "DOWN", 3: "TESTING"}
+_OPER_STATUS = {**_ADMIN_STATUS, 4: "UNKNOWN", 5: "DORMANT", 6: "NOT_PRESENT", 7: "LOWER_LAYER_DOWN"}
+_ADMIN_NAMES = frozenset(_ADMIN_STATUS.values())
+_OPER_NAMES = frozenset(_OPER_STATUS.values())
+
+
 def _normalize_interface_status(raw: Any, *, administrative: bool) -> str | None:
-    numeric = { 1: "UP",  2: "DOWN",  3: "TESTING",}
-    if not administrative:
-        numeric.update({4: "UNKNOWN", 5: "DORMANT", 6: "NOT_PRESENT", 7: "LOWER_LAYER_DOWN"})
     if raw is None:
         return None
     text = str(raw).strip().upper().replace("-", "_").replace(" ", "_")
+    if text in (_ADMIN_NAMES if administrative else _OPER_NAMES):
+        return text
     try:
         code = float(text)
         if code.is_integer():
-            return numeric.get(int(code))
+            return (_ADMIN_STATUS if administrative else _OPER_STATUS).get(int(code))
     except (TypeError, ValueError, OverflowError):
         pass
-    allowed = set(numeric.values())
-    return text if text in allowed else None
+    return None
 
 def _sum_available(values) -> float | None:
     available = [value for value in values if value is not None]
@@ -243,6 +247,43 @@ def _sort_display_number(value: Any) -> float:
     except (TypeError, ValueError):
         return -1.0
 
+def _report_candidates(rows, filters, *, interfaces: bool):
+    """Keep options scope-wide and preserve all identities of matching assets."""
+    keyword = (filters.get("keyword") or "").strip().lower()
+    vendor_filter, site_filter, role_filter = (filters.get(k) for k in ("vendor", "site", "role"))
+    if not keyword and all(not v or v == "all" for v in (vendor_filter, site_filter, role_filter)):
+        return rows, set(), set(), set()
+
+    vendors, sites, roles, assets = set(), set(), set(), set()
+    for row in rows:
+        vendor = row["vendor"] or "Other"
+        site = row["site_name"] or "默认站点"
+        role = row["role"] or ("Access" if interfaces else "unknown")
+        vendors.add(vendor)
+        sites.add(site)
+        roles.add(role)
+        if vendor_filter and vendor_filter != "all" and vendor_filter != vendor:
+            continue
+        if site_filter and site_filter != "all" and site_filter != site:
+            continue
+        if role_filter and role_filter != "all" and role_filter != role:
+            continue
+        if keyword and not (
+            keyword in (row["hostname"] or "Unknown").lower()
+            or keyword in (row["ip_address"] or "--").lower()
+            or keyword in vendor.lower()
+            or (interfaces and (keyword in (row["interface_name"] or "--").lower()
+                                or keyword in (row["description"] or "").lower()))
+            or (not interfaces and keyword in (row["platform"] or "--").lower())
+        ):
+            continue
+        assets.add(str(row.get("telemetry_asset_id") or "").strip())
+    # The resolver counts duplicate identities and checks ambiguous ifIndex labels.
+    # Keep sibling rows through resolution, then apply the exact final predicates.
+    candidates = [row for row in rows if str(row.get("telemetry_asset_id") or "").strip() in assets]
+    return candidates, vendors, sites, roles
+
+
 def fetch_interfaces_report_data( *,  conn: Any = None,  filters: dict[str, Any] | None = None,) -> dict[str, Any]:
     """Fetch structured interfaces data with telemetry rates, KPI aggregations and filter options."""
     filters = filters or {}
@@ -270,14 +311,13 @@ def fetch_interfaces_report_data( *,  conn: Any = None,  filters: dict[str, Any]
     finally:
         if should_close:
             conn.close()
+    rows, vendors_set, sites_set, roles_set = _report_candidates(rows, filters, interfaces=True)
     resolver = _new_report_metric_resolver()
     identities = [ _identity_from_row(row, device_id_key="device_id", if_index_key="if_index")  for row in rows]
     resolved_metrics = resolver.resolve(identities, INTERFACE_REPORT_METRICS)
+    queried_at = resolver.evaluated_at.isoformat()
     now_str = resolver.evaluated_at.strftime("%Y-%m-%d %H:%M:%S UTC")
     all_items: list[dict[str, Any]] = []
-    vendors_set: set[str] = set()
-    sites_set: set[str] = set()
-    roles_set: set[str] = set()
     for row_index, r in enumerate(rows):
         hostname = r["hostname"] or "Unknown"
         ip = r["ip_address"] or "--"
@@ -455,7 +495,7 @@ def fetch_interfaces_report_data( *,  conn: Any = None,  filters: dict[str, Any]
             "admin_status_source": admin_status_source,
             "oper_status_source": oper_status_source,
             "status_sample_times": { "admin_status": metric_sample_times.get("admin_status"),  "oper_status": metric_sample_times.get("oper_status"),},
-            "queried_at": resolver.evaluated_at.isoformat(),
+            "queried_at": queried_at,
         }
         all_items.append(item)
     # Filter logic
@@ -564,13 +604,12 @@ def fetch_devices_report_data( *,  conn: Any = None,  filters: dict[str, Any] | 
         if should_close:
             conn.close()
     resolver = _new_report_metric_resolver()
+    rows, vendors_set, sites_set, roles_set = _report_candidates(rows, filters, interfaces=False)
     identities = [ _identity_from_row(row, device_id_key="id")  for row in rows]
     resolved_metrics = resolver.resolve(identities, DEVICE_REPORT_METRICS)
+    queried_at = resolver.evaluated_at.isoformat()
     now_str = resolver.evaluated_at.strftime("%Y-%m-%d %H:%M:%S UTC")
     all_items: list[dict[str, Any]] = []
-    vendors_set: set[str] = set()
-    sites_set: set[str] = set()
-    roles_set: set[str] = set()
     for row_index, r in enumerate(rows):
         h = r["hostname"] or "Unknown"
         ip = r["ip_address"] or "--"
@@ -659,7 +698,7 @@ def fetch_devices_report_data( *,  conn: Any = None,  filters: dict[str, Any] | 
             "metric_reason_codes": metric_reasons,
             "metric_interval_seconds": metric_intervals,
             "metric_interval_source": metric_interval_sources,
-            "queried_at": resolver.evaluated_at.isoformat(),
+            "queried_at": queried_at,
             "metric_sources": {
                 "cpu_usage": "victoriametrics" if cpu_live is not None else "none",
                 "memory_usage": "victoriametrics" if mem_live is not None else "none",

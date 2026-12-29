@@ -77,7 +77,7 @@ export const ExecutionResultsStep: React.FC<ExecutionResultsStepProps> = ({
             : 'bg-gradient-to-r from-cyan-50 to-cyan-100/50 border-cyan-200'
         }`}
       >
-        <div className="px-5 py-3 flex items-center justify-between">
+        <div className="px-3 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-3">
             {isQuickPlaybookRunning ? (
               <div className="w-8 h-8 rounded-lg bg-cyan-500 flex items-center justify-center"> <RotateCcw size={16} className="text-white animate-spin" /> </div>
@@ -162,9 +162,9 @@ export const ExecutionResultsStep: React.FC<ExecutionResultsStepProps> = ({
         )}
       </div>
       {/* Device results + terminal */}
-      <div className="flex-1 min-h-0 flex gap-3 overflow-hidden">
+      <div className="flex-1 min-h-0 flex flex-col lg:flex-row gap-3 overflow-y-auto lg:overflow-hidden">
         {/* Left: Device status cards */}
-        <div className="w-[340px] flex-shrink-0 flex flex-col bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
+        <div className="w-full lg:w-[340px] max-h-[38dvh] lg:max-h-none flex-shrink-0 flex flex-col bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
           <div className="px-4 py-2.5 border-b border-gray-100 bg-gray-50/50">
             <span className="text-[10px] font-bold uppercase tracking-widest text-gray-400"> {isZh ? '设备执行状态' : 'Device Status'} </span>
             <span className="text-[10px] font-mono text-gray-300 ml-2"> {deviceEntries.length}/{totalDevices} </span>
@@ -236,7 +236,7 @@ export const ExecutionResultsStep: React.FC<ExecutionResultsStepProps> = ({
           </div>
         </div>
         {/* Right: Terminal-style execution log */}
-        <div className="flex-1 min-w-0 flex flex-col bg-[#0d1117] rounded-2xl border border-white/5 shadow-lg overflow-hidden">
+        <div className="min-h-[240px] lg:min-h-0 flex-1 min-w-0 flex flex-col bg-[#0d1117] rounded-2xl border border-white/5 shadow-lg overflow-hidden">
           <div className="flex-shrink-0 flex items-center justify-between px-4 py-2.5 bg-[#161b22] border-b border-white/5">
             <div className="flex items-center gap-2">
               <div className="flex gap-[5px]">
@@ -296,7 +296,7 @@ export const ExecutionResultsStep: React.FC<ExecutionResultsStepProps> = ({
       </div>
       {/* Bottom action bar */}
       {!isQuickPlaybookRunning && (
-        <div className="flex-shrink-0 flex items-center justify-between bg-white rounded-2xl border border-gray-100 shadow-sm px-5 py-3">
+        <div className="flex-shrink-0 flex flex-wrap items-center justify-between gap-2 bg-white rounded-2xl border border-gray-100 shadow-sm px-3 sm:px-5 pt-3 pb-[calc(0.75rem+var(--safe-bottom))] sm:py-3">
           <div className="flex items-center gap-3 text-sm text-gray-600">
             {isDone && (
               <>

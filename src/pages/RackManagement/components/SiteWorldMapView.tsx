@@ -339,7 +339,7 @@ export const SiteWorldMapView: React.FC<SiteWorldMapViewProps> = ({
       const displayLabel = mapScope === 'china' && c.siteCount === 1 && !isImpreciseCity(c.label)
         ? `${c.label} · ${c.rackCount}${zh ? ' 柜' : ' racks'}`
         : formatClusterPillText(c, zh);
-      return { id: `site:${c.id}`, text: displayLabel, anchorX: c.sx, anchorY: c.sy, markerRadius: isSelected ? 12 : 9, kind: 'site', healthStatus: c.healthStatus, isSelected, isHovered: hoveredClusterId === c.id, height: mapScope === 'china' ? 26 : 22, weight: c.rackCount * 10 + c.siteCount };
+      return { id: `site:${c.id}`, text: displayLabel, anchorX: c.sx, anchorY: c.sy, markerRadius: isSelected ? 12 : 9, kind: 'site', healthStatus: c.healthStatus, isSelected, isHovered: false, height: mapScope === 'china' ? 26 : 22, weight: c.rackCount * 10 + c.siteCount };
     });
     const geoCandidates: GeoMapLabel[] = mapScope === 'china'
       ? [...GEO_MAP_LABELS.filter((l) => l.alwaysShow), ...GEO_MAP_LABELS.filter((l) => !l.alwaysShow && l.tier === 'province')]
@@ -363,7 +363,7 @@ export const SiteWorldMapView: React.FC<SiteWorldMapViewProps> = ({
       else { const m = geoMetaById.get(p.id); if (m) geoPlaced.push({ placed: p, meta: m }); }
     }
     return { placedSiteLabels: sitePlaced, placedGeoLabels: geoPlaced };
-  }, [clusterResult.clusters, selectedClusterId, hoveredClusterId, mapScope, zoom2D, pan2D.x, pan2D.y, projection, viewW, viewH, viewportObstacles, zh]);
+  }, [clusterResult.clusters, selectedClusterId, mapScope, zoom2D, pan2D.x, pan2D.y, projection, viewW, viewH, viewportObstacles, zh]);
   const applyView = useCallback((z: number, x: number, y: number, smooth = true) => { setSmoothTransform(smooth); setZoom2D(z); setPan2D({ x, y }); }, []);
   const fitPoints = useCallback((points: Array<{ lon: number; lat: number }>, maxZoom: number, singlePointMaxZoom: number) => {
     const fit = computeFitViewport({ points, projection, width: viewW, height: viewH, mapScope, obstacles: viewportObstacles, maxZoom, singlePointMaxZoom });
@@ -832,10 +832,11 @@ export const SiteWorldMapView: React.FC<SiteWorldMapViewProps> = ({
                     else if (e.key === 'Escape') { setSelectedClusterId(null); setHoveredClusterId(null); setSpiderfiedClusterId(null); }
                   }}
                 >
-                  {(node.alerting || isSelected) && <circle r={5} fill="none" stroke={node.alerting ? healthColor : theme.selectedRing} strokeWidth={1.6} style={{ animation: `nexoraNodePulse ${node.alerting ? '1.3s' : '2.0s'} ease-out ${(idx % 6) * 0.25}s infinite` }} />}
-                  {(isSelected || isHovered) && <circle r={coreR + 5.5} fill={theme.selectedRing} fillOpacity={isSelected ? 0.18 : 0.1} stroke={theme.selectedRing} strokeWidth={isSelected ? 2.2 : 1.4} />}
-                  {atlas && <circle r={coreR + 5} fill={healthColor} fillOpacity={0.15} stroke={healthColor} strokeOpacity={0.42} />}
-                  <circle r={coreR + 2.6} fill={healthColor} fillOpacity={isImprecise ? 0.16 : 0.22} stroke={isImprecise ? theme.impreciseAccent : 'none'} strokeDasharray={isImprecise ? '2.5 2' : undefined} strokeWidth={isImprecise ? 1.1 : 0} />
+                  <circle r={Math.max(12, coreR + 5)} fill="transparent" />
+                  {(node.alerting || isSelected) && <circle className="pointer-events-none" r={5} fill="none" stroke={node.alerting ? healthColor : theme.selectedRing} strokeWidth={1.6} style={{ animation: `nexoraNodePulse ${node.alerting ? '1.3s' : '2.0s'} ease-out ${(idx % 6) * 0.25}s infinite` }} />}
+                  {(isSelected || isHovered) && <circle className="pointer-events-none" r={coreR + 5.5} fill={theme.selectedRing} fillOpacity={isSelected ? 0.18 : 0.1} stroke={theme.selectedRing} strokeWidth={isSelected ? 2.2 : 1.4} />}
+                  {atlas && <circle className="pointer-events-none" r={coreR + 5} fill={healthColor} fillOpacity={0.15} stroke={healthColor} strokeOpacity={0.42} />}
+                  <circle className="pointer-events-none" r={coreR + 2.6} fill={healthColor} fillOpacity={isImprecise ? 0.16 : 0.22} stroke={isImprecise ? theme.impreciseAccent : 'none'} strokeDasharray={isImprecise ? '2.5 2' : undefined} strokeWidth={isImprecise ? 1.1 : 0} />
                   <circle r={coreR} fill={healthColor} stroke={mapTheme === 'dark' ? '#080F1C' : '#FFFFFF'} strokeWidth={1.6} />
                   {node.siteCount > 1 && <text y={2.8} textAnchor="middle" fontSize={7.5} fontWeight={700} fill="#FFFFFF" className="pointer-events-none">{node.siteCount > 99 ? '99+' : node.siteCount}</text>}
                 </g>
@@ -845,6 +846,7 @@ export const SiteWorldMapView: React.FC<SiteWorldMapViewProps> = ({
           <g>
             {placedSiteLabels.map(({ placed, cluster }) => {
               const isSelected = cluster.containsSelectedSite || selectedClusterId === cluster.id;
+              const isHovered = hoveredClusterId === cluster.id;
               const isImprecise = isImpreciseCity(cluster.label);
               const dotColor = getSiteAccent(cluster.healthStatus, isImprecise, theme);
               const w = placed.box.x2 - placed.box.x1, h = placed.box.y2 - placed.box.y1;
@@ -855,7 +857,7 @@ export const SiteWorldMapView: React.FC<SiteWorldMapViewProps> = ({
                   onClick={(e) => { e.stopPropagation(); handleClusterActivate(cluster); }}
                   onDoubleClick={(e) => { e.stopPropagation(); if (cluster.siteCount === 1 && cluster.sites[0]) onEnterSiteOverview(cluster.sites[0].site.id); else handleClusterActivate(cluster); }}
                 >
-                  <rect width={w} height={h} rx={atlas ? 7 : h / 2} fill={isSelected ? theme.pillSelectedBg : theme.pillBg} stroke={isSelected ? theme.pillSelectedBorder : isImprecise ? theme.impreciseAccent : theme.pillBorder} strokeDasharray={isImprecise && !isSelected ? '3 2' : undefined} strokeWidth={isSelected ? 1.5 : 1} />
+                  <rect width={w} height={h} rx={atlas ? 7 : h / 2} fill={isSelected ? theme.pillSelectedBg : theme.pillBg} stroke={isSelected ? theme.pillSelectedBorder : isHovered ? theme.selectedRing : isImprecise ? theme.impreciseAccent : theme.pillBorder} strokeDasharray={isImprecise && !isSelected && !isHovered ? '3 2' : undefined} strokeWidth={isSelected || isHovered ? 1.5 : 1} />
                   {!atlas && <circle cx={9} cy={h / 2} r={3.1} fill={dotColor} />}
                   <text x={atlas ? w / 2 : 16} y={h / 2 + 4} textAnchor={atlas ? 'middle' : 'start'} fontSize={atlas ? 12 : 10.5} fontWeight={600} fill={isSelected ? theme.pillSelectedText : theme.pillText}>{placed.text}</text>
                 </g>

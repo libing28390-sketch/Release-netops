@@ -90,15 +90,15 @@ const CustomCommandModal: React.FC<CustomCommandModalProps> = ({
     );
   };
   return (
-    <div className="fixed inset-0 bg-black/55 backdrop-blur-sm flex items-center justify-center z-[85] p-4" onClick={onClose} >
+    <div className="fixed inset-0 bg-black/55 backdrop-blur-sm flex items-center justify-center z-[85] p-2 sm:p-4" onClick={onClose} >
       <motion.div
         initial={{ scale: 0.96, opacity: 0 }}
         animate={{ scale: 1, opacity: 1 }}
-        className="w-full max-w-4xl max-h-[90vh] rounded-[32px] bg-white shadow-2xl border border-black/5 overflow-hidden flex flex-col"
+        className="w-full max-w-4xl max-h-[92dvh] rounded-2xl sm:rounded-[32px] bg-white shadow-2xl border border-black/5 overflow-hidden flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="px-8 py-6 border-b border-black/5 bg-[linear-gradient(135deg,rgba(0,188,235,0.06),rgba(0,82,122,0.03))]">
+        <div className="px-4 py-4 sm:px-8 sm:py-6 border-b border-black/5 bg-[linear-gradient(135deg,rgba(0,188,235,0.06),rgba(0,82,122,0.03))] shrink-0">
           <div className="flex items-start justify-between gap-4">
             <div>
               <div className="flex items-center gap-2">
@@ -114,7 +114,7 @@ const CustomCommandModal: React.FC<CustomCommandModalProps> = ({
               <X size={20} strokeWidth={2.5} />
             </button>
           </div>
-          <div className="mt-5 flex items-center gap-4">
+          <div className="mt-4 sm:mt-5 flex flex-wrap items-center gap-2 sm:gap-4">
             <div className="flex items-center bg-cyan-500/10 border border-cyan-500/20 rounded-2xl px-4 py-2 gap-2.5">
               <Terminal size={14} className="text-cyan-600" />
               <span className="text-[13px] font-bold text-cyan-700"> {language === 'zh' ? '查询模式' : 'Query Mode'} </span>
@@ -124,8 +124,8 @@ const CustomCommandModal: React.FC<CustomCommandModalProps> = ({
           </div>
         </div>
         {/* Content */}
-        <div className="flex-1 min-h-0 overflow-auto p-8 bg-[#fdfeff]">
-          <div className="grid grid-cols-1 lg:grid-cols-[1.1fr,0.9fr] gap-8">
+        <div className="flex-1 min-h-0 overflow-auto p-4 sm:p-8 bg-[#fdfeff]">
+          <div className="grid grid-cols-1 lg:grid-cols-[1.1fr,0.9fr] gap-4 sm:gap-8">
             {/* Left Column: Editor & Variables */}
             <div className="space-y-6">
               <div className="rounded-3xl border border-black/5 bg-white p-6 shadow-sm ring-1 ring-black/[0.02]">
@@ -151,7 +151,7 @@ const CustomCommandModal: React.FC<CustomCommandModalProps> = ({
                   placeholder={language === 'zh'
                     ? '例如:\nshow ip interface brief\nshow version\ndisplay version'
                     : 'Example:\nshow ip interface brief\nshow version\ndisplay version'}
-                  className="w-full min-h-[320px] resize-y rounded-2xl border border-slate-100 bg-slate-900 px-5 py-4 text-[14px] leading-7 text-cyan-50 font-mono outline-none focus:ring-2 focus:ring-cyan-500/20 focus:border-cyan-500/40 transition-all shadow-inner"
+                  className="w-full min-h-[200px] sm:min-h-[320px] resize-y rounded-2xl border border-slate-100 bg-slate-900 px-4 py-3 sm:px-5 sm:py-4 text-[14px] leading-7 text-cyan-50 font-mono outline-none focus:ring-2 focus:ring-cyan-500/20 focus:border-cyan-500/40 transition-all shadow-inner"
                 />
               </div>
               {customCommandVars.length > 0 && (
@@ -265,7 +265,7 @@ const CustomCommandModal: React.FC<CustomCommandModalProps> = ({
           </div>
         </div>
         {/* Footer */}
-        <div className="px-8 py-6 border-t border-black/5 bg-slate-50/50 flex items-center justify-between gap-4">
+        <div className="px-4 py-4 sm:px-8 sm:py-6 border-t border-black/5 bg-slate-50/50 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 sm:gap-4 shrink-0">
           <div className="flex items-center gap-3">
              <div className="w-1.5 h-1.5 rounded-full bg-slate-300" />
              <p className="text-[12px] font-bold text-slate-400">

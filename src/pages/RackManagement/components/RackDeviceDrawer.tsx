@@ -10,6 +10,8 @@ import DeviceIcon from './DeviceIcon';
 import { DevicePortMatrix } from './DevicePortMatrix';
 import { RackReadonlyInspector } from './RackReadonlyInspector';
 import { useSystem } from '../../../hooks/useSystem';
+import { MobileBottomSheet } from '../../../components/ui/MobileBottomSheet';
+import { useIsMobile } from '../../../hooks/useIsMobile';
 
 export interface RackDeviceDrawerProps {
   zh: boolean;
@@ -48,6 +50,7 @@ export const RackDeviceDrawer: React.FC<RackDeviceDrawerProps> = React.memo(({
   onChangeRelocateForm, onClearRelocateError, onCancelRelocate, onSaveRelocation, onRemoveDevice,
 }) => {
   const { hasModule } = useSystem();
+  const isMobile = useIsMobile();
   const monitoringAllowed = hasModule('monitoring');
   const device = layout.devices.find(d => d.id === selectedDeviceId);
   if (!device) return null;
@@ -66,24 +69,7 @@ export const RackDeviceDrawer: React.FC<RackDeviceDrawerProps> = React.memo(({
     u_mount: zh ? '标准 U 位' : 'Standard U', zero_u: zh ? '0U 竖装' : '0U Vertical',
     side_mount: zh ? '侧挂安装' : 'Side Mount', floor: zh ? '落地安装' : 'Floor',
   };
-  return (
-    <>
-      <div onClick={onClose} className="absolute inset-0 z-40 bg-black/20" style={{ borderRadius: 'inherit' }} />
-      <div
-        className="absolute right-0 top-0 bottom-0 z-50 flex flex-col w-96 rounded-xl overflow-hidden transition-transform"
-        style={{ background: 'var(--card-bg)', boxShadow: '-2px 0 12px rgba(0,0,0,0.15)' }}
-      >
-        <div className="flex items-center justify-between gap-2 px-4 py-3 border-b" style={{ borderColor: 'var(--card-border)' }}>
-          <div className="flex min-w-0 items-center gap-2">
-            <h3 className="truncate text-sm font-bold" style={{ color: 'var(--heading-text)' }}>{device.name}</h3>
-            {deviceStackBadge && (
-              <span className="shrink-0 rounded border border-indigo-500/40 bg-indigo-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-indigo-600 dark:text-indigo-300">
-                {deviceStackBadge}
-              </span>
-            )}
-          </div>
-          <button onClick={onClose} className="p-1 rounded-lg hover:bg-black/5"> <X size={18} style={{ color: 'var(--muted-text)' }} /> </button>
-        </div>
+  const drawerBody = (
         <div className="flex-1 overflow-y-auto p-4 space-y-3">
           {drawerAssetLoading && (
             <div className="text-xs flex items-center gap-2" style={{ color: 'var(--muted-text)' }}>
@@ -274,19 +260,66 @@ export const RackDeviceDrawer: React.FC<RackDeviceDrawerProps> = React.memo(({
             </>
           )}
         </div>
+  );
+  const drawerFooter = (
+    viewMode === '2d' ? (
+      <button
+        onClick={() => onRemoveDevice(device.id, device.name, { isStackMember: Boolean(device.stack_member_id || drawerStackMembers.length > 0), stackBadge: deviceStackBadge })}
+        className="min-h-[44px] w-full px-3 py-2 rounded-lg text-[12px] font-medium text-red-500 hover:bg-red-50/80 md:min-h-0"
+      >
+        {zh ? '设备下架' : 'Unmount Device'}
+      </button>
+    ) : (
+      <button type="button" onClick={() => onSetViewMode('2d')} className="flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-lg bg-cyan-600 px-3 py-2 text-[11px] font-semibold text-white hover:bg-cyan-700 md:min-h-0">
+        <Columns3 size={12} /> {zh ? '切回 2D 编辑当前设备' : 'Edit current device in 2D'}
+      </button>
+    )
+  );
+  if (isMobile) {
+    return (
+      <MobileBottomSheet
+        open
+        onClose={onClose}
+        title={
+          <span className="inline-flex min-w-0 items-center gap-2">
+            <span className="truncate">{device.name}</span>
+            {deviceStackBadge && (
+              <span className="shrink-0 rounded border border-indigo-500/40 bg-indigo-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-indigo-600 dark:text-indigo-300">
+                {deviceStackBadge}
+              </span>
+            )}
+          </span>
+        }
+        footer={drawerFooter}
+        closeLabel={zh ? '关闭设备详情' : 'Close device details'}
+      >
+        <div className="-mx-4 -my-3" data-testid="rack-device-drawer-mobile-sheet">
+          {drawerBody}
+        </div>
+      </MobileBottomSheet>
+    );
+  }
+  return (
+    <>
+      <div onClick={onClose} className="absolute inset-0 z-40 bg-black/20" style={{ borderRadius: 'inherit' }} />
+      <div
+        className="absolute right-0 top-0 bottom-0 z-50 flex flex-col w-96 rounded-xl overflow-hidden transition-transform"
+        style={{ background: 'var(--card-bg)', boxShadow: '-2px 0 12px rgba(0,0,0,0.15)' }}
+      >
+        <div className="flex items-center justify-between gap-2 px-4 py-3 border-b" style={{ borderColor: 'var(--card-border)' }}>
+          <div className="flex min-w-0 items-center gap-2">
+            <h3 className="truncate text-sm font-bold" style={{ color: 'var(--heading-text)' }}>{device.name}</h3>
+            {deviceStackBadge && (
+              <span className="shrink-0 rounded border border-indigo-500/40 bg-indigo-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-indigo-600 dark:text-indigo-300">
+                {deviceStackBadge}
+              </span>
+            )}
+          </div>
+          <button onClick={onClose} className="p-1 rounded-lg hover:bg-black/5"> <X size={18} style={{ color: 'var(--muted-text)' }} /> </button>
+        </div>
+        {drawerBody}
         <div className="p-4 border-t" style={{ borderColor: 'var(--card-border)' }}>
-          {viewMode === '2d' ? (
-            <button
-              onClick={() => onRemoveDevice(device.id, device.name, { isStackMember: Boolean(device.stack_member_id || drawerStackMembers.length > 0), stackBadge: deviceStackBadge })}
-              className="w-full px-3 py-2 rounded-lg text-[12px] font-medium text-red-500 hover:bg-red-50/80"
-            >
-              {zh ? '设备下架' : 'Unmount Device'}
-            </button>
-          ) : (
-            <button type="button" onClick={() => onSetViewMode('2d')} className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-cyan-600 px-3 py-2 text-[11px] font-semibold text-white hover:bg-cyan-700">
-              <Columns3 size={12} /> {zh ? '切回 2D 编辑当前设备' : 'Edit current device in 2D'}
-            </button>
-          )}
+          {drawerFooter}
         </div>
       </div>
     </>
@@ -302,13 +335,14 @@ export const RackDeviceListSidebar: React.FC<{
   onClose?: () => void;
 }> = React.memo(({ zh, layout, rackVM, selectedDeviceId, onSelectDevice, onClose }) => {
   const { hasModule } = useSystem();
+  const isMobile = useIsMobile();
   const monitoringAllowed = hasModule('monitoring');
-  return (
-  <div className="absolute right-0 top-0 bottom-0 z-30 flex w-64 flex-col overflow-hidden rounded-xl shadow-xl xl:static xl:z-auto xl:flex-shrink-0 xl:shadow-none" style={{ background: 'var(--card-bg)', border: '1px solid var(--card-border)' }}>
-    {!layout ? (
-      <div className="flex-1 flex items-center justify-center" style={{ color: 'var(--muted-text)' }}>{zh ? '请选择机柜' : 'Select a rack'}</div>
+  const listContent = (
+    !layout ? (
+      <div className="flex-1 flex items-center justify-center py-8" style={{ color: 'var(--muted-text)' }}>{zh ? '请选择机柜' : 'Select a rack'}</div>
     ) : (
       <>
+        {!isMobile && (
         <div className="flex items-start justify-between gap-2 p-3 border-b" style={{ borderColor: 'var(--card-border)' }}>
           <div className="min-w-0">
             <h4 className="text-[12px] font-semibold" style={{ color: 'var(--heading-text)' }}> {zh ? '机柜设备清单' : 'Rack Devices'} ({layout.devices.length}) </h4>
@@ -322,6 +356,7 @@ export const RackDeviceListSidebar: React.FC<{
             </button>
           )}
         </div>
+        )}
         <div className="flex-1 overflow-y-auto p-2.5 space-y-1.5">
           {layout.devices.length === 0 ? (
             <p className="text-xs py-6 text-center" style={{ color: 'var(--muted-text)' }}>{zh ? '暂无设备' : 'No devices'}</p>
@@ -376,8 +411,27 @@ export const RackDeviceListSidebar: React.FC<{
           </div>
         )}
       </>
-    )}
-  </div>
+    )
+  );
+  if (isMobile) {
+    return (
+      <MobileBottomSheet
+        open
+        onClose={() => onClose?.()}
+        title={zh ? `机柜设备清单 (${layout?.devices.length ?? 0})` : `Rack Devices (${layout?.devices.length ?? 0})`}
+        subtitle={zh ? '点击设备定位并查看监控与资产详情' : 'Click a device to inspect status & assets'}
+        closeLabel={zh ? '收起设备清单' : 'Close device list'}
+      >
+        <div className="-mx-4 -my-3 flex flex-col" data-testid="rack-device-list-mobile-sheet">
+          {listContent}
+        </div>
+      </MobileBottomSheet>
+    );
+  }
+  return (
+    <div className="absolute right-0 top-0 bottom-0 z-30 flex w-64 flex-col overflow-hidden rounded-xl shadow-xl xl:static xl:z-auto xl:flex-shrink-0 xl:shadow-none" style={{ background: 'var(--card-bg)', border: '1px solid var(--card-border)' }}>
+      {listContent}
+    </div>
   );
 });
 

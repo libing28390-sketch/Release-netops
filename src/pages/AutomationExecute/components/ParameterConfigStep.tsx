@@ -78,9 +78,9 @@ export const ParameterConfigStep: React.FC<ParameterConfigStepProps> = ({
       transition={{ duration: 0.2 }}
       className="h-full flex flex-col gap-3"
     >
-      <div className="flex-1 min-h-0 flex gap-4 overflow-hidden">
+      <div className="flex-1 min-h-0 flex flex-col lg:flex-row gap-4 overflow-y-auto lg:overflow-hidden">
         {/* Left Form: Parameter Inputs */}
-        <div className="flex-1 min-w-0 overflow-auto pr-2 space-y-5 custom-scrollbar">
+        <div className="min-w-0 lg:flex-1 lg:overflow-auto lg:pr-2 space-y-5 custom-scrollbar">
           {VAR_GROUP_ORDER.filter((group) => (groupedVariables[group] || []).length > 0).map((group) => (
             <div key={group} className="space-y-3">
               <h4 className="text-xs font-bold text-gray-500 border-b pb-1.5">{varGroupLabel(group)}</h4>
@@ -287,7 +287,7 @@ export const ParameterConfigStep: React.FC<ParameterConfigStepProps> = ({
           )}
         </div>
         {/* Right Preview Panel */}
-        <div className="w-[380px] flex-shrink-0 flex flex-col bg-[#0d1117] rounded-2xl border border-white/5 shadow-lg overflow-hidden">
+        <div className="w-full lg:w-[380px] max-h-[40dvh] lg:max-h-none flex-shrink-0 flex flex-col bg-[#0d1117] rounded-2xl border border-white/5 shadow-lg overflow-hidden">
           <div className="flex-shrink-0 flex items-center justify-between px-4 py-2.5 bg-[#161b22] border-b border-white/5">
             <div className="flex items-center gap-2">
               <div className="flex gap-[5px]">
@@ -339,13 +339,13 @@ export const ParameterConfigStep: React.FC<ParameterConfigStepProps> = ({
         </div>
       </div>
       {/* Bottom Bar */}
-      <div className="flex-shrink-0 flex items-center justify-between bg-white rounded-2xl border border-gray-100 shadow-sm px-5 py-3">
+      <div className="flex-shrink-0 flex flex-wrap items-center justify-between gap-2 bg-white rounded-2xl border border-gray-100 shadow-sm px-3 sm:px-5 pt-3 pb-[calc(0.75rem+var(--safe-bottom))] sm:py-3">
         <button type="button" onClick={() => setCurrentStep(2)} className="flex items-center gap-1.5 text-xs font-semibold text-gray-500 hover:text-gray-700 transition-colors" >
           <ChevronLeft size={14} />
           {isZh ? '返回场景选择' : 'Back to Scenarios'}
         </button>
-        <div className="flex items-center gap-3">
-          <p className="text-[10px] text-gray-400">{isZh ? '推荐：先运行校验确认无误，再应用变更' : 'Recommended: validate first, then apply'}</p>
+        <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+          <p className="hidden sm:block text-[10px] text-gray-400">{isZh ? '推荐：先运行校验确认无误，再应用变更' : 'Recommended: validate first, then apply'}</p>
           <button
             type="button"
             onClick={() => {

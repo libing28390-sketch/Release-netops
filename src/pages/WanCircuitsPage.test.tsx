@@ -51,6 +51,13 @@ describe('WanCircuitsPage deep links', () => {
   });
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
+  it('reports malformed lists instead of showing an empty inventory', async () => {
+    stubFetchRoutes((url) => url.includes('/wan-links?') ? jsonResponse({ total: 0 }) : jsonResponse({}));
+    renderCircuitsPage('/monitor/circuits');
+    expect(await screen.findByText('专线列表响应格式无效')).toBeTruthy();
+    expect(await screen.findByText('站点选项响应格式无效')).toBeTruthy();
+  });
+
   it('keeps a deep-linked selection when the current list page is empty', async () => {
     renderCircuitsPage();
     expect(await screen.findByText('Deep circuit')).toBeTruthy();

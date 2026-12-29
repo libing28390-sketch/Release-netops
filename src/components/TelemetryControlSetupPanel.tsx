@@ -567,7 +567,7 @@ const TelemetryControlSetupPanel: React.FC<Props> = ({ devices, profiles, canMan
               {selectedDevice && <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-950/30 dark:text-emerald-300"><CheckCircle2 size={12} />当前已选：{selectedDevice.hostname || selectedDevice.asset_tag} ({selectedDevice.ip_address})</span>}
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <div className="relative min-w-[220px] flex-1">
+              <div className="relative min-w-0 flex-1 sm:min-w-[220px]">
                 <Search size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--muted-text)]" />
                 <input type="text" value={deviceQuery} onChange={(e) => { setDeviceQuery(e.target.value); setDevicePage(1); }} placeholder="搜索主机名、管理 IP、型号 (如 S6850 / CE6885 / Catalyst 9300 / Nexus 9300)..." aria-label="搜索 Telemetry 设备" className="h-9 w-full rounded-xl border border-[var(--card-border)] bg-[var(--card-bg)] pl-8 pr-8 text-xs text-[var(--app-text)] outline-none transition focus:border-cyan-600 focus:ring-2 focus:ring-cyan-500/15" />
                 {deviceQuery && <button type="button" onClick={() => { setDeviceQuery(''); setDevicePage(1); }} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--muted-text)] hover:text-[var(--app-text)]" title="清空搜索"><X size={13} /></button>}
@@ -579,10 +579,10 @@ const TelemetryControlSetupPanel: React.FC<Props> = ({ devices, profiles, canMan
               </div>
             </div>
             {pagedDevices.length > 0 ? (
-              <div className="mt-2.5 overflow-x-auto rounded-xl border border-[var(--card-border)] bg-[var(--card-bg)]">
+              <div className="nx-scroll-hint-x mt-2.5 overflow-x-auto rounded-xl border border-[var(--card-border)] bg-[var(--card-bg)]">
                 <table className="w-full min-w-[540px] text-left text-xs">
                   <thead className="bg-black/[0.025] text-[10px] font-bold text-[var(--muted-text)] dark:bg-white/[0.035]">
-                    <tr><th className="w-10 px-3 py-2 text-center">选择</th><th className="px-3 py-2">设备主机名</th><th className="px-3 py-2">管理 IP</th><th className="px-3 py-2">厂商</th><th className="px-3 py-2">设备型号</th><th className="px-3 py-2">软件版本</th></tr>
+                    <tr><th className="w-10 px-3 py-2 text-center">选择</th><th className="nx-mobile-sticky-col px-3 py-2">设备主机名</th><th className="px-3 py-2">管理 IP</th><th className="px-3 py-2">厂商</th><th className="px-3 py-2">设备型号</th><th className="px-3 py-2">软件版本</th></tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--card-border)]">
                     {pagedDevices.map((d) => {
@@ -593,7 +593,7 @@ const TelemetryControlSetupPanel: React.FC<Props> = ({ devices, profiles, canMan
                       return (
                         <tr key={d.id} onClick={() => !dis && handleSelectDevice(d.id)} className={`transition ${!sup.supported ? 'cursor-not-allowed bg-slate-50/70 opacity-70 dark:bg-slate-900/40' : isSel ? 'cursor-pointer bg-cyan-50/80 dark:bg-cyan-950/35' : 'cursor-pointer hover:bg-black/[0.02] dark:hover:bg-white/[0.03]'}`}>
                           <td className="px-3 py-2 text-center"><input type="radio" name="telemetry-target-device" checked={isSel} disabled={dis} onChange={() => handleSelectDevice(d.id)} aria-label={`选择设备 ${d.hostname || d.ip_address}`} className="h-3.5 w-3.5 accent-cyan-700 disabled:cursor-not-allowed" /></td>
-                          <td className="px-3 py-2 font-bold text-[var(--app-text)]">
+                          <td className="nx-mobile-sticky-col px-3 py-2 font-bold text-[var(--app-text)]">
                             <span className="inline-flex items-center gap-1.5"><span className={`h-2 w-2 shrink-0 rounded-full ${d.status === 'online' ? 'bg-emerald-500' : 'bg-slate-400'}`} />{d.hostname || d.asset_tag || d.id}</span>
                             {!sup.supported && sup.reason && <span className="mt-1 inline-flex rounded-md border border-amber-300/80 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:border-amber-500/40 dark:bg-amber-950/40 dark:text-amber-300">{sup.reason}</span>}
                           </td>
@@ -741,7 +741,7 @@ const TelemetryControlSetupPanel: React.FC<Props> = ({ devices, profiles, canMan
           {(effectiveCliFlavour === 'h3c_v2' || effectiveCliFlavour === 'h3c_v3') && (
             <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-900/70 px-2.5 py-1.5 text-[10px]">
               <label htmlFor="h3c-vpn-instance-input" className="font-semibold text-slate-300">华三 VPN 实例（可选）：</label>
-              <input id="h3c-vpn-instance-input" type="text" value={h3cVpnInstance} onChange={(e) => setH3cVpnInstance(e.target.value)} placeholder="例如 mgmt（留空走默认路由表）" aria-label="华三 VPN 实例" className="h-6 w-48 rounded border border-slate-700 bg-slate-950 px-2 font-mono text-[10px] text-cyan-100 outline-none focus:border-cyan-500" />
+              <input id="h3c-vpn-instance-input" type="text" value={h3cVpnInstance} onChange={(e) => setH3cVpnInstance(e.target.value)} placeholder="例如 mgmt（留空走默认路由表）" aria-label="华三 VPN 实例" className="h-6 w-full sm:w-48 rounded border border-slate-700 bg-slate-950 px-2 font-mono text-[10px] text-cyan-100 outline-none focus:border-cyan-500" />
             </div>
           )}
           <pre className="mt-3 flex-1 overflow-auto rounded-lg border border-slate-800/90 bg-slate-900/80 p-3 font-mono text-[11px] leading-relaxed text-cyan-100">{cliPreview}</pre>

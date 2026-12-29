@@ -114,6 +114,7 @@ const ServiceRequestComposer: React.FC<ServiceRequestComposerProps> = ({ open, c
       closeDisabled={submitting}
       language={language}
       widthClassName={catalogs.length ? "max-w-2xl" : "max-w-md"}
+      className="!max-h-[92dvh] max-w-full !pb-[var(--safe-bottom)]"
       actions={!loading && catalogs.length === 0 ? <ActionButton onClick={onClose}>{zh ? '关闭' : 'Close'}</ActionButton> : actions}
       bodyClassName="space-y-4"
     >

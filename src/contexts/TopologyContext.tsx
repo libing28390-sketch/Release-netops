@@ -27,12 +27,38 @@ interface TopologyContextValue {
     total_devices: number;
     processed_devices: number;
     success_devices: number;
+    partial_devices?: number;
     failed_devices: number;
+    skipped_devices?: number;
+    cancelled_devices?: number;
+    running_devices?: number;
+    pending_devices?: number;
     progress_percent: number;
+    completed_at?: string | null;
+    last_error_code?: string;
+    summary?: { skipped_devices?: number; cancelled_devices?: number; partial_devices?: number; [key: string]: unknown };
   } | null;
   topologyDiscoveryDevices: any[];
+  topologyDiscoveryDevicePagination?: {
+    limit: number;
+    offset: number;
+    total: number;
+    has_more: boolean;
+    loaded?: number;
+  } | null;
+  topologyDiscoveryHasMoreDevices?: boolean;
+  topologyDiscoveryLoadingMore?: boolean;
+  topologyDiscoveryLoadMoreError?: string;
+  loadMoreTopologyDiscoveryDevices?: () => Promise<boolean>;
   topologySites: any[];
   topologyDataError: string;
+  topologyDataTruncated?: boolean;
+  topologyTruncationInfo?: {
+    linksTruncated: boolean;
+    linksLimit: number | null;
+    graphTruncated: boolean;
+    graphLimit: number | null;
+  } | null;
   topologyRoleOptions: string[];
   topologyVisibleDevices: Device[];
   topologyVisibleLinks: any[];

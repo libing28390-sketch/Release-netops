@@ -37,6 +37,43 @@ describe('MonitoringReportsPage requests', () => {
   beforeEach(() => { vi.stubGlobal('fetch', vi.fn()); });
   afterEach(() => { cleanup(); });
 
+  it('coalesces typing and isolates filters when switching reports', async () => {
+    const mock = vi.mocked(fetch).mockImplementation(async () => jsonResponse({ items: [], summary: {} }));
+    renderReport('/monitor/reports/interfaces', <ReportRouteControls />);
+    const input = screen.getByRole('searchbox');
+    for (const value of ['r', 'ro', 'rou', 'rout', 'route', 'router']) fireEvent.change(input, { target: { value } });
+    await waitFor(() => expect(mock).toHaveBeenCalledTimes(2));
+    expect(mock.mock.calls[1][0]).toContain('keyword=router');
+    fireEvent.click(screen.getByRole('button', { name: 'Open device report' }));
+    await waitFor(() => expect(mock).toHaveBeenCalledTimes(3));
+    expect(mock.mock.calls[2][0]).not.toContain('keyword=');
+  });
+
+  it('commits Enter once and cancels a pending search on reset', async () => {
+    const mock = vi.mocked(fetch).mockImplementation(async () => jsonResponse({ items: [], summary: {} }));
+    renderReport('/monitor/reports/devices');
+    const input = screen.getByRole('searchbox') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: 'edge' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(mock).toHaveBeenCalledTimes(2);
+    expect(mock.mock.calls[1][0]).toContain('keyword=edge');
+    fireEvent.change(input, { target: { value: 'late' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
+    expect(input.value).toBe('');
+    await new Promise(resolve => setTimeout(resolve, 300));
+    expect(mock).toHaveBeenCalledTimes(3);
+    expect(mock.mock.calls[2][0]).not.toContain('keyword=');
+  });
+
+  it('never opens a partial edit form after probe configuration access is denied', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({ items: [probeItem('AliDNS')], summary: {} }))
+      .mockResolvedValueOnce(new Response(null, { status: 403 }));
+    renderReport('/monitor/reports/outbound');
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit probe AliDNS' }));
+    await screen.findByText(/Failed to load probe configuration/);
+    expect(screen.queryByLabelText('Probe Name *')).toBeNull();
+  });
+
   it('keeps data and loading state owned by the latest tab request', async () => {
     const firstRequest = deferred<Response>();
     const secondRequest = deferred<Response>();

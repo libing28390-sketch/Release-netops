@@ -984,7 +984,7 @@ export const Rack3DContainer: React.FC<Rack3DContainerProps> = ({rackVM, selecte
         )}
         {/* Data Quality Issues Panel */}
         {showDataIssues && hasPlacementIssues && (
-          <div className="absolute bottom-12 left-4 z-20 w-96 rounded-xl shadow-2xl backdrop-blur-xl bg-slate-950/95 border border-amber-500/50 p-4 text-slate-100">
+          <div className="absolute bottom-12 left-3 right-3 z-20 w-auto max-w-96 rounded-xl shadow-2xl backdrop-blur-xl bg-slate-950/95 border border-amber-500/50 p-4 text-slate-100 sm:left-4 sm:right-auto sm:w-96">
             <div className="flex items-center justify-between border-b border-slate-800 pb-2 mb-3">
               <div className="flex items-center gap-2 text-amber-400 font-bold text-xs"> <AlertTriangle size={14} /> {zh ? '机柜数据质量检查报告' : 'Data Quality Issues'} </div>
               <button onClick={() => setShowDataIssues(false)} className="text-slate-400 hover:text-white text-xs" > ✕ </button>

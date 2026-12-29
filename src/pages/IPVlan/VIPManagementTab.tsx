@@ -3,8 +3,11 @@ import { ShieldCheck, Plus, Trash2, Search, Pencil, Link2 } from 'lucide-react';
 import PageHero from '../../components/PageHero';
 import { ActionIconButton, ActionIconGroup } from '../../components/ui/ActionIconButton';
 import { CrudModal } from '../../components/ui/CrudModal';
+import { MobileCard, MobileCardField, MobileCardList } from '../../components/ui/MobileCardList';
 import { TableExportMenu } from '../../components/ui/TableExportMenu';
 import { VirtualDataTable, type VirtualColumnDef } from '../../components/ui/VirtualDataTable';
+import Pagination from '../../components/Pagination';
+import { useIsMobile } from '../../hooks/useIsMobile';
 import { authHeaders } from '../../api/http';
 import { buildVisibleIpamExportData, fetchAllIpamExportItems } from './ipamExport';
 import { cachedIpamFetchJson } from './ipamReferenceCache';
@@ -126,6 +129,7 @@ const VIPManagementTab: React.FC<VIPManagementTabProps> = ({ language, prefixId 
   const [editingVip, setEditingVip] = useState<VIP | null>(null);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const isMobile = useIsMobile();
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState('');
   const [form, setForm] = useState({ prefix_id: prefixId, address: '', vip_type: 'F5', device_id: '', backup_device_id: '', interface_name: '', real_servers: '', description: '', status: 'active' });
@@ -412,7 +416,7 @@ const VIPManagementTab: React.FC<VIPManagementTabProps> = ({ language, prefixId 
     },
   ], [canWrite, getDeviceName, openForm, zh]);
   return (
-    <div className="flex-1 flex flex-col h-full overflow-hidden px-6 py-5 space-y-4">
+    <div className="flex-1 flex flex-col h-full overflow-hidden px-4 py-3 sm:px-6 sm:py-5 space-y-4">
       <PageHero
         icon={ShieldCheck}
         title={zh ? 'Virtual IP (VIP) 虚拟IP管理' : 'Virtual IP (VIP) Management'}
@@ -428,30 +432,85 @@ const VIPManagementTab: React.FC<VIPManagementTabProps> = ({ language, prefixId 
           </div>
         }
         extras={
-          <div className="flex items-center gap-3 w-full md:w-auto">
-            <select value={typeFilter} onChange={(e) => { setTypeFilter(e.target.value); }} className="px-3.5 py-1.5 rounded-xl border border-black/5 bg-white text-xs font-semibold text-gray-500 outline-none">
+          <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
+            <select value={typeFilter} onChange={(e) => { setTypeFilter(e.target.value); }} className="w-full sm:w-auto px-3.5 py-1.5 rounded-xl border border-black/5 bg-white text-xs font-semibold text-gray-500 outline-none">
               <option value="all">{zh ? '所有高可用类型' : 'All VIP Types'}</option>
               {vipModeOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
             </select>
-            <div className="relative w-full md:w-64">
+            <div className="relative w-full sm:flex-1 md:w-64">
               <Search size={14} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400" />
               <input type="search" value={search} onChange={(e) => { setSearch(e.target.value); }} placeholder={zh ? '搜索VIP地址、真实服务器...' : 'Search VIPs...'} className="w-full pl-10 pr-4 py-1.5 text-xs rounded-xl border border-black/5 bg-gray-50/50 outline-none focus:border-cyan-400 focus:bg-white font-medium" />
             </div>
           </div>
         }
       />
-      <div ref={tableContainerRef} className="flex-1 min-h-0 overflow-hidden">
-        <VirtualDataTable
-          rows={vips}
-          columns={columns}
-          getRowKey={(n) => n.id}
-          loading={loading}
-          error={loadError || null}
-          onRetry={() => void loadData()}
-          language={language}
-          emptyTitle={zh ? '暂无高可用虚拟IP (VIP) 记录' : 'No Virtual IPs configured'}
-          pagination={{ currentPage: page, totalItems: totalVips, itemsPerPage: pageSize, onPageChange: setPage, onItemsPerPageChange: (s) => { setPageSize(s); setPage(1); }, alwaysVisible: true }}
-        />
+      <div ref={tableContainerRef} className={`flex-1 min-h-0 overflow-hidden ${isMobile ? 'flex flex-col gap-2.5' : ''}`}>
+        {isMobile ? (
+          <>
+            <div className="min-h-0 flex-1 overflow-y-auto pr-0.5">
+              {loading && vips.length === 0 ? (
+                <div className="flex min-h-[160px] items-center justify-center rounded-xl border border-black/5 bg-white text-xs text-gray-500">{zh ? '加载中...' : 'Loading...'}</div>
+              ) : loadError ? (
+                <div role="alert" className="flex min-h-[160px] flex-col items-center justify-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 text-center text-xs text-rose-700">
+                  <span>{loadError}</span>
+                  <button type="button" onClick={() => void loadData()} className="rounded-lg bg-white px-3 py-1.5 font-semibold text-rose-700">{zh ? '重试' : 'Retry'}</button>
+                </div>
+              ) : vips.length === 0 ? (
+                <div className="flex min-h-[160px] items-center justify-center rounded-xl border border-black/5 bg-white px-4 text-center text-xs text-gray-500">{zh ? '暂无高可用虚拟IP (VIP) 记录' : 'No Virtual IPs configured'}</div>
+              ) : (
+                <MobileCardList>
+                  {vips.map((n) => {
+                    const s = String(n.status || '').toLowerCase();
+                    const style = s === 'active' ? ['bg-emerald-50 text-emerald-600 border-emerald-500/10', 'bg-emerald-500']
+                      : s === 'reserved' || s === 'standby' ? ['bg-amber-50 text-amber-700 border-amber-500/10', 'bg-amber-500']
+                      : ['bg-slate-100 text-slate-600 border-slate-300', 'bg-slate-400'];
+                    return (
+                      <MobileCard
+                        key={n.id}
+                        title={<span className="font-mono">{n.address}</span>}
+                        subtitle={`${n.vip_type}${n.prefix_cidr || n.prefix_id ? ` · ${n.prefix_cidr || n.prefix_id}` : ''}`}
+                        badge={
+                          <span className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold ${style[0]}`}>
+                            <span className={`h-1.5 w-1.5 rounded-full ${style[1]}`} />
+                            {n.status.toUpperCase()}
+                          </span>
+                        }
+                        actions={canWrite ? (
+                          <ActionIconGroup label={zh ? 'VIP 操作' : 'VIP actions'}>
+                            <ActionIconButton icon={Pencil} label={zh ? '编辑' : 'Edit'} onClick={() => openForm(n)} />
+                            <ActionIconButton icon={Trash2} label={zh ? '删除' : 'Delete'} variant="danger" onClick={() => { setDeleteError(''); setShowDeleteConfirm(n.id); }} />
+                          </ActionIconGroup>
+                        ) : undefined}
+                      >
+                        <MobileCardField label={zh ? '地址空间' : 'Space'} value={n.scope_pending || !n.address_space_id ? (zh ? '范围待确认' : 'Scope pending') : (n.address_space_name || n.address_space_id)} />
+                        <MobileCardField label={zh ? '主设备' : 'Primary'} value={getDeviceName(n.device_id, n.device_name)} />
+                        <MobileCardField label={zh ? '备用设备' : 'Standby'} value={getDeviceName(n.backup_device_id, n.backup_device_name)} />
+                        {n.interface_name && <MobileCardField label={zh ? '接口' : 'Interface'} value={n.interface_name} />}
+                        {n.real_servers && <MobileCardField label="Real Servers" value={<span className="font-mono text-indigo-600">{n.real_servers}</span>} />}
+                        {n.description && <MobileCardField label={zh ? '备注' : 'Notes'} value={n.description} />}
+                      </MobileCard>
+                    );
+                  })}
+                </MobileCardList>
+              )}
+            </div>
+            <div className="shrink-0 rounded-xl border border-black/5 bg-white px-2 py-1.5">
+              <Pagination currentPage={page} totalItems={totalVips} itemsPerPage={pageSize} onPageChange={setPage} onItemsPerPageChange={(s) => { setPageSize(s); setPage(1); }} language={language} alwaysVisible />
+            </div>
+          </>
+        ) : (
+          <VirtualDataTable
+            rows={vips}
+            columns={columns}
+            getRowKey={(n) => n.id}
+            loading={loading}
+            error={loadError || null}
+            onRetry={() => void loadData()}
+            language={language}
+            emptyTitle={zh ? '暂无高可用虚拟IP (VIP) 记录' : 'No Virtual IPs configured'}
+            pagination={{ currentPage: page, totalItems: totalVips, itemsPerPage: pageSize, onPageChange: setPage, onItemsPerPageChange: (s) => { setPageSize(s); setPage(1); }, alwaysVisible: true }}
+          />
+        )}
       </div>
       <CrudModal
         open={showAddEdit}
@@ -465,8 +524,8 @@ const VIPManagementTab: React.FC<VIPManagementTabProps> = ({ language, prefixId 
         submitLabel={zh ? '确认保存' : 'Save'}
         onSubmit={handleSave}
       >
-        <div className="grid grid-cols-2 gap-4">
-          <div className="space-y-1.5 col-span-2">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div className="space-y-1.5 sm:col-span-2">
             <label htmlFor="vip-prefix" className="text-[10px] font-bold uppercase tracking-wider text-gray-400 ml-1">{zh ? '归属前缀 *' : 'Parent Prefix *'}</label>
             {prefixId ? (
               <div id="vip-prefix" className="rounded-xl border border-cyan-100 bg-cyan-50/60 px-4 py-2.5 text-xs font-semibold text-cyan-800">{prefixScope?.prefix || prefixLoadError || (zh ? '正在加载当前网段…' : 'Loading current Prefix…')}</div>
@@ -485,11 +544,11 @@ const VIPManagementTab: React.FC<VIPManagementTabProps> = ({ language, prefixId 
             {editingVip && (editingVip.scope_pending || !editingVip.address_space_id) && <p role="status" className="ml-1 text-[10px] font-semibold text-amber-700">{zh ? '此 VIP 尚未确认地址空间。请选择有权限的 Prefix 后保存，系统会按该前缀明确归属。' : 'This VIP has no confirmed scope. Select an authorized Prefix and save to establish its scope.'}</p>}
             {!prefixId && form.prefix_id && prefixes.find((p) => p.id === form.prefix_id) && <p className="ml-1 text-[10px] text-cyan-700">{zh ? `VIP 地址必须位于 ${prefixes.find((p) => p.id === form.prefix_id)?.prefix} 内。` : `The VIP address must be inside ${prefixes.find((p) => p.id === form.prefix_id)?.prefix}.`}</p>}
           </div>
-          <div className="space-y-1.5 col-span-2">
+          <div className="space-y-1.5 sm:col-span-2">
             <label htmlFor="vip-address" className="text-[10px] font-bold uppercase tracking-wider text-gray-400 ml-1">{zh ? '虚拟 IP 地址 (VIP) *' : 'Virtual IP Address *'}</label>
             <input id="vip-address" type="text" value={form.address} onChange={(e) => setForm({ ...form, address: e.target.value })} placeholder="e.g. 10.1.1.100" className="w-full px-4 py-2.5 text-xs rounded-xl border border-gray-200 bg-gray-50/50 outline-none focus:border-cyan-400 focus:bg-white font-medium" />
           </div>
-          <div className="col-span-2 space-y-1.5">
+          <div className="sm:col-span-2 space-y-1.5">
             <div id="ipam-vip-type-label" className="text-[10px] font-bold uppercase tracking-wider text-gray-400 ml-1">{zh ? '高可用技术模式 *' : 'VIP Mode *'}</div>
             <div role="radiogroup" aria-labelledby="ipam-vip-type-label" className="grid grid-cols-2 gap-2 sm:grid-cols-4">
               {vipModeOptions.map((opt) => (
@@ -523,11 +582,11 @@ const VIPManagementTab: React.FC<VIPManagementTabProps> = ({ language, prefixId 
               </select>
             </div>
           )}
-          <div className="space-y-1.5 col-span-2">
+          <div className="space-y-1.5 sm:col-span-2">
             <label className="text-[10px] font-bold uppercase tracking-wider text-gray-400 ml-1">{zh ? '底层物理服务器 (Real Servers) IP' : 'Underlying Real Servers'}</label>
             <textarea value={form.real_servers} onChange={(e) => setForm({ ...form, real_servers: e.target.value })} placeholder={zh ? '例如：10.1.1.11, 10.1.1.12' : 'e.g. 10.1.1.11, 10.1.1.12'} rows={2} className="w-full px-4 py-2.5 text-xs rounded-xl border border-gray-200 bg-gray-50/50 resize-none" />
           </div>
-          <div className="space-y-1.5 col-span-2">
+          <div className="space-y-1.5 sm:col-span-2">
             <label className="text-[10px] font-bold uppercase tracking-wider text-gray-400 ml-1">{zh ? '备注说明' : 'Description'}</label>
             <textarea value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} rows={2} className="w-full px-4 py-2.5 text-xs rounded-xl border border-gray-200 bg-gray-50/50 resize-none" />
           </div>

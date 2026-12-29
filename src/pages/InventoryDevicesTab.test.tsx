@@ -40,6 +40,11 @@ describe('InventoryDevicesTab homepage drilldown filters', () => {
     vi.stubGlobal('fetch', fetchMock);
   });
   afterEach(() => { cleanup(); useInventoryStore.setState(useInventoryStore.getInitialState()); vi.unstubAllGlobals(); });
+  it('requests quick filters before pagination', async () => {
+    render(<MemoryRouter><InventoryDevicesTab {...props} /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: /离线设备/ }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url).includes('quick_filter=offline'))).toBe(true));
+  });
   it('applies the exact site ID and offline status from the homepage link', async () => {
     render( <MemoryRouter initialEntries={['/assets/network-devices?status=offline&site_id=site-a&site_name=WH-DC-01']}> <InventoryDevicesTab {...props} /> </MemoryRouter>,);
     expect(screen.getByText('站点：WH-DC-01')).toBeTruthy();

@@ -1,5 +1,5 @@
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 import EndpointRegistrationDialog from './EndpointRegistrationDialog';
@@ -28,6 +28,21 @@ function mount(postStatus = 200, code = '') {
 }
 
 describe('current endpoint registration', () => {
+  it('does not publish a late success after the registration dialog is removed', async () => {
+    const { fetcher, onRegistered } = mount();
+    await screen.findByRole('option', { name: /Global HQ/ });
+    let complete!: (res: Response) => void;
+    const pending = new Promise<Response>(done => { complete = done; });
+    fetcher.mockImplementationOnce(() => pending);
+    fireEvent.change(screen.getByLabelText('归属网段'), { target: { value: 'prefix-1' } });
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: '确认登记' }));
+    expect(fetcher.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(true);
+    cleanup();
+    await act(async () => { complete(response({})); await pending; });
+    expect(onRegistered).not.toHaveBeenCalled();
+  });
+
   it('requires explicit prefix and scope confirmation and posts the displayed source version', async () => {
     const { fetcher, onRegistered } = mount();
     await screen.findByRole('option', { name: /Global HQ/ });

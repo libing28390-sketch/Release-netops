@@ -1,5 +1,5 @@
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import TextFSMTemplatesTab from './TextFSMTemplatesTab';
 import { deferred, jsonResponse, parseJsonBody, stubFetchRoutes } from '../test/http';
@@ -167,5 +167,28 @@ describe('TextFSMTemplatesTab', () => {
     expect((actionHeader as HTMLElement).style.textAlign).toBe('right');
     expect(actionCell?.className).toContain('w-28');
     expect(actionCell?.firstElementChild?.className).toContain('w-full');
+  });
+
+  it('renders mobile cards instead of the desktop table on <768px viewports', async () => {
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn().mockImplementation((query: string) => ({
+        matches: query.includes('max-width: 767px'),
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    );
+    render(<TextFSMTemplatesTab t={(key) => key} language="zh" />);
+    expect(await screen.findByText(builtinTemplate.filename)).toBeTruthy();
+    expect(screen.queryByRole('table')).toBeNull();
+    const card = screen.getByRole('article');
+    expect(within(card).getByText('show version')).toBeTruthy();
+    expect(within(card).getByText('内置')).toBeTruthy();
+    expect(within(card).getByTitle('编辑并创建自定义覆盖')).toBeTruthy();
   });
 });

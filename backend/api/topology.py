@@ -5,7 +5,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from api.users import validate_session_token
 from core.rbac import require_role
-from core.read_cache import TOPOLOGY_CACHE_TTL_SECONDS, read_cache
+from core.read_cache import TOPOLOGY_CACHE_TTL_SECONDS, invalidate_read_cache, read_cache
 from core.tenant_policy import DEFAULT_TENANT_ID, TENANT_ISOLATION_ENABLED, tenant_id_for_write
 from database import get_db_connection
 from services import rack_scope_service
@@ -17,11 +17,14 @@ from services.topology_graph_service import (
     get_edge_evidence,
     get_graph,
     get_physical_links,
+    get_physical_links_with_truncation,
     get_topology_history,
     persist_graph,
     record_manual_layout_override,
     record_manual_relation_override,
 )
+from services.topology_impact_service import analyze_topology_impact
+from services.topology_path_service import verify_topology_path
 from services.topology_service import (
     acquire_topology_discovery_lease,
     create_discovery_run,
@@ -48,6 +51,66 @@ class TopologyDiscoveryRequest(BaseModel):
     scope: str = Field(default='full', pattern='^(full|site|devices)$')
     site_id: str = ''
     device_ids: list[str] = Field(default_factory=list, max_length=500)
+
+
+class TopologyImpactAnalysisRequest(BaseModel):
+    target_node_id: str | None = Field(default=None, max_length=256)
+    target_device_id: str | None = Field(default=None, max_length=256)
+    target_edge_id: str | None = Field(default=None, max_length=256)
+    target_edge_ids: list[str] | None = Field(default=None, max_length=50)
+    site_id: str | None = Field(default=None, max_length=128)
+    tenant_id: str | None = Field(default=None, max_length=128)
+    include_stale: bool = Field(default=False)
+    page: int = Field(default=1, ge=1, le=1000)
+    page_size: int = Field(default=50, ge=1, le=200)
+    timeout_ms: int = Field(default=900, ge=100, le=5000)
+
+
+class TopologyPathVerifyRequest(BaseModel):
+    source: str = Field(..., min_length=1, max_length=256)
+    destination: str = Field(..., min_length=1, max_length=256)
+    vrf: str | None = Field(default=None, max_length=128)
+    address_family: str = Field(default='auto', pattern='^(auto|ipv4|ipv6)$')
+    time_window_minutes: int | None = Field(default=None, ge=1, le=525600)
+    site_id: str | None = Field(default=None, max_length=128)
+    tenant_id: str | None = Field(default=None, max_length=128)
+    max_hops: int = Field(default=16, ge=1, le=32)
+
+
+def _resolve_live_license_status(conn=None):
+    from core.license import get_license_status, get_live_policy_revision
+    try:
+        live_rev = int(get_live_policy_revision(conn))
+    except Exception:
+        return None
+    try:
+        status = get_license_status(force_refresh=False)
+        if live_rev > 0 and int(getattr(status, 'policy_revision', 0) or 0) != live_rev:
+            status = get_license_status(force_refresh=True)
+        if live_rev > 0 and int(getattr(status, 'policy_revision', 0) or 0) != live_rev:
+            return None
+        return status
+    except Exception:
+        return None
+
+
+def _require_topology_license(conn=None):
+    status = _resolve_live_license_status(conn)
+    if status is None or not status.has_module('topology'):
+        raise HTTPException(
+            status_code=403,
+            detail={'code': 'topology_license_denied', 'message': 'Topology module is not licensed.'},
+        )
+    return status
+
+
+def _is_alerts_entitled(status) -> bool:
+    if status is None:
+        return False
+    has_mod = getattr(status, 'has_module', None)
+    if not callable(has_mod):
+        return False
+    return bool(has_mod('monitoring') or has_mod('alerts'))
 _SCOPE_ERROR_MESSAGES = {
     'topology_scope_invalid': 'Topology discovery scope must be full, site, or devices.',
     'topology_site_required': 'site_id is required when scope is site.',
@@ -86,15 +149,21 @@ def _topology_asset_scope(conn, user):
     return rack_scope_service.allowed_resource_scope(conn, user, 'asset', 'view')
 
 def _authorized_topology_device_ids(conn, scope) -> list[str] | None:
-    if scope is None or (scope.site_ids is None and not scope.tenant_id):
+    if scope is None or (scope.site_ids is None and scope.device_group_ids is None and not scope.tenant_id):
         return None
-    if scope.site_ids is not None and not scope.site_ids:
+    if (scope.site_ids is not None or scope.device_group_ids is not None) and not scope.site_ids and not scope.device_group_ids:
         return []
     clauses: list[str] = []
     params: list = []
-    if scope.site_ids is not None:
-        clauses.append('s.id = ANY(?)')
-        params.append(list(scope.site_ids))
+    if scope.site_ids is not None or scope.device_group_ids is not None:
+        scope_or: list[str] = []
+        if scope.site_ids:
+            scope_or.append('s.id = ANY(?)')
+            params.append(list(scope.site_ids))
+        if scope.device_group_ids:
+            scope_or.append('d.device_group_id = ANY(?)')
+            params.append(list(scope.device_group_ids))
+        clauses.append(f"({' OR '.join(scope_or)})")
     if scope.tenant_id:
         clauses.append("COALESCE(s.tenant_id, d.tenant_id, 'tenant-default') = ?")
         params.append(scope.tenant_id)
@@ -127,8 +196,31 @@ def _filter_resolved_topology_links_to_scope(links: list[dict], device_ids: list
     return [ link for link in links  if str(link.get('source_device_id') or '') in allowed_ids  and str(link.get('target_device_id') or '') in allowed_ids]
 
 def _enforce_topology_site_scope(conn, user, site_id: str) -> None:
-    if isinstance(user, dict) and str(site_id or '').strip():
+    if not isinstance(user, dict) or not str(site_id or '').strip():
+        return
+    try:
         rack_scope_service.enforce_site(conn, user, site_id, 'view', resource_type='asset')
+    except HTTPException as exc:
+        if exc.status_code != 403:
+            raise
+        scope = _topology_asset_scope(conn, user)
+        if not (scope and scope.device_group_ids):
+            raise
+        if scope.tenant_id:
+            row = conn.execute(
+                'SELECT id FROM sites WHERE (id = ? OR site_code = ? OR site_name = ?) AND tenant_id = ? '
+                'ORDER BY CASE WHEN id = ? THEN 0 WHEN site_code = ? THEN 1 ELSE 2 END LIMIT 1',
+                (site_id, site_id, site_id, scope.tenant_id, site_id, site_id),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                'SELECT id FROM sites WHERE id = ? OR site_code = ? OR site_name = ? '
+                'ORDER BY CASE WHEN id = ? THEN 0 WHEN site_code = ? THEN 1 ELSE 2 END LIMIT 1',
+                (site_id, site_id, site_id, site_id, site_id),
+            ).fetchone()
+        if not row:
+            raise exc
+        rack_scope_service.enforce_device_site_scope(conn, user, str(row['id']), 'view', resource_type='asset')
 
 def _same_key_discovery_replay(idempotency_key: str | None, *, requested_by: str, selection: dict) -> dict | None:
     if not str(idempotency_key or '').strip():
@@ -308,23 +400,29 @@ def get_links(
             cached_response['device_collection_status'] = status_map
             return cached_response
         tenant_for_fallback = scope.tenant_id if scope and scope.tenant_id else 'tenant-default'
+        probe_limit = None if limit is None else limit + 1
+        fallback_truncated = False
         try:
-            managed_links = get_current_links( limit=limit, site_id=site_id, device_ids=device_ids, include_stale=include_stale, conn=conn,)
+            managed_links = get_current_links( limit=probe_limit, site_id=site_id, device_ids=device_ids, include_stale=include_stale, conn=conn,)
             graph_read_model = 'legacy_topology_links_aggregation'
         except Exception:
             try:
                 conn.rollback()
             except Exception:
                 pass
-            managed_links = get_physical_links( tenant_id=tenant_for_fallback, site_id=site_id, limit=limit,  include_stale=include_stale, device_ids=device_ids,)
+            managed_links, fallback_truncated = get_physical_links_with_truncation( tenant_id=tenant_for_fallback, site_id=site_id, limit=limit,  include_stale=include_stale, device_ids=device_ids,)
             graph_read_model = 'evidence_graph_fallback'
         if not managed_links:
             try:
-                managed_links = get_physical_links( tenant_id=tenant_for_fallback, site_id=site_id, limit=limit,  include_stale=include_stale, device_ids=device_ids,)
+                managed_links, fallback_truncated = get_physical_links_with_truncation( tenant_id=tenant_for_fallback, site_id=site_id, limit=limit,  include_stale=include_stale, device_ids=device_ids,)
                 if managed_links:
                     graph_read_model = 'evidence_graph_physical_fallback'
             except Exception:
                 managed_links = []
+                fallback_truncated = False
+        links_truncated = fallback_truncated or (limit is not None and len(managed_links) > limit)
+        if limit is not None and len(managed_links) > limit:
+            managed_links = managed_links[:limit]
         include_unmanaged = not (normalized_rack_id or (device_ids is not None and not device_ids))
         link_device_ids = sorted({
             str(link.get(k) or '').strip()
@@ -351,8 +449,8 @@ def get_links(
             if lk and lk not in existing_keys:
                 managed_links.append(link)
                 existing_keys.add(lk)
-    links_truncated = limit is not None and len(managed_links) > limit
-    if limit is not None:
+    if limit is not None and len(managed_links) > limit:
+        links_truncated = True
         managed_links = managed_links[:limit]
     unmanaged_links = unmanaged.get('unmanaged_links', [])
     managed_count = len(managed_links)
@@ -373,7 +471,7 @@ def get_links(
         'node_metadata': node_metadata,
         'unmanaged_nodes': unmanaged.get('unmanaged_nodes', []),
         'unmanaged_links': unmanaged_links,
-        'truncated': links_truncated or (limit is not None and len(managed_links) >= limit),
+        'truncated': links_truncated,
         'limit': limit,
         'graph_read_model': graph_read_model,
     }
@@ -390,7 +488,20 @@ def get_topology_sites(_user=require_role("Viewer")):
     cache_hit, cached = read_cache.get('topology', f'sites:v3:{scope_key}')
     if cache_hit:
         return cached
-    response = { 'items': get_topology_site_summaries(  tenant_id=scope.tenant_id if scope else None,  site_ids=scope.site_ids if scope else None,  device_ids=device_ids, )}
+    effective_site_ids = scope.site_ids if scope else None
+    if scope and scope.device_group_ids:
+        visible_site_ids = set(scope.site_ids or ())
+        if device_ids:
+            with get_db_connection() as conn:
+                rows = conn.execute(
+                    "SELECT DISTINCT COALESCE(NULLIF(pa.site_id, ''), NULLIF(d.site_id, '')) AS site_id "
+                    "FROM devices d LEFT JOIN physical_assets pa ON pa.id = d.asset_id "
+                    "WHERE d.id = ANY(?)",
+                    (list(device_ids),),
+                ).fetchall()
+                visible_site_ids.update(str(r['site_id']).strip() for r in rows if str(r['site_id'] or '').strip())
+        effective_site_ids = tuple(sorted(visible_site_ids))
+    response = { 'items': get_topology_site_summaries(  tenant_id=scope.tenant_id if scope else None,  site_ids=effective_site_ids,  device_ids=device_ids, )}
     read_cache.set('topology', f'sites:v3:{scope_key}', response, TOPOLOGY_CACHE_TTL_SECONDS)
     return response
 
@@ -510,6 +621,7 @@ def rebuild_evidence_graph(request: Request, payload: dict = Body(...), _user=re
     nodes = payload.get('nodes') if isinstance(payload.get('nodes'), list) else []
     observations = payload.get('observations') if isinstance(payload.get('observations'), list) else []
     counts = persist_graph(build_graph(nodes, observations, tenant_id=tenant_id))
+    invalidate_read_cache('topology')
     return {"success": True, **counts}
 
 @router.get('/topology/graph/edges/{edge_id}/evidence')
@@ -583,6 +695,7 @@ def override_graph_relation(edge_id: str, request: Request, payload: dict = Body
         except Exception:
             pass
         conn.commit()
+    invalidate_read_cache('topology')
     try:
         record_manual_relation_override(
             edge_id, tenant_id=tenant_id,
@@ -617,8 +730,87 @@ def override_graph_layout(node_id: str, request: Request, payload: dict = Body(.
             (json.dumps(saved_layout, ensure_ascii=False), datetime.now(timezone.utc).isoformat(), node_id, tenant_id),
         )
         conn.commit()
+    invalidate_read_cache('topology')
     try:
         record_manual_layout_override(node_id, tenant_id=tenant_id, before=before, after=saved_layout, actor=actor)
     except Exception:
         pass
     return {"success": True, "node_id": node_id, "layout": override}
+
+
+@router.post('/topology/impact-analysis')
+def run_topology_impact_analysis(
+    request: Request,
+    payload: TopologyImpactAnalysisRequest = Body(...),
+    _user=require_role("Viewer"),
+):
+    session = _session_from_user_or_request(_user, request)
+    tenant_id = _resolve_graph_tenant(session, payload.tenant_id)
+    target_node_id = str(payload.target_node_id or '').strip() or None
+    target_device_id = str(payload.target_device_id or '').strip() or None
+    target_edge_id = str(payload.target_edge_id or '').strip() or None
+    target_edge_ids = [str(e).strip() for e in (payload.target_edge_ids or []) if str(e or '').strip()] or None
+    if not (target_node_id or target_device_id or target_edge_id or target_edge_ids):
+        raise HTTPException(
+            status_code=422,
+            detail={'code': 'impact_target_required', 'message': 'A target node, device, or edge is required.'},
+        )
+    site_id = str(payload.site_id or '').strip() or None
+    with get_db_connection() as conn:
+        lic_status = _require_topology_license(conn)
+        include_alerts = _is_alerts_entitled(lic_status)
+        scope = _topology_asset_scope(conn, session)
+        if site_id:
+            _enforce_topology_site_scope(conn, session, site_id)
+        allowed_device_ids = _authorized_topology_device_ids(conn, scope)
+        return analyze_topology_impact(
+            conn,
+            tenant_id=tenant_id,
+            target_node_id=target_node_id,
+            target_device_id=target_device_id,
+            target_edge_id=target_edge_id,
+            target_edge_ids=target_edge_ids,
+            site_id=site_id,
+            device_ids=allowed_device_ids,
+            include_stale=bool(payload.include_stale),
+            include_alerts=include_alerts,
+            page=payload.page,
+            page_size=payload.page_size,
+            timeout_ms=payload.timeout_ms,
+        )
+
+
+@router.post('/topology/path-verify')
+def run_topology_path_verify(
+    request: Request,
+    payload: TopologyPathVerifyRequest = Body(...),
+    _user=require_role("Viewer"),
+):
+    session = _session_from_user_or_request(_user, request)
+    tenant_id = _resolve_graph_tenant(session, payload.tenant_id)
+    source = str(payload.source or '').strip()
+    destination = str(payload.destination or '').strip()
+    if not source or not destination:
+        raise HTTPException(
+            status_code=422,
+            detail={'code': 'path_endpoints_required', 'message': 'Both source and destination are required.'},
+        )
+    site_id = str(payload.site_id or '').strip() or None
+    vrf = str(payload.vrf or '').strip() or None
+    with get_db_connection() as conn:
+        _require_topology_license(conn)
+        scope = _topology_asset_scope(conn, session)
+        if site_id:
+            _enforce_topology_site_scope(conn, session, site_id)
+        allowed_device_ids = _authorized_topology_device_ids(conn, scope)
+        return verify_topology_path(
+            conn,
+            tenant_id=tenant_id,
+            source=source,
+            destination=destination,
+            vrf=vrf,
+            address_family=payload.address_family,
+            time_window_minutes=payload.time_window_minutes,
+            device_ids=allowed_device_ids,
+            max_hops=payload.max_hops,
+        )

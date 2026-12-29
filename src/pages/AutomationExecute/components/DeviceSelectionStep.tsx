@@ -8,6 +8,8 @@ import { DEVICE_PAGE_SIZE } from '../constants';
 import { getDeviceCategory, getVendor } from '../helpers';
 import { useEscapeClose } from '../../../hooks/useEscapeClose';
 import { deviceCategoryLabel, deviceRoleLabel } from '../../../domain/deviceLabels';
+import { useIsMobile } from '../../../hooks/useIsMobile';
+import { MobileCard, MobileCardField, MobileCardList } from '../../../components/ui/MobileCardList';
 
 interface DeviceSelectionStepProps {
   isZh: boolean;
@@ -102,6 +104,7 @@ export const DeviceSelectionStep: React.FC<DeviceSelectionStepProps> = ({
   onEnterScenarioStep,
   scenarioCount = 0,
 }) => {
+  const isMobile = useIsMobile();
   const [filterCollapsed, setFilterCollapsed] = useState(false);
   const [expandedSites, setExpandedSites] = useState<Set<string>>(new Set());
   const selectedDevicesTriggerRef = useRef<HTMLButtonElement>(null);
@@ -123,9 +126,9 @@ export const DeviceSelectionStep: React.FC<DeviceSelectionStepProps> = ({
       transition={{ duration: 0.2 }}
       className="h-full flex flex-col gap-2"
     >
-      <div className="flex-1 min-h-0 flex gap-3 overflow-hidden">
+      <div className="flex-1 min-h-0 flex flex-col lg:flex-row gap-3 overflow-y-auto lg:overflow-hidden">
         {/* Left: Quick Filter Panel */}
-        <div className={`${filterCollapsed ? 'w-[42px]' : 'w-[200px]'} flex-shrink-0 bg-white rounded-xl border border-gray-100 overflow-hidden flex flex-col transition-[width] duration-200`}>
+        <div className={`${filterCollapsed ? 'w-full lg:w-[42px]' : 'w-full lg:w-[200px] max-h-[36dvh] lg:max-h-none'} flex-shrink-0 bg-white rounded-xl border border-gray-100 overflow-hidden flex flex-col transition-[width] duration-200`}>
           {filterCollapsed && (
             <button type="button" onClick={() => setFilterCollapsed(false)} className="flex h-10 w-full items-center justify-center text-gray-400 hover:bg-cyan-50 hover:text-cyan-600" title={isZh ? '展开快速筛选' : 'Expand quick filters'} aria-label={isZh ? '展开快速筛选' : 'Expand quick filters'}>
               <Filter size={13} />
@@ -396,6 +399,51 @@ export const DeviceSelectionStep: React.FC<DeviceSelectionStepProps> = ({
                   );
                 })}
               </div>
+            ) : isMobile ? (
+              <MobileCardList className="px-0.5 pb-2">
+                {deviceItems.map((device) => {
+                  const isSelected = batchMode ? batchDeviceIds.includes(device.id) : selectedDevice?.id === device.id;
+                  const vendor = getVendor(device);
+                  const isOffline = device.status !== 'online';
+                  return (
+                    <MobileCard
+                      key={device.id}
+                      onClick={isOffline ? undefined : () => toggleDeviceSelection(device)}
+                      className={isOffline ? 'opacity-50' : isSelected ? 'ring-2 ring-cyan-400 border-cyan-300' : ''}
+                      title={
+                        <span className="inline-flex items-center gap-2">
+                          <input
+                            type="checkbox"
+                            disabled={isOffline}
+                            checked={isSelected}
+                            aria-label={isZh ? `选择 ${device.hostname}` : `Select ${device.hostname}`}
+                            onChange={(e) => {
+                              e.stopPropagation();
+                              if (isOffline) return;
+                              toggleDeviceSelection(device);
+                            }}
+                            onClick={(e) => e.stopPropagation()}
+                            className="h-4 w-4 rounded accent-cyan-500 disabled:opacity-30"
+                          />
+                          <span>{device.hostname}</span>
+                        </span>
+                      }
+                      subtitle={<span className="font-mono">{device.ip_address}</span>}
+                      badge={
+                        <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${device.status === 'online' ? 'bg-emerald-50 text-emerald-700' : 'bg-gray-100 text-gray-500'}`}>
+                          <span className={`h-1.5 w-1.5 rounded-full ${device.status === 'online' ? 'bg-emerald-500' : 'bg-gray-300'}`} />
+                          {device.status === 'online' ? (isZh ? '在线' : 'Online') : (isZh ? '离线' : 'Offline')}
+                        </span>
+                      }
+                    >
+                      <MobileCardField label={isZh ? '厂商' : 'Vendor'} value={vendor} />
+                      <MobileCardField label={isZh ? '设备类别' : 'Device category'} value={deviceCategoryLabel(getDeviceCategory(device), isZh ? 'zh' : 'en')} />
+                      <MobileCardField label={isZh ? '设备角色' : 'Device role'} value={device.role ? deviceRoleLabel(device.role, isZh ? 'zh' : 'en') : '—'} />
+                      <MobileCardField label={isZh ? '站点' : 'Site'} value={device.site || '—'} />
+                    </MobileCard>
+                  );
+                })}
+              </MobileCardList>
             ) : (
               <div className={`${fillDeviceTableHeight ? 'quick-ops-device-table h-full' : ''} rounded-xl border border-gray-100 bg-white overflow-hidden`}>
                 <DataTable unstyled exportConfig={{ filename: 'automation-device-selection', language: isZh ? 'zh' : 'en', disabled: totalDevices === 0, exportData: exportAllMatchingDevices }} className={`nx-data-table nx-data-table--compact text-left ${fillDeviceTableHeight ? 'h-full' : ''}`}>
@@ -513,7 +561,7 @@ export const DeviceSelectionStep: React.FC<DeviceSelectionStepProps> = ({
         </div>
       </div>
       {/* Bottom Sticky Action Bar */}
-      <div className="flex-shrink-0 flex items-center justify-between rounded-xl border border-gray-100 bg-white px-4 py-2.5 shadow-sm">
+      <div className="flex-shrink-0 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-gray-100 bg-white px-3 sm:px-4 pt-2.5 pb-[calc(0.625rem+var(--safe-bottom))] sm:py-2.5 shadow-sm">
         <div className="flex items-center gap-3">
           <span className="text-xs text-gray-500">
             {isZh ? `共 ${totalDevices} 台` : `${totalDevices} devices`}

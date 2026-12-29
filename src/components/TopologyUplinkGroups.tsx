@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpRight, ChevronDown, GitFork, LogIn, Network, RadioTower, Wifi, X } from 'lucide-react';
 import type { Device } from '../types';
 import { pickLang } from '../i18n.tsx';
@@ -8,6 +8,8 @@ import { useTopologyIcons } from '../hooks/useTopologyIcons';
 import type { TopologyDecoratedLink } from '../hooks/useTopology';
 import { topologyDeviceRole } from '../utils/topologyRoleLayout';
 import { formatTopologyLinkUtilization, getTopologyLinkLoadTier, getTopologyLinkUtilization, TOPOLOGY_LINK_LOAD_TIERS } from '../utils/topologyLinkLoad';
+import { useIsMobile } from '../hooks/useIsMobile';
+import { MobileBottomSheet } from './ui/MobileBottomSheet';
 import './TopologyUplinkGroups.css';
 
 type TopologyUplinkLink = Pick<TopologyDecoratedLink, 'source_device_id' | 'target_device_id'>
@@ -151,10 +153,12 @@ interface TopologyUplinkGroupsProps {
   devices: Device[]; links: TopologyUplinkLink[]; deviceOrder?: readonly string[];
   language: string; deviceScopeFiltered?: boolean; selectedNodeId?: string | null; onNodeClick: (device: Device) => void;
   onCloseDetail?: () => void; onOpenWorkspace?: (device: Device) => void;
+  onDeviceContextMenu?: (device: Device, position: { x: number; y: number }) => void;
 }
 
-const TopologyUplinkGroups: React.FC<TopologyUplinkGroupsProps> = ({devices, links, deviceOrder, language, deviceScopeFiltered = false, selectedNodeId, onNodeClick, onCloseDetail, onOpenWorkspace,}) => {
+const TopologyUplinkGroups: React.FC<TopologyUplinkGroupsProps> = ({devices, links, deviceOrder, language, deviceScopeFiltered = false, selectedNodeId, onNodeClick, onCloseDetail, onOpenWorkspace, onDeviceContextMenu,}) => {
   const zh = language === 'zh';
+  const isMobile = useIsMobile();
   const L = <T,>(zhVal: T, enVal: T) => pickLang(language, zhVal, enVal);
   const topologyIcons = useTopologyIcons(devices);
   const deviceRank = useMemo(() => new Map(deviceOrder?.map((id, i) => [id, i])), [deviceOrder]);
@@ -172,6 +176,8 @@ const TopologyUplinkGroups: React.FC<TopologyUplinkGroupsProps> = ({devices, lin
   const [expandedWireless, setExpandedWireless] = useState<Set<string>>(() => new Set());
   const [showLinkLoad, setShowLinkLoad] = useState(false);
   const [linkTooltip, setLinkTooltip] = useState<{ edgeId: string; x: number; y: number } | null>(null);
+  const canvasRef = useRef<HTMLElement | null>(null);
+  const clearLinkTooltip = useCallback(() => setLinkTooltip(null), []);
   const edgeDevices = useMemo(() => devices.filter((d) => topologyRoleVisualTier(roleOf(d)) === 0).sort(compareDevices), [devices]);
   const coreDevices = useMemo(() => devices.filter((d) => roleOf(d) === 'core').sort(compareDevices), [devices]);
   const distDevices = useMemo(() => devices.filter((d) => roleOf(d) === 'distribution').sort(compareDevices), [devices]);
@@ -347,6 +353,40 @@ const TopologyUplinkGroups: React.FC<TopologyUplinkGroupsProps> = ({devices, lin
   const otherLayout = layoutRow(otherDevices, curY); if (otherLayout.height) curY += otherLayout.height + layerGap;
   const contentH = Math.max(360, curY + 16);
   const diagramH = contentH;
+  useEffect(() => {
+    setLinkTooltip(null);
+  }, [devices, links, showLinkLoad, expandedGroups, expandedWireless, selectedNodeId, diagramW, diagramH]);
+  useEffect(() => {
+    if (!linkTooltip) return;
+    const canvas = canvasRef.current;
+    const onDismiss = () => setLinkTooltip(null);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setLinkTooltip(null);
+    };
+    canvas?.addEventListener('scroll', onDismiss, { passive: true });
+    window.addEventListener('scroll', onDismiss, { capture: true, passive: true });
+    window.addEventListener('resize', onDismiss, { passive: true });
+    window.addEventListener('blur', onDismiss);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      canvas?.removeEventListener('scroll', onDismiss);
+      window.removeEventListener('scroll', onDismiss, true);
+      window.removeEventListener('resize', onDismiss);
+      window.removeEventListener('blur', onDismiss);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [linkTooltip]);
+  useEffect(() => {
+    if (!selectedDevice || !onCloseDetail) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
+      onCloseDetail();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onCloseDetail, selectedDevice]);
   const vScale = 1;
   const scaleY = (v: number) => v * vScale;
   const distCenter = new Map<string, DiagramPoint>();
@@ -393,14 +433,46 @@ const TopologyUplinkGroups: React.FC<TopologyUplinkGroupsProps> = ({devices, lin
   const getEdgePathIdxs = (edge: DiagramEdge) => [...new Set(edge.links.flatMap((l) => pathIndexesByLink.get(l) ?? []))].sort((a, b) => a - b);
   const hoveredEdge = linkTooltip ? edgeMap.get(linkTooltip.edgeId) : undefined;
   const hoveredLoad = hoveredEdge ? getEdgeLoad(hoveredEdge) : null;
+  const updateLinkTooltip = (edgeId: string, e: React.PointerEvent<SVGPathElement>) => {
+    const svgEl = e.currentTarget.ownerSVGElement || e.currentTarget.closest('svg');
+    const b = svgEl?.getBoundingClientRect();
+    if (!b || (b.width === 0 && b.height === 0)) return;
+    const maxX = Math.max(8, b.width - 210);
+    const maxY = Math.max(8, b.height - 64);
+    setLinkTooltip({
+      edgeId,
+      x: Math.max(8, Math.min(e.clientX - b.left + 12, maxX)),
+      y: Math.max(8, Math.min(e.clientY - b.top - 52, maxY)),
+    });
+  };
   const renderDeviceBtn = (device: Device) => {
     const selected = device.id === selectedDevice?.id;
     const isParent = !selected && selectedParentIds.has(device.id);
     const url = topologyIcons.customIconUrl(device) || getBuiltInTopologyIconUrl(getTopologyDeviceIconType(device));
     const role = roleOf(device);
     const fallback = role === 'wireless_ap' ? <Wifi size={17} aria-hidden="true" /> : role === 'wireless_controller' ? <RadioTower size={17} aria-hidden="true" /> : <Network size={17} aria-hidden="true" />;
+    const handleContextMenu = (e: React.MouseEvent<HTMLButtonElement>) => {
+      if (!onDeviceContextMenu) return;
+      e.preventDefault();
+      e.stopPropagation();
+      onDeviceContextMenu(device, { x: e.clientX, y: e.clientY });
+    };
+    const handleKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
+      if (!onDeviceContextMenu) return;
+      if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+        e.preventDefault();
+        e.stopPropagation();
+        const rect = e.currentTarget.getBoundingClientRect();
+        onDeviceContextMenu(device, {
+          x: Math.round(rect.left + rect.width / 2),
+          y: Math.round(rect.bottom),
+        });
+      }
+    };
     return (
       <button key={device.id} type="button" id={`topology-uplink-device-${device.id}`} onClick={() => onNodeClick(device)}
+        onContextMenu={handleContextMenu} onKeyDown={handleKeyDown}
+        aria-haspopup={onDeviceContextMenu ? 'menu' : undefined}
         aria-pressed={selected} data-selected={selected || undefined} data-uplink-parent={isParent || undefined}
         className="topology-uplink-device" title={`${device.hostname} · ${device.ip_address}`}>
         <span className="topology-uplink-device-icon">{url ? <img src={url} alt="" aria-hidden="true" /> : fallback}</span>
@@ -439,11 +511,11 @@ const TopologyUplinkGroups: React.FC<TopologyUplinkGroupsProps> = ({devices, lin
     : '—';
   return (
     <div className="topology-uplink-workspace" data-topology-view="uplink-groups">
-      <section className="topology-uplink-canvas" aria-label={L('上联分组拓扑画布', 'Uplink grouped topology canvas')}>
-        <div className="sticky left-0 top-0 z-20 flex h-[42px] min-w-full items-center gap-3 border-b border-slate-200 bg-white px-3 text-xs text-slate-600">
+      <section ref={canvasRef} className="topology-uplink-canvas" onPointerLeave={clearLinkTooltip} aria-label={L('上联分组拓扑画布', 'Uplink grouped topology canvas')}>
+        <div className="sticky left-0 top-0 z-20 flex h-[42px] min-w-full items-center gap-3 border-b border-slate-200 bg-white px-3 text-xs text-slate-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300">
           <label className="flex shrink-0 items-center gap-2 font-semibold">
             {L('链路着色', 'Link color')}
-            <select className="rounded-md border border-slate-200 bg-white px-2 py-1" value={showLinkLoad ? 'load' : 'path'} onChange={(e) => setShowLinkLoad(e.target.value === 'load')}>
+            <select className="rounded-md border border-slate-200 bg-white px-2 py-1 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100" value={showLinkLoad ? 'load' : 'path'} onChange={(e) => setShowLinkLoad(e.target.value === 'load')}>
               <option value="path">{L('路径', 'Path')}</option>
               <option value="load">{L('负载', 'Load')}</option>
             </select>
@@ -459,7 +531,7 @@ const TopologyUplinkGroups: React.FC<TopologyUplinkGroupsProps> = ({devices, lin
           )}
         </div>
         {grouping.physicalLinkCount === 0 && (
-          <div className="mx-3 mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900" role="status">
+          <div className="mx-3 mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/35 dark:text-amber-200" role="status">
             {deviceScopeFiltered
               ? L('当前视图内没有物理链路。选择「有线 + 无线」可查看跨类型连接。', 'No physical links in this view. Choose Wired + Wireless to see connections between device types.')
               : L('尚无可确认的物理链路。分组只显示设备，不会用推断关系补出连线。', 'No confirmed physical links are available. Inferred relations do not create diagram connections.')}
@@ -471,11 +543,11 @@ const TopologyUplinkGroups: React.FC<TopologyUplinkGroupsProps> = ({devices, lin
               <div className="topology-uplink-band-heading"><span>{b.title} · {b.count} {L('台', 'devices')}</span></div>
             </div>
           ))}
-          <div className="absolute right-5 top-2 z-10 rounded-md border border-slate-200 bg-white/95 px-2 py-1 text-[10px] font-semibold text-slate-600 shadow-sm">
+          <div className="absolute right-5 top-2 z-10 rounded-md border border-slate-200 bg-white/95 px-2 py-1 text-[10px] font-semibold text-slate-600 shadow-sm dark:border-zinc-700 dark:bg-zinc-900/95 dark:text-zinc-300">
             {devices.length} {L('台设备', 'devices')} · {grouping.physicalLinkCount} {L('条物理链路', 'physical links')}
             {grouping.inferredLinkCount ? ` · ${grouping.inferredLinkCount}${L(' 条推断待确认', ' inferred')}` : ''}
           </div>
-          <svg className="topology-uplink-wires" viewBox={`0 0 ${diagramW} ${diagramH}`} preserveAspectRatio="none" aria-hidden="true">
+          <svg className="topology-uplink-wires" viewBox={`0 0 ${diagramW} ${diagramH}`} preserveAspectRatio="none" aria-hidden="true" onPointerLeave={clearLinkTooltip}>
             {diagramEdges.map((edge) => {
               const path = getCurvePath({ x: edge.from.x, y: scaleY(edge.from.y) }, { x: edge.to.x, y: scaleY(edge.to.y) });
               const pIdxs = showLinkLoad ? [] : getEdgePathIdxs(edge);
@@ -483,11 +555,10 @@ const TopologyUplinkGroups: React.FC<TopologyUplinkGroupsProps> = ({devices, lin
               return (
                 <g key={edge.id}>
                   <path className="topology-uplink-wire-hit" d={path}
-                    onPointerEnter={(e) => {
-                      const b = e.currentTarget.ownerSVGElement?.getBoundingClientRect();
-                      if (b) setLinkTooltip({ edgeId: edge.id, x: Math.max(8, Math.min(e.clientX - b.left + 12, b.width - 210)), y: Math.max(8, e.clientY - b.top - 52) });
-                    }}
-                    onPointerLeave={() => setLinkTooltip(null)} />
+                    onPointerEnter={(e) => updateLinkTooltip(edge.id, e)}
+                    onPointerMove={(e) => updateLinkTooltip(edge.id, e)}
+                    onPointerLeave={clearLinkTooltip}
+                    onPointerCancel={clearLinkTooltip} />
                   {pIdxs.length > 0 ? pIdxs.map((idx, lane) => {
                     const off = (lane - (pIdxs.length - 1) / 2) * Math.min(4, 12 / Math.max(1, pIdxs.length - 1));
                     return <path key={idx} className="topology-uplink-wire" d={path} data-focused="true" data-uplink-path={uplinkPathLabel(idx)}
@@ -595,10 +666,91 @@ const TopologyUplinkGroups: React.FC<TopologyUplinkGroupsProps> = ({devices, lin
           )}
         </div>
       </section>
-      {selectedDevice && (
+      {selectedDevice && isMobile && (
+        <MobileBottomSheet
+          open={Boolean(selectedDevice)}
+          onClose={() => onCloseDetail?.()}
+          closeLabel={L('关闭设备详情', 'Close device details')}
+          title={selectedDevice.hostname}
+          subtitle={`${roleLabelOf(selectedDevice)} · ${selectedDevice.ip_address || selectedDevice.id}`}
+          footer={
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                className="flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-3 text-xs font-bold text-blue-700"
+                onClick={() => document.getElementById(`topology-uplink-device-${selectedDevice.id}`)?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' })}
+              >
+                <ArrowUpRight size={15} aria-hidden="true" />{L('定位设备', 'Locate device')}
+              </button>
+              {onOpenWorkspace && (
+                <button
+                  type="button"
+                  className="flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-sky-600 px-3 text-xs font-bold text-white"
+                  onClick={() => onOpenWorkspace(selectedDevice)}
+                >
+                  <LogIn size={14} aria-hidden="true" />{L('登录', 'Login')}
+                </button>
+              )}
+            </div>
+          }
+        >
+          <dl className="grid grid-cols-2 gap-x-3 gap-y-2.5 text-xs">
+            <div className="col-span-2">
+              <dt className="text-slate-400 font-semibold">{L('品牌 / 型号', 'Vendor / Model')}</dt>
+              <dd className="mt-0.5 font-semibold text-slate-700">{`${String(selectedVendor).toUpperCase()} / ${selectedDevice.model || L('待核验', 'Pending')}`}</dd>
+            </div>
+            <div>
+              <dt className="text-slate-400 font-semibold">{L('管理地址', 'Management IP')}</dt>
+              <dd className="mt-0.5 font-mono font-bold text-slate-700 break-all">{selectedDevice.ip_address || '-'}</dd>
+            </div>
+            <div>
+              <dt className="text-slate-400 font-semibold">{L('运行时间', 'Uptime')}</dt>
+              <dd className="mt-0.5 font-semibold text-slate-700">{formatUptime(selectedDevice.uptime)}</dd>
+            </div>
+            <div>
+              <dt className="text-slate-400 font-semibold">CPU</dt>
+              <dd className="mt-0.5 font-bold text-slate-700">{formatMetricPct(selectedDevice.cpu_usage)}</dd>
+            </div>
+            <div>
+              <dt className="text-slate-400 font-semibold">{L('内存', 'Memory')}</dt>
+              <dd className="mt-0.5 font-bold text-slate-700">{formatMetricPct(selectedDevice.memory_usage)}</dd>
+            </div>
+          </dl>
+          <div className="mt-4 mb-2 flex items-center justify-between">
+            <h3 className="text-xs font-bold text-slate-800">{L('物理上联路径', 'Physical uplink paths')}</h3>
+            <span className="rounded bg-blue-50 px-2 py-0.5 text-[10px] font-bold text-blue-700">{selectedPaths.length}</span>
+          </div>
+          {selectedPaths.length ? selectedPaths.map((p, idx) => (
+            <section className="topology-uplink-selected-path mx-0!" key={p.links.map(getLinkKey).join('|') || String(idx)}>
+              <h4 className="flex items-center gap-1.5" style={{ color: uplinkPathColor(idx) }}><GitFork size={13} aria-hidden="true" />{L('路径 ', 'Path ')}{uplinkPathLabel(idx)}</h4>
+              <ol>
+                {p.devices.map((d, di) => {
+                  const next = p.devices[di + 1];
+                  const ports = p.links[di] && next ? getLinkPorts(p.links[di], next.id) : null;
+                  return (
+                    <li key={d.id}>
+                      <strong>{d.hostname || d.ip_address || d.id}</strong>
+                      {ports && <span>{ports.parent || L('端口未提供', 'Port unavailable')} ↔ {ports.child || L('端口未提供', 'Port unavailable')}</span>}
+                    </li>
+                  );
+                })}
+              </ol>
+            </section>
+          )) : (
+            <p className="text-xs text-slate-500">
+              {deviceScopeFiltered
+                ? L('当前视图内没有可展示的上联路径。', 'No uplink paths are visible in this view.')
+                : grouping.inferredLinkCount
+                  ? L('尚无可确认的物理上联。推断关系不会作为物理链路展示。', 'No confirmed physical uplink is available. Inferred links are not shown as physical paths.')
+                  : L('没有发现更上一级的物理链路。', 'No higher-level physical uplink was found.')}
+            </p>
+          )}
+        </MobileBottomSheet>
+      )}
+      {selectedDevice && !isMobile && (
         <aside className="topology-uplink-detail" aria-label={L('设备详情', 'Device details')}>
           <div className="topology-uplink-detail-header">
-            <span className="grid size-9 shrink-0 place-items-center rounded-xl border border-blue-100 bg-blue-50 text-blue-700">
+            <span className="grid size-9 shrink-0 place-items-center rounded-xl border border-blue-100 bg-blue-50 text-blue-700 dark:border-blue-900/60 dark:bg-blue-950/40 dark:text-blue-300">
               {roleOf(selectedDevice) === 'wireless_ap' ? <Wifi size={18} aria-hidden="true" /> : roleOf(selectedDevice) === 'wireless_controller' ? <RadioTower size={18} aria-hidden="true" /> : <Network size={18} aria-hidden="true" />}
             </span>
             <div className="min-w-0 flex-1">
@@ -608,7 +760,7 @@ const TopologyUplinkGroups: React.FC<TopologyUplinkGroupsProps> = ({devices, lin
             </div>
             {onCloseDetail && (
               <button type="button" onClick={onCloseDetail} aria-label={L('关闭设备详情', 'Close device details')}
-                className="shrink-0 rounded-lg p-1 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 cursor-pointer">
+                className="shrink-0 rounded-lg p-1 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100 cursor-pointer">
                 <X size={16} />
               </button>
             )}
@@ -638,7 +790,7 @@ const TopologyUplinkGroups: React.FC<TopologyUplinkGroupsProps> = ({devices, lin
             </dl>
             <div className="topology-uplink-detail-section flex items-center justify-between">
               <h3>{L('物理上联路径', 'Physical uplink paths')}</h3>
-              <span className="rounded bg-blue-50 px-2 py-0.5 text-[10px] text-blue-700">{selectedPaths.length}</span>
+              <span className="rounded bg-blue-50 px-2 py-0.5 text-[10px] text-blue-700 dark:bg-blue-950/50 dark:text-blue-300">{selectedPaths.length}</span>
             </div>
             {selectedPaths.length ? selectedPaths.map((p, idx) => (
               <section className="topology-uplink-selected-path" key={p.links.map(getLinkKey).join('|') || String(idx)}>

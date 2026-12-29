@@ -174,5 +174,61 @@ describe('PasswordRotationPanel policy controls', () => {
     expect(progressCalls).toBe(beforeUnmount);
     expect(progressSignal?.aborted ?? true).toBe(true);
   });
+
+  it('renders mobile credential cards without a wide table on <768px viewports', async () => {
+    vi.stubGlobal('matchMedia', vi.fn((query: string) => ({
+      matches: query.includes('max-width: 767px'),
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })));
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/api/devices/rotation/status')) {
+        return jsonRes({
+          success: true,
+          data: [{
+            id: 'd-mob',
+            hostname: 'mob-core-01',
+            ip_address: '10.2.0.1',
+            platform: 'cisco_ios',
+            auth_model: 'local',
+            normal_username: '',
+            normal_password_last_rotated: '',
+            normal_password_expires_at: '',
+            normal_password_days_remaining: null,
+            normal_password_expired: false,
+            admin_username: 'netadmin',
+            admin_password_last_rotated: '2026-10-01T00:00:00Z',
+            admin_password_expires_at: '2027-01-01T00:00:00Z',
+            admin_password_days_remaining: 25,
+            admin_password_expired: false,
+            enable_password_last_rotated: '',
+            enable_password_expires_at: '',
+            enable_password_days_remaining: null,
+            enable_password_expired: false,
+          }],
+        });
+      }
+      if (url.endsWith('/api/devices/rotation/policy')) {
+        return jsonRes({ success: true, data: { auto_rotate_enabled: false, interval_days: 90, notify_days: 14, included_roles: ['admin'] } });
+      }
+      return jsonRes({ success: true, data: [] });
+    }));
+
+    render(<PasswordRotationPanel language="zh" currentUser={{ role: 'Administrator' }} />);
+    expect(await screen.findByText('mob-core-01')).toBeTruthy();
+    expect(document.querySelector('table')).toBeNull();
+    expect(screen.getByText('netadmin')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '查看详情' }));
+    expect(screen.getByRole('button', { name: '收起详情' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '查看设备列表' }));
+    expect(await screen.findByRole('dialog')).toBeTruthy();
+    expect(document.querySelector('table')).toBeNull();
+  });
 });
 

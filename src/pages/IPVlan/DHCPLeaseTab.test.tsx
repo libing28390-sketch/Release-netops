@@ -31,7 +31,13 @@ const setup = (
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url.startsWith('/api/ipam/leases?')) return response({ items: leases, total: leases.length });
-    if (url.startsWith('/api/ipam/pools?')) return response({ items: pools, total: pools.length });
+    if (url.startsWith('/api/ipam/pools?')) {
+      const params = new URL(url, 'http://localhost').searchParams;
+      const size = Number(params.get('page_size'));
+      if (size < 1 || size > 100) return response({}, 422, false);
+      const start = (Number(params.get('page')) - 1) * size;
+      return response({ items: pools.slice(start, start + size), total: pools.length });
+    }
     if (url === '/api/ipam/leases' && init?.method === 'POST') return response({ id: 'lease-new' });
     if (url.startsWith('/api/ipam/leases/') && init?.method === 'PUT') return response({ ok: true });
     return response({});
@@ -64,6 +70,15 @@ describe('DHCP lease local date defaults', () => {
 describe('DHCP lease scope and Pool link', () => {
   beforeEach(() => { localStorage.removeItem('netops_token'); });
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+  it('loads external DHCP pools across pages within the backend limit', async () => {
+    const mock = setup([], Array.from({ length: 101 }, (_, i) => ({ ...externalPool, id: 'dhcp-' + i })));
+    await openCreateForm();
+    const select = await screen.findByLabelText('外部 DHCP 地址池') as HTMLSelectElement;
+    await waitFor(() => expect(Array.from(select.options).some(o => o.value === 'dhcp-100')).toBe(true));
+    const urls = mock.mock.calls.map(([input]) => String(input)).filter(u => u.includes('/pools?'));
+    expect(urls).toHaveLength(2);
+    expect(urls.every(u => u.includes('status=active') && u.includes('management_mode=external_dhcp'))).toBe(true);
+  });
   it('offers only confirmed active external DHCP pools', () => {
     expect(filterExternalDhcpPools([
       externalPool,

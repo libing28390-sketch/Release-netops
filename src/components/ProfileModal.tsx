@@ -323,13 +323,13 @@ const ProfileModal: React.FC<ProfileModalProps> = ({
   useEscapeClose(open, onClose);
   if (!open) return null;
   return (
-    <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/40 p-3 sm:p-4">
+    <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/40 p-2 sm:p-4">
       <motion.div
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
         exit={{ opacity: 0 }}
         transition={{ duration: 0.12 }}
-        className={`nx-form-dialog-surface nx-personal-settings-dialog flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border sm:h-[680px] ${
+        className={`nx-form-dialog-surface nx-personal-settings-dialog flex max-h-[92dvh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border sm:h-[680px] ${
           isDark ? 'bg-[#0f172a] border-white/10 text-white' : 'bg-white border-slate-200 text-slate-900'
         }`}
       >
@@ -353,9 +353,9 @@ const ProfileModal: React.FC<ProfileModalProps> = ({
           <ActionIconButton icon={X} label={isZh ? '关闭' : 'Close'} size="md" onClick={onClose} />
         </div>
         {/* Master-Detail Dual Column Body */}
-        <div className="flex-1 grid grid-cols-1 md:grid-cols-12 min-h-0 overflow-hidden">
+        <div className="flex-1 grid grid-cols-1 md:grid-cols-12 min-h-0 overflow-y-auto md:overflow-hidden">
           {/* Left Sidebar: User Card + Navigation Tabs */}
-          <div className={`nx-personal-settings-sidebar md:col-span-4 flex flex-col overflow-y-auto border-r p-4 sm:p-5 ${
+          <div className={`nx-personal-settings-sidebar md:col-span-4 flex flex-col md:overflow-y-auto border-b md:border-b-0 md:border-r p-4 sm:p-5 ${
             isDark ? 'border-white/10 bg-[#121c2d]/70' : 'border-slate-100 bg-slate-50/50'
           }`}>
             {/* Identity Card */}

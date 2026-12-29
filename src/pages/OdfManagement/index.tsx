@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, ArrowRight, ChevronRight, Download, Layers, Link2, List, MapPin, MoreHorizontal, Pencil, Plus, Route, Search, Trash2, Upload, X } from 'lucide-react';
 import Pagination from '../../components/Pagination';
 import { useSystem } from '../../hooks/useSystem';
+import { MobileCard, MobileCardField, MobileCardList } from '../../components/ui/MobileCardList';
+import { useIsMobile } from '../../hooks/useIsMobile';
 import { API } from '../RackManagement/constants';
 import { ApiError, apiRequest } from '../../api/http';
 import { OpticalPathTracePanel } from './OpticalPathTracePanel';
@@ -116,6 +118,7 @@ function useDeviceInterfaces(deviceId: string, endpointType: PortEditFormState['
 const OdfManagementTab: React.FC<OdfManagementProps> = ({ language, initialFrameId, initialPanelId, initialTab, initialSiteId, onNavigateDcim, canEdit }) => {
   const zh = language === 'zh';
   const { hasModule, isExpiredReadonly } = useSystem();
+  const isMobile = useIsMobile();
   const canEditOdf = canEdit ?? (hasModule('dcim') && !isExpiredReadonly);
   const [showStaticPortModal, setShowStaticPortModal] = useState(false);
   const [staticPortsVersion, setStaticPortsVersion] = useState(0);
@@ -129,7 +132,11 @@ const OdfManagementTab: React.FC<OdfManagementProps> = ({ language, initialFrame
   const [debouncedKeyword, setDebouncedKeyword] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [treeCollapsed, setTreeCollapsed] = useState(false);
+  const [treeCollapsed, setTreeCollapsed] = useState(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(max-width: 767px)').matches
+      : false,
+  );
   const [matrixTheme, setMatrixTheme] = useState<'light' | 'dark'>('light');
   const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
   const [deletingFrame, setDeletingFrame] = useState<OdfFrameSummary | null>(null);
@@ -862,6 +869,39 @@ const OdfManagementTab: React.FC<OdfManagementProps> = ({ language, initialFrame
                         <Link2 size={24} className="opacity-40" />
                         <span>{!activeLinksCount ? (zh ? '当前 ODF 暂无已登记跳纤，切回配线架点击任意盘与端子即可配置。' : 'No cross-connects recorded yet.') : (zh ? '没有符合筛选条件的跳纤记录。' : 'No cross-connects match the filter.')}</span>
                       </div>
+                    ) : isMobile ? (
+                      <div data-testid="odf-ledger-mobile-list">
+                        <MobileCardList>
+                          {paginatedLedgerLinks.map(link => {
+                            const resolved = resolvePortState(link), allocMeta = ODF_ALLOCATION_META[resolved.allocation];
+                            const zName = link.z_endpoint_type === 'device'
+                              ? [link.z_device_name, link.z_interface_name].filter(Boolean).join(' · ')
+                              : [link.z_peer_label, link.z_odf_port_code || link.z_endpoint_type].filter(Boolean).join(' · ');
+                            return (
+                              <MobileCard
+                                key={link.id || link.port_code}
+                                title={<span className="font-mono text-cyan-600 dark:text-cyan-400">{link.port_code}</span>}
+                                badge={
+                                  <div className="flex items-center gap-1">
+                                    <span className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium ${allocMeta.badge}`}><span className={`h-1.5 w-1.5 rounded-full ${allocMeta.dot}`} />{zh ? allocMeta.zh : allocMeta.en}</span>
+                                    {resolved.hasFault && <span className="inline-flex items-center gap-0.5 rounded border border-rose-500/45 bg-rose-500/15 px-1 py-0.5 text-[10px] font-semibold text-rose-600 dark:text-rose-300"><AlertTriangle size={10} />{zh ? '故障' : 'Fault'}</span>}
+                                  </div>
+                                }
+                                actions={
+                                  <button type="button" onClick={() => inspectPort(link, 'view')} className="min-h-[44px] w-full rounded-lg border border-cyan-500/40 px-3 text-xs font-semibold text-cyan-600 hover:bg-cyan-500/10 dark:text-cyan-400">
+                                    {zh ? '详情' : 'Inspect'}
+                                  </button>
+                                }
+                              >
+                                <MobileCardField label={zh ? 'A 端' : 'A-End'} value={[link.a_device_name, link.a_interface_name].filter(Boolean).join(' · ') || '—'} />
+                                <MobileCardField label={zh ? 'Z 端' : 'Z-End'} value={zName || '—'} />
+                                <MobileCardField label={zh ? '光缆 / 电路' : 'Cable / Circuit'} value={[link.cable_tag, link.circuit_id].filter(Boolean).join(' · ') || '—'} />
+                                <MobileCardField label={zh ? '衰耗' : 'Loss'} value={link.attenuation_db != null ? `${link.attenuation_db} dB` : '—'} />
+                              </MobileCard>
+                            );
+                          })}
+                        </MobileCardList>
+                      </div>
                     ) : (
                       <table className="w-full table-auto border-collapse text-left text-xs">
                         <thead>
@@ -931,11 +971,12 @@ const OdfManagementTab: React.FC<OdfManagementProps> = ({ language, initialFrame
       {deletingFrame && <SafeDeleteFrameModal frame={deletingFrame} deleting={deleteInFlight} deleteError={deleteError} onConfirm={handleConfirmDeleteFrame} onClose={() => { setDeletingFrame(null); setDeleteError(null); }} zh={zh} />}
       {showFrameModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4" role="dialog" aria-modal="true" aria-label={editingFrame ? (zh ? '编辑 ODF 配线架' : 'Edit ODF Frame') : (zh ? '新建 ODF 光纤配线架' : 'New ODF Frame')} onClick={() => { if (!savingFrame) { setShowFrameModal(false); setFrameModalError(''); } }}>
-          <form onSubmit={handleSaveFrame} onClick={e => e.stopPropagation()} className="w-full max-w-lg space-y-3 rounded-2xl border p-5 shadow-2xl" style={ODF_STYLES.card}>
-            <div className="flex items-center justify-between">
+          <form onSubmit={handleSaveFrame} onClick={e => e.stopPropagation()} className="flex max-h-[92dvh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border shadow-2xl" style={ODF_STYLES.card}>
+            <div className="flex shrink-0 items-center justify-between border-b px-5 py-3.5" style={ODF_STYLES.border}>
               <h3 className="text-base font-bold" style={ODF_STYLES.heading}>{editingFrame ? (zh ? '编辑 ODF 配线架' : 'Edit ODF Frame') : (zh ? '新建 ODF 光纤配线架' : 'New ODF Frame')}</h3>
               <button type="button" disabled={savingFrame} onClick={() => { setShowFrameModal(false); setFrameModalError(''); }} aria-label={zh ? '关闭弹窗' : 'Close dialog'}><X size={16} /></button>
             </div>
+            <div className="flex-1 space-y-3 overflow-y-auto px-5 py-4">
             {frameModalError && <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-600 dark:text-rose-300">{frameModalError}</div>}
             {!editingFrame && (
               <div>
@@ -948,7 +989,7 @@ const OdfManagementTab: React.FC<OdfManagementProps> = ({ language, initialFrame
                 </div>
               </div>
             )}
-            <div className="grid grid-cols-2 gap-2.5 text-xs">
+            <div className="grid grid-cols-1 gap-2.5 text-xs sm:grid-cols-2">
               {renderFrameInput('name', zh ? '名称 *' : 'Name *', zh ? '例如 ODF-01' : 'e.g. ODF-01')}
               {renderFrameInput('frame_code', zh ? '资产编号' : 'Frame Code', 'ODF-01')}
               <label className="block"><span className="text-[11px]" style={ODF_STYLES.muted}>{zh ? '所属站点' : 'Site'}</span><select value={frameForm.site_id} onChange={e => setFrameForm(f => ({ ...f, site_id: e.target.value }))} className="mt-1 w-full rounded-lg border px-2.5 py-1.5" style={ODF_STYLES.input}>{sites.map(s => <option key={s.id} value={s.id}>{getDisplaySiteName(s) || s.site_code}</option>)}</select></label>
@@ -961,16 +1002,17 @@ const OdfManagementTab: React.FC<OdfManagementProps> = ({ language, initialFrame
               {renderFrameInput('row', zh ? '列号' : 'Row', 'ODF-A')}
             </div>
             <label className="block text-xs"><span className="text-[11px]" style={ODF_STYLES.muted}>{zh ? '备注' : 'Remarks'}</span><input value={frameForm.remarks} onChange={e => setFrameForm(f => ({ ...f, remarks: e.target.value }))} placeholder={zh ? '补充机位说明、光缆路由等备注' : 'Optional remarks…'} className="mt-1 w-full rounded-lg border px-2.5 py-1.5" style={ODF_STYLES.input} /></label>
-            <div className="flex justify-end gap-2 pt-2">
-              <button type="button" onClick={() => setShowFrameModal(false)} className="rounded-lg border px-3 py-1.5 text-xs" style={ODF_STYLES.borderedMuted}>{zh ? '取消' : 'Cancel'}</button>
-              <button type="submit" disabled={savingFrame} className="rounded-lg bg-cyan-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-cyan-700 disabled:opacity-50">{savingFrame ? (zh ? '提交中…' : 'Saving…') : (zh ? '保存' : 'Save')}</button>
+            </div>
+            <div className="flex shrink-0 justify-end gap-2 border-t px-5 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))]" style={ODF_STYLES.border}>
+              <button type="button" onClick={() => setShowFrameModal(false)} className="min-h-[44px] rounded-lg border px-3 py-1.5 text-xs sm:min-h-0" style={ODF_STYLES.borderedMuted}>{zh ? '取消' : 'Cancel'}</button>
+              <button type="submit" disabled={savingFrame} className="min-h-[44px] rounded-lg bg-cyan-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-cyan-700 disabled:opacity-50 sm:min-h-0">{savingFrame ? (zh ? '提交中…' : 'Saving…') : (zh ? '保存' : 'Save')}</button>
             </div>
           </form>
         </div>
       )}
       {editingTray && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4" role="dialog" aria-modal="true" aria-label={zh ? `编辑熔配盘 ${editingTray.tray_code}` : `Edit Tray ${editingTray.tray_code}`} onClick={() => { if (!savingTray) { setEditingTray(null); setTrayModalError(''); } }}>
-          <div onClick={e => e.stopPropagation()} className="w-full max-w-sm space-y-3 rounded-2xl border p-4 text-xs shadow-2xl" style={ODF_STYLES.card}>
+          <div onClick={e => e.stopPropagation()} className="max-h-[92dvh] w-full max-w-sm space-y-3 overflow-y-auto rounded-2xl border p-4 pb-[calc(1rem+env(safe-area-inset-bottom,0px))] text-xs shadow-2xl" style={ODF_STYLES.card}>
             <div className="flex items-center justify-between">
               <h4 className="font-bold" style={ODF_STYLES.heading}>{zh ? `编辑熔配盘 ${editingTray.tray_code}` : `Edit Tray ${editingTray.tray_code}`}</h4>
               <button type="button" disabled={savingTray} onClick={() => { setEditingTray(null); setTrayModalError(''); }} aria-label={zh ? '关闭弹窗' : 'Close dialog'}><X size={15} /></button>
@@ -990,7 +1032,7 @@ const OdfManagementTab: React.FC<OdfManagementProps> = ({ language, initialFrame
       )}
       {pathTraceOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4" onClick={() => setPathTraceOpen(false)}>
-          <div role="dialog" aria-modal="true" aria-label={zh ? '端到端双向光路追溯' : 'Bidirectional Optical Path Trace'} className="flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border shadow-2xl" style={ODF_STYLES.card} onClick={e => e.stopPropagation()}>
+          <div role="dialog" aria-modal="true" aria-label={zh ? '端到端双向光路追溯' : 'Bidirectional Optical Path Trace'} className="flex max-h-[92dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border pb-[env(safe-area-inset-bottom,0px)] shadow-2xl" style={ODF_STYLES.card} onClick={e => e.stopPropagation()}>
             <div className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3" style={ODF_STYLES.border}>
               <div className="min-w-0">
                 <h3 className="text-sm font-bold" style={ODF_STYLES.heading}>{zh ? '端到端双向光路追溯' : 'Bidirectional Optical Path Trace'}{pathTraceTarget ? ` · ${pathTraceTarget.portCode}` : ''}</h3>

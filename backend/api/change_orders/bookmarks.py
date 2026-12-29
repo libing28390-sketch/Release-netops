@@ -11,7 +11,7 @@ router = APIRouter()
 def api_toggle_bookmark(order_id: str, user=require_role("Viewer")):
     conn = get_db_connection()
     try:
-        order = get_change_order(conn, order_id)
+        order = get_change_order(conn, order_id, include_attachment_hashes=False)
         if not order:
             raise HTTPException(status_code=404, detail='Change order not found')
         tenant_id = str(order.get('tenant_id') or '').strip()

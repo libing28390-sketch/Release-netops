@@ -59,9 +59,11 @@ def _normalize_runtime_status(row: dict[str, Any], now_iso: str | None = None) -
 def _normalize_target_ips(raw: Any, fallback_ip: str = '') -> list[str]:
     values = raw if isinstance(raw, list) else _safe_json_loads(raw, [])
     items: list[str] = []
+    seen = set()
     for item in values:
         value = str(item or '').strip()
-        if value and value not in items:
+        if value and value not in seen:
+            seen.add(value)
             items.append(value)
     fallback = str(fallback_ip or '').strip()
     if fallback and fallback not in items:
@@ -272,9 +274,15 @@ def _normalize_window_payload(payload: dict[str, Any], validate_times: bool) -> 
         normalized['name'] = f"Maintenance {normalized['target_ip'] or 'Window'}"
     return normalized
 
-def _fetch_open_alerts(conn) -> list[dict[str, Any]]:
+def _matching_open_alerts(conn, window, *, visibility=('TRUE', ())):
+    normalized = _normalize_window_record(window)
+    resources = normalized['selection_mode'] == 'resources'
+    target_filter = " AND BTRIM(d.ip_address) = ANY(?)" if resources else ""
+    params = [*visibility[1]]
+    if resources:
+        params.append(normalized['target_ips'])
     rows = conn.execute(
-        '''
+        f'''
         SELECT
             a.id, a.dedupe_key, a.source, a.severity, a.title, a.message,
             a.device_id, a.interface_name, a.created_at, a.resolved_at,
@@ -282,17 +290,22 @@ def _fetch_open_alerts(conn) -> list[dict[str, Any]]:
             d.hostname, d.ip_address, d.site
         FROM alert_events a
         LEFT JOIN devices d ON d.id = a.device_id
-        WHERE a.resolved_at IS NULL
-        ORDER BY a.created_at DESC
-        '''
+        WHERE a.resolved_at IS NULL AND ({visibility[0]}){target_filter}
+        ORDER BY a.created_at DESC, a.id
+        ''', tuple(params)
     ).fetchall()
-    return [dict(row) for row in rows]
+    matches = []
+    for row in rows:
+        item = dict(row)
+        if resources or _alert_matches_normalized_window(normalized, item):
+            matches.append(item)
+    return matches
 
-def preview_matches(payload: dict[str, Any]) -> dict[str, Any]:
+def preview_matches(payload: dict[str, Any], *, visibility=('TRUE', ())) -> dict[str, Any]:
     window = _normalize_window_payload(payload, validate_times=False)
     conn = get_db_connection()
     try:
-        matches = [row for row in _fetch_open_alerts(conn) if alert_matches_window(window, row)]
+        matches = _matching_open_alerts(conn, window, visibility=visibility)
         return {
             'count': len(matches),
             'items': [
@@ -316,20 +329,17 @@ def suppress_existing_alerts(window: dict[str, Any], conn=None) -> list[dict[str
     external_conn = conn is not None
     conn = conn or get_db_connection()
     try:
-        matches = [row for row in _fetch_open_alerts(conn) if alert_matches_window(window, row)]
+        matches = _matching_open_alerts(conn, window)
         now_iso = utc_now_iso()
         note = f"Suppressed by maintenance window: {window['name']}"
-        for row in matches:
-            conn.execute(
-                '''
-                UPDATE alert_events
-                SET workflow_status = 'suppressed',
-                    note = ?,
-                    updated_at = ?
-                WHERE id = ? AND resolved_at IS NULL
-                ''',
-                (note, now_iso, row['id']),
-            )
+        if matches:
+            changed = conn.execute(
+                "UPDATE alert_events SET workflow_status='suppressed', note=?, updated_at=? "
+                "WHERE id = ANY(?) AND resolved_at IS NULL RETURNING id",
+                (note, now_iso, [row['id'] for row in matches]),
+            ).fetchall()
+            changed_ids = {row['id'] for row in changed}
+            matches = [row for row in matches if row['id'] in changed_ids]
         if not external_conn:
             conn.commit()
         return matches
@@ -377,8 +387,12 @@ def create_window(payload: dict[str, Any]) -> dict[str, Any]:
             ),
         )
         persisted = { **window,  'id': window_id,  'created_at': now_iso,  'updated_at': now_iso,  'status': 'scheduled',}
-        matches = suppress_existing_alerts(persisted, conn=conn)
-        conn.execute( 'UPDATE alert_maintenance_windows SET last_match_count = ? WHERE id = ?',  (len(matches), window_id),)
+        active = _normalize_runtime_status(persisted, now_iso) == 'active'
+        matches = suppress_existing_alerts(persisted, conn=conn) if active else []
+        if active:
+            persisted['status'] = 'active'
+            conn.execute("UPDATE alert_maintenance_windows SET status='active', last_match_count=? WHERE id=?",
+                         (len(matches), window_id))
         conn.commit()
         return _normalize_window_record({
             **persisted,
@@ -395,7 +409,7 @@ def _suppressed_note_for_window(window_name: str) -> str:
     return f"Suppressed by maintenance window: {window_name}"
 
 
-def _fetch_active_suppressed_counts(conn, window_names: list[str]) -> dict[str, int]:
+def _fetch_active_suppressed_counts(conn, window_names: list[str], *, visibility=('TRUE', ())) -> dict[str, int]:
     notes = [_suppressed_note_for_window(name) for name in window_names if str(name or '').strip()]
     if not notes:
         return {}
@@ -403,18 +417,18 @@ def _fetch_active_suppressed_counts(conn, window_names: list[str]) -> dict[str, 
     rows = conn.execute(
         f'''
         SELECT note, COUNT(*) AS cnt
-        FROM alert_events
-        WHERE resolved_at IS NULL
+        FROM alert_events a
+        WHERE ({visibility[0]}) AND resolved_at IS NULL
           AND workflow_status = 'suppressed'
           AND note IN ({placeholders})
         GROUP BY note
         ''',
-        tuple(notes),
+        (*visibility[1], *notes),
     ).fetchall()
     return {str(row['note'] or ''): int(row['cnt'] or 0) for row in rows}
 
 
-def list_suppressed_alerts_for_window(window_id: str, limit: int = 50) -> dict[str, Any]:
+def list_suppressed_alerts_for_window(window_id: str, limit: int = 50, *, visibility=('TRUE', ())) -> dict[str, Any]:
     safe_limit = max(1, min(int(limit or 50), 200))
     conn = get_db_connection()
     try:
@@ -426,19 +440,19 @@ def list_suppressed_alerts_for_window(window_id: str, limit: int = 50) -> dict[s
             raise ValueError('maintenance window not found')
         note = _suppressed_note_for_window(str(win_row['name'] or ''))
         counts_row = conn.execute(
-            '''
+            f'''
             SELECT
                 COUNT(*) AS total,
                 COUNT(*) FILTER (WHERE resolved_at IS NULL AND workflow_status = 'suppressed') AS active_count
-            FROM alert_events
-            WHERE note = ?
+            FROM alert_events a
+            WHERE note = ? AND ({visibility[0]})
             ''',
-            (note,),
+            (note, *visibility[1]),
         ).fetchone()
         total = int((counts_row['total'] if counts_row else 0) or 0)
         active_count = int((counts_row['active_count'] if counts_row else 0) or 0)
         rows = conn.execute(
-            '''
+            f'''
             SELECT
                 a.id, a.dedupe_key, a.severity, a.title, a.message,
                 a.device_id, a.interface_name, a.created_at, a.resolved_at,
@@ -446,11 +460,11 @@ def list_suppressed_alerts_for_window(window_id: str, limit: int = 50) -> dict[s
                 d.hostname, d.ip_address, d.site
             FROM alert_events a
             LEFT JOIN devices d ON d.id = a.device_id
-            WHERE a.note = ?
-            ORDER BY CASE WHEN a.resolved_at IS NULL THEN 0 ELSE 1 END ASC, a.created_at DESC
+            WHERE a.note = ? AND ({visibility[0]})
+            ORDER BY CASE WHEN a.resolved_at IS NULL THEN 0 ELSE 1 END ASC, a.created_at DESC, a.id
             LIMIT ?
             ''',
-            (note, safe_limit),
+            (note, *visibility[1], safe_limit),
         ).fetchall()
         items = [
             {
@@ -508,7 +522,7 @@ def list_windows(status: str = 'all') -> list[dict[str, Any]]:
     finally:
         conn.close()
 
-def list_windows_paginated(status: str = 'all', search: str = '', page: int = 1, page_size: int = 20) -> dict[str, Any]:
+def list_windows_paginated(status: str = 'all', search: str = '', page: int = 1, page_size: int = 20, *, visibility=('TRUE', ())) -> dict[str, Any]:
     current_page = max(1, int(page or 1))
     current_page_size = max(1, int(page_size or 20))
     now_iso = utc_now_iso()
@@ -663,12 +677,12 @@ def list_windows_paginated(status: str = 'all', search: str = '', page: int = 1,
             SELECT *
             FROM computed_windows
             WHERE {where_sql}
-            ORDER BY starts_at DESC
+            ORDER BY starts_at DESC, id
             LIMIT ? OFFSET ?
             ''',
             tuple([*query_params, current_page_size, offset]),
         ).fetchall()
-        counts_by_note = _fetch_active_suppressed_counts(conn, [str(r['name'] or '') for r in rows])
+        counts_by_note = _fetch_active_suppressed_counts(conn, [str(r['name'] or '') for r in rows], visibility=visibility)
     finally:
         conn.close()
     items = []
@@ -742,6 +756,18 @@ def delete_window(window_id: str) -> None:
 def reopen_expired_suppressed_alerts() -> list[dict[str, Any]]:
     conn = get_db_connection()
     try:
+        candidates = load_maintenance_window_candidates(conn)
+        for window in candidates:
+            if window['status'] != 'scheduled' or window['runtime_status'] != 'active':
+                continue
+            claimed = conn.execute(
+                "UPDATE alert_maintenance_windows SET status='active', updated_at=? WHERE id=? AND status='scheduled'",
+                (utc_now_iso(), window['id']),
+            ).rowcount
+            if claimed:
+                matched = suppress_existing_alerts(window, conn=conn)
+                conn.execute('UPDATE alert_maintenance_windows SET last_match_count=? WHERE id=?',
+                             (len(matched), window['id']))
         rows = conn.execute(
             '''
             SELECT
@@ -759,18 +785,20 @@ def reopen_expired_suppressed_alerts() -> list[dict[str, Any]]:
         reopened: list[dict[str, Any]] = []
         for row in rows:
             item = dict(row)
-            if find_active_window_for_alert(item, conn=conn):
+            if find_active_window_for_alert(item, conn=conn, candidate_windows=candidates):
                 continue
-            conn.execute(
+            changed = conn.execute(
                 '''
                 UPDATE alert_events
                 SET workflow_status = 'open',
                     note = '',
                     updated_at = ?
-                WHERE id = ?
+                WHERE id = ? AND resolved_at IS NULL AND workflow_status='suppressed'
                 ''',
                 (now_iso, item['id']),
             )
+            if not changed.rowcount:
+                continue
             item['workflow_status'] = 'open'
             item['note'] = ''
             item['updated_at'] = now_iso
@@ -843,8 +871,8 @@ def reopen_expired_suppressed_alerts() -> list[dict[str, Any]]:
                 # Keep the alert lifecycle transition and its durable delivery
                 # intent atomic. The scheduler can retry the whole transaction.
                 raise
-        if reopened:
-            conn.commit()
+        # Activating a scheduled window may be the only change this tick.
+        conn.commit()
         return reopened
     finally:
         conn.close()

@@ -3,6 +3,8 @@ import { ArrowRight, Search, Server, Star, Terminal, Wifi, WifiOff } from 'lucid
 import type { Device } from '../types';
 import PageHero from '../components/PageHero';
 import { ActionButton, ActionIconButton } from '../components/ui/ActionIconButton';
+import { MobileCard, MobileCardField, MobileCardList } from '../components/ui/MobileCardList';
+import { useIsMobile } from '../hooks/useIsMobile';
 
 interface AccessFavoritesTabProps {
   devices: Device[];
@@ -15,6 +17,7 @@ interface AccessFavoritesTabProps {
 
 const AccessFavoritesTab: React.FC<AccessFavoritesTabProps> = ({devices, language, favoriteDeviceIds, onToggleFavorite, onOpenWorkspace, showToast,}) => {
   const isZh = language === 'zh';
+  const isMobile = useIsMobile();
   const [searchQuery, setSearchQuery] = useState('');
   const favoriteDevices = useMemo(() => {
     const favoriteSet = new Set(favoriteDeviceIds);
@@ -43,7 +46,7 @@ const AccessFavoritesTab: React.FC<AccessFavoritesTabProps> = ({devices, languag
         )}
         extras={(
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="relative min-w-[240px] flex-1 sm:max-w-sm">
+            <div className="relative w-full min-w-0 flex-1 sm:min-w-[240px] sm:max-w-sm">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-300" />
               <input
                 type="search"
@@ -51,7 +54,7 @@ const AccessFavoritesTab: React.FC<AccessFavoritesTabProps> = ({devices, languag
                 onChange={(event) => setSearchQuery(event.target.value)}
                 placeholder={isZh ? '搜索收藏的设备、IP 或站点...' : 'Search devices, IPs, or sites...'}
                 aria-label={isZh ? '搜索我的收藏' : 'Search my favorites'}
-                className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 pl-9 pr-3 text-xs font-medium text-slate-700 outline-none transition focus:border-amber-400 focus:bg-white focus:ring-4 focus:ring-amber-100"
+                className="h-10 sm:h-9 w-full rounded-xl border border-slate-200 bg-slate-50 pl-9 pr-3 text-xs font-medium text-slate-700 outline-none transition focus:border-amber-400 focus:bg-white focus:ring-4 focus:ring-amber-100"
               />
             </div>
             <span className="text-xs font-semibold text-slate-400">
@@ -60,7 +63,7 @@ const AccessFavoritesTab: React.FC<AccessFavoritesTabProps> = ({devices, languag
           </div>
         )}
       />
-      <div className="flex-1 overflow-y-auto p-6 custom-scrollbar">
+      <div className="flex-1 overflow-y-auto p-3 sm:p-6 pb-[calc(0.75rem+var(--safe-bottom))] sm:pb-6 custom-scrollbar">
         <div className="mb-5 grid grid-cols-1 gap-3 sm:grid-cols-3">
           {[
             { label: isZh ? '收藏设备' : 'Favorite devices', value: favoriteDeviceIds.length, icon: Star, tone: 'amber' },
@@ -99,6 +102,53 @@ const AccessFavoritesTab: React.FC<AccessFavoritesTabProps> = ({devices, languag
             <h2 className="mt-4 text-base font-bold text-slate-700">{isZh ? '没有匹配的收藏' : 'No matching favorites'}</h2>
             <p className="mt-2 text-sm text-slate-400">{isZh ? '请调整搜索条件后重试。' : 'Try a different search term.'}</p>
           </div>
+        ) : isMobile ? (
+          <MobileCardList>
+            {favoriteDevices.map((device) => (
+              <MobileCard
+                key={device.id}
+                title={device.hostname}
+                subtitle={`${device.ip_address}:${device.management_port || 22}`}
+                badge={
+                  <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${device.status === 'online' ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-400'}`}>
+                    {device.status === 'online' ? (isZh ? '在线' : 'Online') : (isZh ? '离线' : 'Offline')}
+                  </span>
+                }
+                actions={
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => removeFavorite(device)}
+                      aria-label={isZh ? `取消收藏 ${device.hostname}` : `Remove ${device.hostname} from favorites`}
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 text-xs font-semibold text-amber-700"
+                    >
+                      <Star size={14} />{isZh ? '取消收藏' : 'Unfavorite'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onOpenWorkspace(device)}
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-cyan-600 px-3 text-xs font-bold text-white"
+                    >
+                      {isZh ? '在工作台访问' : 'Open in workspace'} <ArrowRight size={14} />
+                    </button>
+                  </>
+                }
+              >
+                <MobileCardField
+                  label={isZh ? '站点' : 'Site'}
+                  value={device.site_name || device.site || (isZh ? '未分配站点' : 'Unassigned')}
+                />
+                <MobileCardField
+                  label={isZh ? '平台 / 厂商' : 'Platform / Vendor'}
+                  value={[device.platform, device.vendor].filter(Boolean).join(' · ') || '—'}
+                />
+                <MobileCardField
+                  label={isZh ? '终端状态' : 'Terminal'}
+                  value={device.connection_method === 'none' ? (isZh ? '未配置终端' : 'No terminal') : (isZh ? '可发起访问' : 'Ready to access')}
+                />
+              </MobileCard>
+            ))}
+          </MobileCardList>
         ) : (
           <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
             {favoriteDevices.map((device) => (

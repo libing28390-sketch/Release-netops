@@ -4,6 +4,8 @@ import {
   MoreVertical, PanelLeftClose, PanelLeftOpen, Pencil, Plus, RefreshCw, Search, Trash2, X,
 } from 'lucide-react';
 import { ODF_STYLES, OdfFrameSummary, OdfSiteOption, OdfTraySummary, buildOdfResourceTree, getDisplaySiteName, isMultimodeFiber, sortOdfTraysForRackView } from './odfUtils';
+import { MobileBottomSheet } from '../../components/ui/MobileBottomSheet';
+import { useIsMobile } from '../../hooks/useIsMobile';
 
 export type OdfWorkspaceView = 'frame-overview' | 'tray-matrix' | 'ledger' | 'trace';
 
@@ -39,6 +41,7 @@ export const OdfResourceTree: React.FC<OdfResourceTreeProps> = ({
   loading = false, detailLoading = false, onSelectFrame, onSelectOverview, onSelectTray,
   onEditTray, onEditFrame, onDeleteFrame, onCreateFrame, hideFrameFooter = false, zh,
 }) => {
+  const isMobile = useIsMobile();
   const [siteExpandedOverrides, setSiteExpandedOverrides] = useState<Record<string, boolean>>({});
   const [roomExpandedOverrides, setRoomExpandedOverrides] = useState<Record<string, boolean>>({});
   const [traysExpanded, setTraysExpanded] = useState(false);
@@ -86,13 +89,13 @@ export const OdfResourceTree: React.FC<OdfResourceTreeProps> = ({
     return (
       <aside
         aria-label={zh ? 'ODF 资源树（已收起）' : 'ODF Resource Tree (Collapsed)'}
-        className="flex h-full w-10 shrink-0 flex-col items-center gap-3 overflow-hidden rounded-xl border py-2.5"
+        className="flex h-full w-11 shrink-0 flex-col items-center gap-3 overflow-hidden rounded-xl border py-2.5 md:w-10"
         style={ODF_STYLES.card}
       >
         <button
           type="button"
           onClick={onToggleCollapse}
-          className="rounded-lg border p-1.5 transition-colors hover:bg-slate-500/10"
+          className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg border transition-colors hover:bg-slate-500/10 md:min-h-0 md:min-w-0 md:p-1.5"
           style={ODF_STYLES.borderedBody}
           title={zh ? '展开资源树' : 'Expand resource tree'}
           aria-label={zh ? '展开资源树' : 'Expand resource tree'}
@@ -109,8 +112,7 @@ export const OdfResourceTree: React.FC<OdfResourceTreeProps> = ({
       </aside>
     );
   }
-  return (
-    <aside aria-label={zh ? 'ODF 资源导航树' : 'ODF Resource Tree'} className="flex h-full w-56 shrink-0 flex-col overflow-hidden rounded-xl border xl:w-60" style={ODF_STYLES.card} >
+  const treeHeaderControls = (
       <div className="shrink-0 space-y-2 border-b p-2.5" style={ODF_STYLES.border}>
         <div className="flex items-center justify-between gap-1">
           <div className="flex min-w-0 items-center gap-1.5">
@@ -118,6 +120,7 @@ export const OdfResourceTree: React.FC<OdfResourceTreeProps> = ({
             <span className="truncate text-xs font-bold" style={ODF_STYLES.heading}>{zh ? '资源导航' : 'ODF Tree'}</span>
             <span className="rounded bg-slate-500/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold" style={ODF_STYLES.muted}> {frames.length} </span>
           </div>
+          {!isMobile && (
           <button
             type="button"
             onClick={onToggleCollapse}
@@ -128,6 +131,7 @@ export const OdfResourceTree: React.FC<OdfResourceTreeProps> = ({
           >
             <PanelLeftClose size={14} />
           </button>
+          )}
         </div>
         <select
           aria-label={zh ? '按站点筛选' : 'Filter by site'}
@@ -161,6 +165,9 @@ export const OdfResourceTree: React.FC<OdfResourceTreeProps> = ({
           )}
         </div>
       </div>
+  );
+  const treeScrollBody = (
+      <>
       <div className="min-h-0 flex-1 overflow-y-auto p-2">
         {loading ? (
           <div className="flex items-center justify-center gap-1.5 py-10 text-xs" style={ODF_STYLES.muted}>
@@ -413,6 +420,27 @@ export const OdfResourceTree: React.FC<OdfResourceTreeProps> = ({
           </div>
         </div>
       )}
+    </>
+  );
+  if (isMobile) {
+    return (
+      <MobileBottomSheet
+        open={!collapsed}
+        onClose={onToggleCollapse}
+        title={zh ? `ODF 资源导航 (${frames.length})` : `ODF Tree (${frames.length})`}
+        closeLabel={zh ? '收起资源树' : 'Collapse resource tree'}
+      >
+        <div className="flex flex-col gap-2" aria-label={zh ? 'ODF 资源导航树' : 'ODF Resource Tree'}>
+          {treeHeaderControls}
+          {treeScrollBody}
+        </div>
+      </MobileBottomSheet>
+    );
+  }
+  return (
+    <aside aria-label={zh ? 'ODF 资源导航树' : 'ODF Resource Tree'} className="flex h-full w-56 shrink-0 flex-col overflow-hidden rounded-xl border xl:w-60" style={ODF_STYLES.card} >
+      {treeHeaderControls}
+      {treeScrollBody}
     </aside>
   );
 };

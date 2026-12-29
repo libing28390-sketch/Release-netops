@@ -10,6 +10,8 @@ import { IconInputField } from '../components/ui/IconInputField';
 import { PasswordInputField } from '../components/ui/PasswordInputField';
 import { TableActionCell, TableActionHeader } from '../components/ui/TableActionColumn';
 import { CrudModal } from '../components/ui/CrudModal';
+import { MobileCard, MobileCardField, MobileCardList } from '../components/ui/MobileCardList';
+import { useIsMobile } from '../hooks/useIsMobile';
 import UserAssetScopeEditor from './UserAssetScopeEditor';
 import { isAdminOnlyChangeGroup, normalizeUserChangeGroups, USER_CHANGE_GROUP_OPTIONS, type UserChangeGroup } from '../utils/userChangeGroups';
 
@@ -148,6 +150,7 @@ const UsersTab: React.FC<UsersTabProps> = ({
   currentUser, language, t,
 }) => {
   const isZh = language === 'zh';
+  const isMobile = useIsMobile();
   const [resetTarget, setResetTarget] = useState<User | null>(null);
   const [resetPassword, setResetPassword] = useState('');
   const [resetAttempted, setResetAttempted] = useState(false);
@@ -217,11 +220,124 @@ const UsersTab: React.FC<UsersTabProps> = ({
         title={t('userManagement')}
         subtitle={t('manageAccess')}
         actions={(
-          <button onClick={openAddUserModal} className={primaryActionBtnClass}> <Plus size={18} /> {t('addUser')} </button>
+          <button onClick={openAddUserModal} className={`${primaryActionBtnClass} max-md:min-h-[40px]`}> <Plus size={18} /> {t('addUser')} </button>
         )}
       />
-      <div className="flex-1 overflow-auto px-6 py-5 space-y-8">
+      <div className="flex-1 overflow-auto px-3 py-4 sm:px-6 sm:py-5 space-y-6 sm:space-y-8">
         <div className="bg-white rounded-2xl border border-black/5 shadow-sm overflow-hidden">
+          {isMobile ? (
+            <div className="p-3" data-testid="users-mobile-card-list">
+              {users.length === 0 ? (
+                <p className="py-8 text-center text-sm text-black/45">{isZh ? '暂无用户' : 'No users found'}</p>
+              ) : (
+                <MobileCardList>
+                  {users.map((user) => {
+                    const isSelf = Boolean(currentUser?.id && String(user.id) === String(currentUser.id));
+                    const canManageTarget = isSelf || user.role !== ADMINISTRATOR_ROLE || actorIsSysAdmin;
+                    const canMutateTarget = !isSelf && (user.role !== ADMINISTRATOR_ROLE || actorIsSysAdmin);
+                    const isDisabled = user.status === 'disabled';
+                    const changeGroups = normalizeUserChangeGroups(user.change_groups, user.role);
+                    return (
+                      <MobileCard
+                        key={user.id}
+                        title={(
+                          <div className="flex items-center gap-2.5">
+                            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-black/5 text-xs font-bold">
+                              {user.username.substring(0, 2).toUpperCase()}
+                            </div>
+                            <span className="min-w-0 break-all">{user.username}</span>
+                          </div>
+                        )}
+                        subtitle={user.display_name || (isZh ? '未填写姓名' : 'No display name')}
+                        badge={(
+                          <span className={`text-[10px] font-bold uppercase px-2 py-1 rounded ${isDisabled ? 'bg-rose-100 text-rose-700' : 'bg-emerald-100 text-emerald-700'}`}>
+                            {isDisabled ? (isZh ? '已停用' : 'disabled') : user.status}
+                          </span>
+                        )}
+                        actions={(
+                          <>
+                            <ActionIconButton
+                              icon={Pencil}
+                              label={isZh ? `编辑 ${user.username}` : `Edit ${user.username}`}
+                              tooltip={canManageTarget ? t('edit') : (isZh ? '仅超级管理员可编辑' : 'System Administrator only')}
+                              disabled={!canManageTarget}
+                              className="min-h-[40px] min-w-[40px]"
+                              onClick={() => {
+                                setEditingUser(user);
+                                const role = editAccountRoleFor(user.role);
+                                setEditUserForm({
+                                  username: user.username,
+                                  password: '',
+                                  role,
+                                  role_profile:
+                                    role === OPERATOR_ROLE
+                                    || (role === ADMINISTRATOR_ROLE && user.role_profile === SYSTEM_ADMIN_PROFILE)
+                                    || (role === STANDARD_USER_ROLE && (isBusinessProfile(user.role_profile) || user.role_profile === PLATFORM_VIEWER_PROFILE))
+                                      ? user.role_profile || ''
+                                      : accountProfileFor(role),
+                                  group_name: user.group_name || '',
+                                  change_groups: normalizeUserChangeGroups(user.change_groups, role),
+                                  ai_copilot_enabled: Boolean(user.ai_copilot_enabled),
+                                  display_name: user.display_name || '',
+                                  phone: user.phone || '',
+                                  email: user.email || '',
+                                });
+                                setShowEditUserModal(true);
+                              }}
+                            />
+                            {actorIsSysAdmin && !isSelf && handleResetUserPassword && (
+                              <ActionIconButton
+                                icon={KeyRound}
+                                label={isZh ? `重置 ${user.username} 密码` : `Reset password for ${user.username}`}
+                                tooltip={isZh ? '重置密码' : 'Reset password'}
+                                className="min-h-[40px] min-w-[40px]"
+                                onClick={() => { setResetTarget(user); setResetPassword(''); setResetAttempted(false); setShowResetPwd(false); }}
+                              />
+                            )}
+                            {canMutateTarget && handleToggleUserStatus && (
+                              <ActionIconButton
+                                icon={isDisabled ? CheckCircle2 : Ban}
+                                label={isZh ? `${isDisabled ? '启用' : '停用'} ${user.username}` : `${isDisabled ? 'Enable' : 'Disable'} ${user.username}`}
+                                tooltip={isDisabled ? (isZh ? '启用账号' : 'Enable') : (isZh ? '停用账号' : 'Disable')}
+                                className="min-h-[40px] min-w-[40px]"
+                                onClick={() => { void handleToggleUserStatus(user, isDisabled ? 'active' : 'disabled'); }}
+                              />
+                            )}
+                            {canMutateTarget && handleDeleteUser && (
+                              <ActionIconButton
+                                icon={Trash2}
+                                label={isZh ? `删除 ${user.username}` : `Delete ${user.username}`}
+                                tooltip={isZh ? '删除无历史记录账号' : 'Delete unused account'}
+                                className="min-h-[40px] min-w-[40px]"
+                                onClick={() => setDeleteTarget(user)}
+                              />
+                            )}
+                          </>
+                        )}
+                      >
+                        <MobileCardField label={isZh ? '基础角色' : 'Account Role'} value={roleLabel(user)} />
+                        <MobileCardField label={isZh ? '用户分组' : 'User Group'} value={user.group_name || (isZh ? '未分组' : 'Ungrouped')} />
+                        {user.phone && <MobileCardField label={isZh ? '手机号' : 'Phone'} value={<span className="font-mono break-all">{user.phone}</span>} />}
+                        {user.email && <MobileCardField label={isZh ? '邮箱' : 'Email'} value={<span className="font-mono break-all">{user.email}</span>} />}
+                        <MobileCardField
+                          label={isZh ? '工单职责' : 'Ticket Responsibilities'}
+                          value={changeGroups.length > 0 ? (
+                            <span className="inline-flex flex-wrap justify-end gap-1">
+                              {changeGroups.map((group) => {
+                                const option = USER_CHANGE_GROUP_OPTIONS.find((item) => item.key === group);
+                                return <span key={group} className="rounded-md bg-cyan-50 px-1.5 py-0.5 text-[10px] font-medium text-cyan-800">{isZh ? option?.labelZh : option?.labelEn}</span>;
+                              })}
+                            </span>
+                          ) : (isZh ? '未配置' : 'Not set')}
+                        />
+                        {user.lastLogin && <MobileCardField label={t('lastLogin')} value={user.lastLogin} />}
+                      </MobileCard>
+                    );
+                  })}
+                </MobileCardList>
+              )}
+            </div>
+          ) : (
           <div className="overflow-x-auto">
             <DataTable className="text-left" exportConfig={{ filename: 'users', language: isZh ? 'zh' : 'en', disabled: users.length === 0 }}>
               <thead>
@@ -339,6 +455,7 @@ const UsersTab: React.FC<UsersTabProps> = ({
               </tbody>
             </DataTable>
           </div>
+          )}
         </div>
         <CrudModal
           open={modalOpen}

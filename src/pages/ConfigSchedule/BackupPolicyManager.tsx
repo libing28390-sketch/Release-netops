@@ -227,12 +227,12 @@ const BackupPolicyManager: React.FC<BackupPolicyManagerProps> = ({language, devi
   };
   return (
     <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs">
-      <div className="flex h-11 items-center justify-between gap-3 px-3.5 border-b border-slate-100">
-        <button type="button" onClick={() => setExpanded((value) => !value)} className="flex items-center gap-2 text-left">
-          <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-cyan-50 text-cyan-600"> <ShieldCheck size={15} /> </div>
-          <span className="text-xs font-bold text-slate-800">{zh ? '备份策略中心' : 'Backup Policies'}</span>
-          <span className="rounded-full bg-cyan-50 px-2 py-0.5 text-[10px] font-bold text-cyan-700 tabular-nums"> {policies.length} {zh ? '条策略' : 'policies'} </span>
-          {expanded ? <ChevronUp size={14} className="text-slate-400" /> : <ChevronDown size={14} className="text-slate-400" />}
+      <div className="flex min-h-11 flex-wrap items-center justify-between gap-2 px-3.5 py-2 border-b border-slate-100 sm:h-11 sm:flex-nowrap sm:py-0">
+        <button type="button" onClick={() => setExpanded((value) => !value)} className="flex min-w-0 items-center gap-2 text-left">
+          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-cyan-50 text-cyan-600"> <ShieldCheck size={15} /> </div>
+          <span className="truncate text-xs font-bold text-slate-800">{zh ? '备份策略中心' : 'Backup Policies'}</span>
+          <span className="shrink-0 rounded-full bg-cyan-50 px-2 py-0.5 text-[10px] font-bold text-cyan-700 tabular-nums"> {policies.length} {zh ? '条策略' : 'policies'} </span>
+          {expanded ? <ChevronUp size={14} className="shrink-0 text-slate-400" /> : <ChevronDown size={14} className="shrink-0 text-slate-400" />}
         </button>
         <div className="flex items-center gap-1.5">
           <button type="button" onClick={() => void loadPolicies()} className="rounded-lg border border-slate-200 p-1 text-slate-500 hover:bg-slate-50 transition-colors" title={zh ? '刷新' : 'Refresh'}>
@@ -261,7 +261,7 @@ const BackupPolicyManager: React.FC<BackupPolicyManagerProps> = ({language, devi
                   + (policy.scope.tag_expression ? 1 : 0);
                 return (
                   <article key={policy.id} className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 hover:bg-white hover:border-cyan-200 transition-all">
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2 min-w-0">
                         <span className={`h-2 w-2 rounded-full shrink-0 ${policy.enabled ? 'bg-emerald-500' : 'bg-slate-300'}`} />
                         <h4 className="truncate text-xs font-bold text-slate-800">{policy.name}</h4>
@@ -306,16 +306,16 @@ const BackupPolicyManager: React.FC<BackupPolicyManagerProps> = ({language, devi
         </div>
       )}
       {draft && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-sm">
-          <div className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-[28px] bg-white shadow-2xl">
-            <header className="flex items-center justify-between border-b border-slate-100 px-6 py-4">
-              <div>
+        <div className="fixed inset-0 z-[100] flex items-end justify-center bg-slate-950/45 p-0 backdrop-blur-sm sm:items-center sm:p-4">
+          <div className="flex max-h-[92dvh] w-full max-w-full flex-col overflow-hidden rounded-t-[28px] bg-white shadow-2xl sm:max-w-5xl sm:rounded-[28px]">
+            <header className="flex items-center justify-between gap-2 border-b border-slate-100 px-4 py-3.5 sm:px-6 sm:py-4">
+              <div className="min-w-0">
                 <h3 className="text-base font-bold text-slate-800">{draft.id ? (zh ? '编辑备份策略' : 'Edit policy') : (zh ? '新建备份策略' : 'New policy')}</h3>
                 <p className="text-[11px] text-slate-400">{zh ? '保存前必须预览命中设备，确认范围正确' : 'Preview matched devices before saving'}</p>
               </div>
-              <button type="button" onClick={() => { setDraft(null); setPreview(null); }} className="rounded-xl p-2 text-slate-400 hover:bg-slate-100"><X size={18} /></button>
+              <button type="button" onClick={() => { setDraft(null); setPreview(null); }} className="min-h-[40px] min-w-[40px] shrink-0 flex items-center justify-center rounded-xl p-2 text-slate-400 hover:bg-slate-100 sm:min-h-0 sm:min-w-0"><X size={18} /></button>
             </header>
-            <div className="flex-1 overflow-auto p-6">
+            <div className="flex-1 overflow-auto p-4 sm:p-6">
               <div className="grid gap-6 lg:grid-cols-2">
                 <div className="space-y-4">
                   <div className="grid gap-3 sm:grid-cols-2">
@@ -410,7 +410,7 @@ const BackupPolicyManager: React.FC<BackupPolicyManagerProps> = ({language, devi
                     </div>
                     {preview && (
                       <>
-                        <div className="mt-3 grid grid-cols-3 gap-2">
+                        <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
                           <div className="rounded-xl bg-white p-2 text-center"><strong className="block text-lg text-slate-800">{preview.total}</strong><span className="text-[10px] text-slate-400">{zh ? '命中' : 'Matched'}</span></div>
                           <div className="rounded-xl bg-white p-2 text-center"><strong className="block text-lg text-emerald-600">{preview.online}</strong><span className="text-[10px] text-slate-400">{zh ? '在线' : 'Online'}</span></div>
                           <div className="rounded-xl bg-white p-2 text-center"><strong className="block text-lg text-amber-500">{preview.offline}</strong><span className="text-[10px] text-slate-400">{zh ? '离线' : 'Offline'}</span></div>
@@ -431,15 +431,15 @@ const BackupPolicyManager: React.FC<BackupPolicyManagerProps> = ({language, devi
                 </div>
               </div>
             </div>
-            <footer className="flex items-center justify-between border-t border-slate-100 bg-slate-50 px-6 py-4">
+            <footer className="flex flex-col gap-2 border-t border-slate-100 bg-slate-50 px-4 pt-3 pb-[calc(0.75rem+var(--safe-bottom))] sm:flex-row sm:items-center sm:justify-between sm:px-6 sm:py-4">
               <p className="text-[11px] text-slate-400">
                 {preview === null
                   ? (zh ? '请先预览，确认命中范围后才能保存' : 'Preview is required before saving')
                   : (zh ? `已确认 ${preview.total} 台设备` : `${preview.total} devices confirmed`)}
               </p>
-              <div className="flex gap-2">
-                <button type="button" onClick={() => { setDraft(null); setPreview(null); }} className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-500">{zh ? '取消' : 'Cancel'}</button>
-                <button type="button" onClick={() => void handleSave()} disabled={preview === null || saving} className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-bold text-white disabled:cursor-not-allowed disabled:opacity-35">
+              <div className="flex flex-wrap justify-end gap-2">
+                <button type="button" onClick={() => { setDraft(null); setPreview(null); }} className="min-h-[38px] rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-500 sm:min-h-0">{zh ? '取消' : 'Cancel'}</button>
+                <button type="button" onClick={() => void handleSave()} disabled={preview === null || saving} className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-bold text-white disabled:cursor-not-allowed disabled:opacity-35 sm:min-h-0">
                   {saving ? <Loader2 size={13} className="animate-spin" /> : <Check size={13} />}{zh ? '确认并保存' : 'Confirm and save'}
                 </button>
               </div>

@@ -14,7 +14,7 @@ import database as database_module
 from database import PROJECT_ROOT, get_db_connection
 from services import incident_ticket_service
 from services.audit_service import log_audit_event
-from services.change_order_service import ( control_sheet_business_confirmer, control_sheet_implementer, control_sheet_result_reviewer, create_change_order, delete_change_order, get_change_order, get_summary, list_change_orders, update_change_order, )
+from services.change_order_service import ( _today_str, control_sheet_business_confirmer, control_sheet_implementer, control_sheet_result_reviewer, create_change_order, delete_change_order, get_change_order, get_summary, list_change_orders, update_change_order, )
 from services.monitoring_incident_service import append_incident_timeline
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -67,10 +67,18 @@ def _require_tenant_view_scope(user: dict) -> str:
     enforce_resource_scope(user, 'pam', 'view', tenant_id=tenant_scope or None)
     enforce_resource_scope(user, 'change_order', 'view', tenant_id=tenant_scope or None)
     return tenant_scope
-def _load_order(conn, order_id: str, user: dict, action: str = 'view', *, for_update: bool = False) -> dict:
+def _load_order(
+    conn,
+    order_id: str,
+    user: dict,
+    action: str = 'view',
+    *,
+    for_update: bool = False,
+    include_attachment_hashes: bool = True,
+) -> dict:
     if for_update and database_module._USE_PG:
         conn.execute('SELECT id FROM change_orders WHERE id = ? FOR UPDATE', (order_id,))
-    order = get_change_order(conn, order_id)
+    order = get_change_order(conn, order_id, include_attachment_hashes=include_attachment_hashes)
     if not order:
         raise HTTPException(status_code=404, detail='Change order not found')
     _require_change_order_access(order, user, action)
@@ -143,6 +151,7 @@ def api_list_change_orders(
     scheduled_from: str = Query('', description='Filter scheduled_start >= ISO datetime'),
     scheduled_to: str = Query('', description='Filter scheduled_end <= ISO datetime'),
     my_todo_kind: str = Query('', description='Filter my_todo by kind (review/implement/business_verification/modify)'),
+    mode: str = Query('', description='Use summary for compact list payload'),
     user=require_role("Viewer"),
 ):
     with _db() as conn:
@@ -153,16 +162,20 @@ def api_list_change_orders(
             my_todo = str(user.get('username') or '')
             if not my_todo_kind or my_todo_kind == 'review':
                 my_todo_kind = 'personal'
-        orders, total = list_change_orders(
-            conn, page=page, page_size=page_size, status=status, priority=priority, search=search,
-            requester=requester, assignee=assignee, bookmarked_by=bookmarked, my_todo=my_todo,
-            group_todo=group_todo, exclude_requester=user.get('username', ''), my_participated=my_participated,
-            my_drafts=my_drafts, order_type=order_type, created_from=created_from, created_to=created_to,
-            completed_from=completed_from, completed_to=completed_to, scheduled_from=scheduled_from,
-            scheduled_to=scheduled_to, my_todo_kind=my_todo_kind,
-            my_todo_user_id=str(user.get('user_id') or user.get('id') or ''),
-            tenant_id=tenant_scope, requester_id=requester_scope,
-        )
+        try:
+            orders, total = list_change_orders(
+                conn, page=page, page_size=page_size, status=status, priority=priority, search=search,
+                requester=requester, assignee=assignee, bookmarked_by=bookmarked, my_todo=my_todo,
+                group_todo=group_todo, exclude_requester=user.get('username', ''), my_participated=my_participated,
+                my_drafts=my_drafts, order_type=order_type, created_from=created_from, created_to=created_to,
+                completed_from=completed_from, completed_to=completed_to, scheduled_from=scheduled_from,
+                scheduled_to=scheduled_to, my_todo_kind=my_todo_kind,
+                my_todo_user_id=str(user.get('user_id') or user.get('id') or ''),
+                tenant_id=tenant_scope, requester_id=requester_scope,
+                summary_only=(mode.strip().lower() == 'summary'),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {'success': True, 'data': orders, 'total': total, 'page': page, 'page_size': page_size}
 @router.get('/change-orders/validate-ticket/{order_number}')
 def api_validate_change_ticket(order_number: str, user=require_role("Viewer")):
@@ -198,7 +211,7 @@ def api_get_change_order(order_id: str, user=require_role("Viewer")):
 @router.get('/change-orders/{order_id}/timeline')
 def api_get_change_order_timeline(order_id: str, user=require_role("Viewer")):
     with _db() as conn:
-        _load_order(conn, order_id, user, 'view')
+        _load_order(conn, order_id, user, 'view', include_attachment_hashes=False)
         rows = conn.execute( "SELECT id, event_type, summary, actor_username, created_at, details_json " "FROM audit_events WHERE category = 'change_order' AND target_id = ? ORDER BY created_at ASC, id ASC", (order_id,), ).fetchall()
         timeline = [ {k: dict(row).get(k, '') for k in ('id', 'event_type', 'summary', 'actor_username', 'created_at')} for row in rows ]
         return {'success': True, 'data': timeline}
@@ -240,7 +253,7 @@ def api_create_change_order(body: ChangeOrderCreate, user=Depends(require_change
         if payload.get('status') == 'initial_review':
             _validate_control_sheet_completeness(conn, None, payload, 'initial_review')
         if database_module._USE_PG:
-            conn.execute('LOCK TABLE change_orders IN SHARE ROW EXCLUSIVE MODE')
+            conn.execute("SELECT pg_advisory_xact_lock(hashtext(?))", (f"change_order_number:{_today_str()}",))
         order = create_change_order(
             conn,
             title=payload['title'], description=payload['description'], incident_id=payload.get('incident_id', ''),
@@ -347,15 +360,26 @@ def api_record_emergency_review(order_id: str, body: EmergencyReviewRequest, use
 @router.delete('/change-orders/{order_id}')
 def api_delete_change_order(order_id: str, user=require_role("Administrator")):
     with _db() as conn:
-        existing = _load_order(conn, order_id, user, 'delete')
+        existing = _load_order(conn, order_id, user, 'delete', include_attachment_hashes=False)
+        att_rows = conn.execute(
+            'SELECT file_path FROM change_order_control_sheet_attachments WHERE order_id = ?',
+            (order_id,),
+        ).fetchall()
+        attachment_paths = [str(row['file_path'] or '') for row in att_rows if row['file_path']]
         delete_change_order(conn, order_id, commit=False)
         _audit_order(conn, 'change_order.deleted', existing, user, f"变更工单 {existing['order_number']} 已删除", severity='high')
         conn.commit()
-        return {'success': True, 'message': f"工单 {existing['order_number']} 已删除"}
+    for file_path in attachment_paths:
+        if os.path.exists(file_path):
+            try:
+                os.remove(file_path)
+            except OSError:
+                logger.warning('Failed to remove attachment file for deleted change order %s', order_id, exc_info=True)
+    return {'success': True, 'message': f"工单 {existing['order_number']} 已删除"}
 @router.get('/change-orders/{order_id}/attachments/{attachment_id}')
 def api_get_attachment(order_id: str, attachment_id: str, user=require_role("Viewer")):
     with _db() as conn:
-        _load_order(conn, order_id, user, 'view')
+        _load_order(conn, order_id, user, 'view', include_attachment_hashes=False)
         row = conn.execute( 'SELECT file_path, file_name FROM change_order_control_sheet_attachments WHERE id = ? AND order_id = ?', (attachment_id, order_id), ).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail='Attachment not found')
@@ -363,7 +387,7 @@ def api_get_attachment(order_id: str, attachment_id: str, user=require_role("Vie
 @router.delete('/change-orders/{order_id}/attachments/{attachment_id}')
 def api_delete_attachment(order_id: str, attachment_id: str, user=require_role("Operator")):
     with _db() as conn:
-        order = _load_order(conn, order_id, user, 'update')
+        order = _load_order(conn, order_id, user, 'update', include_attachment_hashes=False)
         if str(order.get('status') or '') in {'completed', 'rolled_back', 'cancelled'}:
             raise HTTPException(status_code=409, detail='终态工单不能更改附件')
         if str(order.get('status') or '') in {'implementing', 'executing'} and str((order.get('result_detail') or {}).get('execution_started_at') or '').strip():

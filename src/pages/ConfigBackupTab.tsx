@@ -6,8 +6,10 @@ import Pagination from '../components/Pagination';
 import PageHero from '../components/PageHero';
 import { DataTable } from '../components/DataTable';
 import { ActionButton, ActionIconButton } from '../components/ui/ActionIconButton';
+import { MobileCard, MobileCardField, MobileCardList } from '../components/ui/MobileCardList';
 import { TableActionCell, TableActionHeader } from '../components/ui/TableActionColumn';
 import { useEscapeClose } from '../hooks/useEscapeClose';
+import { useIsMobile } from '../hooks/useIsMobile';
 import { authHeaders } from '../api/http';
 import { fetchAllPaginatedItems } from '../utils/pagination';
 import { buildBackupRunExportData } from './configBackupExport';
@@ -74,18 +76,18 @@ export const DateRangeCalendar: React.FC<{ start: string; end: string; today: st
   const quickStart = (days: number) => { const d = new Date(`${today}T00:00:00`); d.setDate(d.getDate() - days + 1); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
   const weekdays = zh ? ['日', '一', '二', '三', '四', '五', '六'] : ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
   return (
-    <div role="group" aria-label={zh ? '日期范围选择' : 'Date range selection'} className="mt-3 rounded-2xl border border-[var(--ui-border)] bg-[var(--ui-surface-muted)] p-3 text-[var(--ui-fg)]">
+    <div role="group" aria-label={zh ? '日期范围选择' : 'Date range selection'} className="mt-3 rounded-2xl border border-[var(--ui-border)] bg-[var(--ui-surface-muted)] p-2.5 sm:p-3 text-[var(--ui-fg)]">
       <div className="flex items-center justify-between">
         <button type="button" onClick={() => moveMonth(-1)} className="min-h-9 min-w-9 rounded-lg p-1.5 text-[var(--ui-fg-muted)] hover:bg-[var(--ui-surface)] hover:text-[var(--ui-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-accent)]" aria-label={zh ? '上个月' : 'Previous month'}><ChevronLeft size={14} /></button>
         <span aria-live="polite" aria-atomic="true" className="text-xs font-bold text-[var(--ui-fg)]">{monthLabel}</span>
         <button type="button" disabled={viewMonth >= today.slice(0, 7)} onClick={() => moveMonth(1)} className="min-h-9 min-w-9 rounded-lg p-1.5 text-[var(--ui-fg-muted)] hover:bg-[var(--ui-surface)] hover:text-[var(--ui-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-accent)] disabled:cursor-default disabled:opacity-25" aria-label={zh ? '下个月' : 'Next month'}><ChevronRight size={14} /></button>
       </div>
-      <div className="mt-2 grid grid-cols-7 text-center text-[10px] font-semibold text-[var(--ui-fg-subtle)]">{weekdays.map((l) => <span key={l} className="py-1">{l}</span>)}</div>
-      <div className="grid grid-cols-7 gap-1 text-center">
+      <div className="mt-2 grid grid-cols-7 gap-0.5 text-center text-[10px] font-semibold text-[var(--ui-fg-subtle)] sm:gap-1">{weekdays.map((l) => <span key={l} className="py-1">{l}</span>)}</div>
+      <div className="grid grid-cols-7 gap-0.5 text-center sm:gap-1">
         {cells.map((key, idx) => {
           const disabled = !key || key > today, selected = key === start || key === end, inRange = Boolean(key && start && end && key > start && key < end);
           const dateLabel = key ? new Date(`${key}T00:00:00`).toLocaleDateString(zh ? 'zh-CN' : 'en-US', { year: 'numeric', month: 'long', day: 'numeric' }) : undefined;
-          return <button key={`${key}-${idx}`} type="button" disabled={disabled} onClick={() => chooseDay(key)} aria-label={dateLabel} aria-current={key === today ? 'date' : undefined} aria-pressed={selected} className={`min-h-9 rounded-lg text-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-accent)] ${disabled ? 'cursor-default text-[var(--ui-fg-subtle)] opacity-40' : selected ? 'bg-[var(--ui-accent)] font-bold text-white shadow-sm' : inRange ? 'bg-[var(--ui-accent-subtle)] text-[var(--ui-accent)]' : 'text-[var(--ui-fg)] hover:bg-[var(--ui-surface)] hover:text-[var(--ui-accent)]'}`}>{key ? Number(key.slice(-2)) : ''}</button>;
+          return <button key={`${key}-${idx}`} type="button" disabled={disabled} onClick={() => chooseDay(key)} aria-label={dateLabel} aria-current={key === today ? 'date' : undefined} aria-pressed={selected} className={`min-h-8 min-w-0 rounded-lg px-0 text-[11px] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-accent)] sm:min-h-9 sm:text-xs ${disabled ? 'cursor-default text-[var(--ui-fg-subtle)] opacity-40' : selected ? 'bg-[var(--ui-accent)] font-bold text-white shadow-sm' : inRange ? 'bg-[var(--ui-accent-subtle)] text-[var(--ui-accent)]' : 'text-[var(--ui-fg)] hover:bg-[var(--ui-surface)] hover:text-[var(--ui-accent)]'}`}>{key ? Number(key.slice(-2)) : ''}</button>;
         })}
       </div>
       <div className="mt-3 flex flex-wrap gap-1.5 border-t border-[var(--ui-border)] pt-2">
@@ -98,6 +100,7 @@ export const DateRangeCalendar: React.FC<{ start: string; end: string; today: st
 
 const ConfigBackupTab: React.FC<ConfigBackupTabProps> = ({ language, isTakingSnapshot, onBackupAllOnline, onBackupDevice, onNavigateToDiff, showToast, activeRunId }) => {
   const zh = language === 'zh';
+  const isMobile = useIsMobile();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const requestedRunId = searchParams.get('run_id') || '', requestedSite = searchParams.get('site') || 'all', requestedStatus = searchParams.get('status') || 'all';
@@ -325,7 +328,7 @@ const ConfigBackupTab: React.FC<ConfigBackupTabProps> = ({ language, isTakingSna
       <PageHero
         icon={Database} title={zh ? '备份中心' : 'Backup Center'}
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button type="button" onClick={() => navigate('/config/schedule')} className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-black/10 bg-white px-3 text-xs font-semibold text-[#0e7490] hover:bg-cyan-50 cursor-pointer">
               <CalendarDays size={13} />{zh ? '备份策略' : 'Policies'}
             </button>
@@ -335,7 +338,7 @@ const ConfigBackupTab: React.FC<ConfigBackupTabProps> = ({ language, isTakingSna
           </div>
         }
       />
-      <div className="flex-1 overflow-auto px-6 py-4 space-y-3.5">
+      <div className="flex-1 overflow-auto px-3 py-3 sm:px-6 sm:py-4 space-y-3.5">
         <div className={`rounded-2xl border px-4 py-2.5 shadow-2xs ${storageNeedsAttention ? 'border-amber-200 bg-amber-50/70' : 'border-cyan-100 bg-cyan-50/40'}`}>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex min-w-0 items-center gap-2 text-xs">
@@ -437,7 +440,7 @@ const ConfigBackupTab: React.FC<ConfigBackupTabProps> = ({ language, isTakingSna
               <p className="text-[11px] font-bold uppercase tracking-[0.16em] text-black/35">{zh ? '备份批次历史' : 'BACKUP BATCH HISTORY'}</p>
               <p className="mt-1 text-xs text-black/40">{backupDateQuery ? (zh ? `仅显示 ${backupDateQuery} 的批次` : `Showing batches from ${backupDateQuery}`) : (zh ? '按日期、触发方式和状态快速定位批次，点击详情查看设备结果。' : 'Filter by date, trigger, and status, then open device outcomes on demand.')}</p>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <div className="relative">
                 <button ref={dateRangeTriggerRef} type="button" onClick={() => { if (dateRangeOpen) { closeDateRange(); return; } setDateDraftStart(backupStartDate); setDateDraftEnd(backupEndDate); setDateRangeOpen(true); }} className={`inline-flex h-9 items-center gap-2 rounded-xl border px-3 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-accent)] ${backupStartDate || backupEndDate ? 'border-[var(--ui-accent)] bg-[var(--ui-accent-subtle)] text-[var(--ui-accent)]' : 'border-[var(--ui-border)] bg-[var(--ui-surface)] text-[var(--ui-fg-muted)] hover:bg-[var(--ui-surface-muted)]'}`} aria-expanded={dateRangeOpen} aria-haspopup="dialog" aria-controls={dateRangeOpen ? 'backup-date-range-dialog' : undefined}>
                   <CalendarDays size={13} className="text-cyan-600" />
@@ -445,7 +448,7 @@ const ConfigBackupTab: React.FC<ConfigBackupTabProps> = ({ language, isTakingSna
                   <ChevronDown size={13} className={dateRangeOpen ? 'rotate-180 transition-transform' : 'transition-transform'} />
                 </button>
                 {dateRangeOpen && (
-                  <div id="backup-date-range-dialog" role="dialog" aria-label={zh ? '备份批次时间范围' : 'Backup batch date range'} className="absolute right-0 z-30 mt-2 max-h-[min(80vh,560px)] w-[min(310px,calc(100vw_-_2rem))] overflow-y-auto rounded-2xl border border-[var(--ui-border)] bg-[var(--ui-surface)] p-4 text-[var(--ui-fg)] shadow-[0_18px_40px_rgba(11,35,64,0.16)]">
+                  <div id="backup-date-range-dialog" role="dialog" aria-label={zh ? '备份批次时间范围' : 'Backup batch date range'} className="fixed inset-x-3 top-1/2 z-40 mx-auto max-h-[85dvh] max-w-[340px] -translate-y-1/2 overflow-y-auto rounded-2xl border border-[var(--ui-border)] bg-[var(--ui-surface)] p-3.5 text-[var(--ui-fg)] shadow-[0_18px_40px_rgba(11,35,64,0.16)] sm:absolute sm:inset-x-auto sm:right-0 sm:top-auto sm:z-30 sm:mx-0 sm:mt-2 sm:max-h-[min(80vh,560px)] sm:w-[310px] sm:max-w-none sm:translate-y-0 sm:p-4">
                     <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-[var(--ui-fg-subtle)]">{zh ? '备份批次时间范围' : 'BACKUP DATE RANGE'}</p>
                     <DateRangeCalendar start={dateDraftStart} end={dateDraftEnd} today={localToday} zh={zh} onChange={(s, e) => { setDateDraftStart(s); setDateDraftEnd(e); setBackupStartDate(s); setBackupEndDate(e); setRunsPage(1); }} />
                     <div className="mt-3 flex items-center justify-between gap-2">
@@ -463,7 +466,33 @@ const ConfigBackupTab: React.FC<ConfigBackupTabProps> = ({ language, isTakingSna
           </div>
           {showHistory && (runsLoading && historyRuns.length === 0 ? <div className="px-5 py-8 text-center text-sm text-black/35">{zh ? '加载中...' : 'Loading...'}</div>
             : historyRuns.length === 0 ? <div className="px-5 py-8 text-center text-sm text-black/35">{zh ? '暂无备份批次记录' : 'No backup batches recorded yet.'}</div>
-            : (
+            : isMobile ? (
+              <div className="p-3">
+                <MobileCardList>
+                  {historyRuns.map((run) => {
+                    const failed = Number(run.failed_count || 0), unknown = (run.site_summary || []).reduce((s, x) => s + Number(x.unknown || 0), 0), st = String(run.status || '').toLowerCase();
+                    const statusLabel = st === 'completed' && failed === 0 && unknown === 0 ? (zh ? '成功' : 'Success') : st === 'partial' || failed > 0 || unknown > 0 ? (zh ? '需关注' : 'Attention') : st || '--';
+                    return (
+                      <MobileCard
+                        key={run.id}
+                        onClick={() => openBackupRunDetails(run.id)}
+                        title={formatTime(run.started_at)}
+                        subtitle={`${run.trigger || '--'} · ${run.author || '--'}`}
+                        badge={<span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${failed > 0 || unknown > 0 ? 'bg-amber-50 text-amber-700' : 'bg-emerald-50 text-emerald-700'}`}>{failed > 0 || unknown > 0 ? <AlertTriangle size={11} /> : <CheckCircle2 size={11} />}{statusLabel}</span>}
+                        actions={<ActionButton type="button" icon={Eye} variant="accent" size="sm" onClick={() => openBackupRunDetails(run.id)}>{zh ? '查看详情' : 'View details'}</ActionButton>}
+                      >
+                        <MobileCardField label={zh ? 'Site' : 'Sites'} value={(run.site_summary || []).map((s) => s.site).join(', ') || '--'} />
+                        <MobileCardField label={zh ? '成功 / 失败 / 未知' : 'OK / Fail / Unk'} value={<span className="font-mono">{run.success_count || 0} / {failed} / {unknown}</span>} />
+                        <MobileCardField label={zh ? '跳过 / 总数' : 'Skip / Total'} value={<span className="font-mono">{run.skipped_count || 0} / {run.total_devices || 0}</span>} />
+                      </MobileCard>
+                    );
+                  })}
+                </MobileCardList>
+                <div className="mt-3">
+                  <Pagination currentPage={runsPage} totalItems={runsTotal} itemsPerPage={runsPageSize} onPageChange={setRunsPage} language={language} />
+                </div>
+              </div>
+            ) : (
               <div className="max-h-[420px] overflow-auto">
                 <DataTable className="min-w-full text-left" exportConfig={{ filename: 'config-backup-history', language: zh ? 'zh' : 'en', disabled: runsLoading || historyRuns.length === 0, exportData: exportBackupRuns }}>
                   <thead className="sticky top-0 z-10"><tr className="border-b border-black/5 bg-[#f8fafc] text-[10px] font-bold uppercase tracking-[0.14em] text-black/40">
@@ -505,24 +534,24 @@ const ConfigBackupTab: React.FC<ConfigBackupTabProps> = ({ language, isTakingSna
 
         <AnimatePresence>
           {selectedRun && (
-            <motion.div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onMouseDown={(e) => { if (e.target === e.currentTarget) closeBackupRunDetails(); }}>
-              <motion.div className="flex max-h-[88vh] w-full max-w-5xl flex-col overflow-hidden rounded-3xl bg-white shadow-2xl" initial={{ y: 18, opacity: 0, scale: 0.98 }} animate={{ y: 0, opacity: 1, scale: 1 }} exit={{ y: 18, opacity: 0, scale: 0.98 }}>
-                <div className="flex items-start justify-between gap-4 border-b border-black/5 px-6 py-5">
-                  <div>
+            <motion.div className="fixed inset-0 z-50 flex items-end justify-center bg-black/35 p-0 sm:items-center sm:p-4" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onMouseDown={(e) => { if (e.target === e.currentTarget) closeBackupRunDetails(); }}>
+              <motion.div className="flex max-h-[92dvh] w-full max-w-full flex-col overflow-hidden rounded-t-3xl bg-white shadow-2xl sm:max-h-[88vh] sm:max-w-5xl sm:rounded-3xl" initial={{ y: 18, opacity: 0, scale: 0.98 }} animate={{ y: 0, opacity: 1, scale: 1 }} exit={{ y: 18, opacity: 0, scale: 0.98 }}>
+                <div className="flex flex-wrap items-start justify-between gap-3 border-b border-black/5 px-4 py-4 sm:flex-nowrap sm:gap-4 sm:px-6 sm:py-5">
+                  <div className="min-w-0">
                     <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-black/35">{zh ? '备份批次详情' : 'BACKUP BATCH DETAILS'}</p>
-                    <h3 className="mt-1 text-lg font-semibold text-[#164e63]">{formatTime(selectedRun.run.started_at)}</h3>
+                    <h3 className="mt-1 text-base sm:text-lg font-semibold text-[#164e63]">{formatTime(selectedRun.run.started_at)}</h3>
                     <p className="mt-1 text-xs text-black/45">{selectedRun.run.trigger || '--'} · {selectedRun.run.author || '--'} · {selectedRun.run.success_count || 0} {zh ? '成功' : 'success'} / {selectedRun.run.failed_count || 0} {zh ? '失败' : 'failed'} / {selectedRun.run.skipped_count || 0} {zh ? '跳过' : 'skipped'}</p>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 shrink-0">
                     {detailSummary.failed + detailSummary.unknown > 0 && (
                       <button type="button" disabled={retrying} onClick={() => void handleRetryFailed(selectedRun.run.id)} className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-amber-500 px-3 text-xs font-semibold text-white hover:bg-amber-600 disabled:opacity-50 cursor-pointer">
                         <RotateCcw size={13} className={retrying ? 'animate-spin' : ''} />{zh ? `重试失败 (${detailSummary.failed + detailSummary.unknown})` : `Retry failed (${detailSummary.failed + detailSummary.unknown})`}
                       </button>
                     )}
-                    <button title={zh ? '关闭' : 'Close'} onClick={closeBackupRunDetails} className="rounded-xl border border-black/10 p-2 text-black/55 hover:bg-black/[0.03] cursor-pointer"><X size={16} /></button>
+                    <button title={zh ? '关闭' : 'Close'} onClick={closeBackupRunDetails} className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl border border-black/10 p-2 text-black/55 hover:bg-black/[0.03] cursor-pointer"><X size={16} /></button>
                   </div>
                 </div>
-                <div className="flex-1 overflow-auto p-5">
+                <div className="flex-1 overflow-auto px-4 pt-4 pb-[calc(1.25rem+var(--safe-bottom))] sm:p-5">
                   <div className="mb-5 rounded-2xl border border-black/5 bg-[#f8fafc] p-4">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="mr-1 text-[10px] font-bold uppercase tracking-[0.14em] text-black/35">Site</span>
@@ -544,7 +573,7 @@ const ConfigBackupTab: React.FC<ConfigBackupTabProps> = ({ language, isTakingSna
                       <span className="rounded-full bg-amber-50 px-3 py-1.5 text-[10px] font-semibold text-amber-700" title={zh ? '需关注 = 失败 + 未知，不是额外的设备状态' : 'Attention = Failed + Unknown; it is not a separate device state'}>
                         {zh ? '需关注' : 'Attention'} {detailStatusCounts.abnormal} ({zh ? `失败${detailStatusCounts.failed} + 未知${detailStatusCounts.unknown}` : `failed ${detailStatusCounts.failed} + unknown ${detailStatusCounts.unknown}`})
                       </span>
-                      <div className="ml-auto flex min-w-[240px] flex-1 items-center gap-2 sm:max-w-[360px]">
+                      <div className="ml-auto flex w-full min-w-0 flex-1 items-center gap-2 sm:min-w-[240px] sm:max-w-[360px]">
                         <div className="flex flex-1 items-center gap-2 rounded-xl border border-black/10 bg-white px-3 py-2">
                           <Search size={14} className="text-black/30" />
                           <input value={detailSearch} onChange={(e) => setDetailSearch(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') applyDetailFilter({ search: detailSearch }); }} placeholder={zh ? '设备名称或 IP' : 'Device name or IP'} className="min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-black/30" />
@@ -562,6 +591,35 @@ const ConfigBackupTab: React.FC<ConfigBackupTabProps> = ({ language, isTakingSna
                     : selectedRun.devices.length === 0 ? <div className="py-12 text-center text-sm text-black/35">{selectedRun.total === 0 ? (zh ? '没有匹配的设备，请调整 Site、状态或搜索条件。' : 'No devices match the current Site, status, or search filters.') : (zh ? '暂无设备结果' : 'No device outcomes recorded.')}</div>
                     : (
                       <>
+                        {isMobile ? (
+                          <MobileCardList>
+                            {selectedRun.devices.map((d) => {
+                              const ok = d.status === 'success', failed = d.status === 'failed', skipped = d.status === 'skipped', unk = !ok && !failed && !skipped;
+                              return (
+                                <MobileCard
+                                  key={d.id}
+                                  onClick={() => void handleViewBackupDevice(d)}
+                                  title={d.hostname || '--'}
+                                  subtitle={`${d.site || (zh ? '未分配' : 'Unassigned')} · ${d.ip_address || '--'}`}
+                                  badge={<span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${ok ? 'bg-emerald-50 text-emerald-700' : failed ? 'bg-red-50 text-red-700' : unk ? 'bg-amber-50 text-amber-700' : 'bg-slate-100 text-slate-600'}`}>{ok ? <CheckCircle2 size={11} /> : <AlertTriangle size={11} />}{ok ? (zh ? '成功' : 'Success') : failed ? (zh ? '失败' : 'Failed') : skipped ? (zh ? '跳过' : 'Skipped') : (zh ? '未知' : 'Unknown')}</span>}
+                                  actions={
+                                    d.device_id ? (
+                                      <>
+                                        <ActionIconButton icon={Play} label={zh ? '立即备份' : 'Backup now'} variant="accent" disabled={backingUpDeviceId === d.device_id} onClick={() => void handleSingleBackup(d.device_id)} />
+                                        <ActionIconButton icon={GitCompare} label={zh ? '配置对比' : 'Compare'} onClick={() => { closeBackupRunDetails(); onNavigateToDiff(d.device_id!); }} />
+                                      </>
+                                    ) : undefined
+                                  }
+                                >
+                                  <MobileCardField label={zh ? '平台' : 'Platform'} value={d.platform || '--'} />
+                                  <MobileCardField label={zh ? '耗时' : 'Duration'} value={d.duration_ms != null ? `${d.duration_ms} ms` : '--'} />
+                                  {d.reason && <MobileCardField label={zh ? '原因' : 'Reason'} value={d.reason} />}
+                                  {d.detail && <p className="break-words text-[11px] leading-relaxed text-black/50">{d.detail}</p>}
+                                </MobileCard>
+                              );
+                            })}
+                          </MobileCardList>
+                        ) : (
                         <div className="overflow-x-auto rounded-2xl border border-black/5">
                           <DataTable className="min-w-full text-left" exportConfig={{ filename: 'config-backup-run-details', language: zh ? 'zh' : 'en', disabled: runDetailsLoading || selectedRun.total === 0, exportData: exportBackupRunDetails }}>
                             <thead><tr className="border-b border-black/5 bg-[#f8fafc] text-[10px] font-bold uppercase tracking-[0.14em] text-black/40">
@@ -598,6 +656,7 @@ const ConfigBackupTab: React.FC<ConfigBackupTabProps> = ({ language, isTakingSna
                             </tbody>
                           </DataTable>
                         </div>
+                        )}
                         <Pagination currentPage={selectedRun.page} totalItems={selectedRun.total} itemsPerPage={selectedRun.page_size} onItemsPerPageChange={(s) => applyDetailFilter({ page: 1, pageSize: s })} onPageChange={(p) => applyDetailFilter({ page: p })} language={language} />
                       </>
                     )}
@@ -609,19 +668,19 @@ const ConfigBackupTab: React.FC<ConfigBackupTabProps> = ({ language, isTakingSna
 
         <AnimatePresence>
           {viewSnapshot && (
-            <motion.div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.18 }} onMouseDown={(e) => { if (e.target === e.currentTarget) closeView(); }}>
-              <motion.div className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-3xl bg-white shadow-2xl" initial={{ y: 18, opacity: 0, scale: 0.98 }} animate={{ y: 0, opacity: 1, scale: 1 }} exit={{ y: 18, opacity: 0, scale: 0.98 }} transition={{ duration: 0.2 }}>
-                <div className="flex items-start justify-between gap-4 border-b border-black/5 px-6 py-5">
-                  <div>
+            <motion.div className="fixed inset-0 z-50 flex items-end justify-center bg-black/35 p-0 sm:items-center sm:p-4" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.18 }} onMouseDown={(e) => { if (e.target === e.currentTarget) closeView(); }}>
+              <motion.div className="flex max-h-[92dvh] w-full max-w-full flex-col overflow-hidden rounded-t-3xl bg-white shadow-2xl pb-[env(safe-area-inset-bottom,0px)] sm:max-h-[90vh] sm:max-w-4xl sm:rounded-3xl sm:pb-0" initial={{ y: 18, opacity: 0, scale: 0.98 }} animate={{ y: 0, opacity: 1, scale: 1 }} exit={{ y: 18, opacity: 0, scale: 0.98 }} transition={{ duration: 0.2 }}>
+                <div className="flex flex-wrap items-start justify-between gap-3 border-b border-black/5 px-4 py-3.5 sm:flex-nowrap sm:gap-4 sm:px-6 sm:py-5">
+                  <div className="min-w-0">
                     <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-black/35">{zh ? '配置查看' : 'Config View'}</p>
-                    <h3 className="mt-1 text-lg font-semibold text-[#164e63]">{viewSnapshot.hostname}<span className="ml-2 text-sm font-normal text-black/40">{viewSnapshot.ip_address}</span></h3>
+                    <h3 className="mt-1 break-words text-base sm:text-lg font-semibold text-[#164e63]">{viewSnapshot.hostname}<span className="ml-2 text-xs sm:text-sm font-normal text-black/40">{viewSnapshot.ip_address}</span></h3>
                     <p className="mt-1 text-xs text-black/40">{formatTime(viewSnapshot.timestamp)} · {formatSize(viewSnapshot.size)}</p>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0">
                     {viewContent && (
                       <div className="flex items-center gap-1.5 rounded-xl border border-black/10 bg-slate-50 px-2.5 h-8">
                         <Search size={12} className="text-black/35" />
-                        <input value={viewSearch} onChange={(e) => setViewSearch(e.target.value)} placeholder={zh ? '搜索配置关键词' : 'Filter lines'} className="w-36 bg-transparent text-xs outline-none placeholder:text-black/35" />
+                        <input value={viewSearch} onChange={(e) => setViewSearch(e.target.value)} placeholder={zh ? '搜索配置关键词' : 'Filter lines'} className="w-28 sm:w-36 bg-transparent text-xs outline-none placeholder:text-black/35" />
                         {matchedViewLines && <span className="text-[10px] font-mono text-black/40">{matchedViewLines.length}</span>}
                       </div>
                     )}

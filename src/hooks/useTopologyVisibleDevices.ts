@@ -3,6 +3,7 @@ import type { Device, TagDefinition } from '../types';
 import type { TagExpressionGroup, TagFilterConfig } from '../types/tagFilter';
 import { NETWORK_TOPOLOGY_ROLE_VALUES } from '../domain/topologyRoles';
 import { getTopologySiteKey } from '../utils/topologySiteOverview';
+import { LICENSE_CHANGED_EVENT } from './useSystem';
 
 interface UseTopologyVisibleDevicesParams {
   devices: Device[];
@@ -11,6 +12,8 @@ interface UseTopologyVisibleDevicesParams {
   topologyRoleFilter: string;
   topologySiteFilter: string;
   topologyTagFilter: TagFilterConfig;
+  enabled?: boolean;
+  isAuthenticated?: boolean;
 }
 
 export type TopologyDeviceStatusFilter = 'all' | 'online' | 'offline' | 'pending';
@@ -83,24 +86,53 @@ export const useTopologyVisibleDevices = ({
   topologyRoleFilter,
   topologySiteFilter,
   topologyTagFilter,
+  enabled = true,
+  isAuthenticated = true,
 }: UseTopologyVisibleDevicesParams) => {
   const [tagDefinitions, setTagDefinitions] = useState<TagDefinition[] | null>(null);
+  const authToken = typeof localStorage !== 'undefined' ? localStorage.getItem('netops_token') : null;
   useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const clearTags = () => setTagDefinitions(null);
+    window.addEventListener('netops:auth-expired', clearTags);
+    window.addEventListener(LICENSE_CHANGED_EVENT, clearTags);
+    return () => {
+      window.removeEventListener('netops:auth-expired', clearTags);
+      window.removeEventListener(LICENSE_CHANGED_EVENT, clearTags);
+    };
+  }, []);
+  useEffect(() => {
+    if (!enabled || !isAuthenticated || !authToken) {
+      setTagDefinitions(null);
+      return;
+    }
+    let active = true;
     const controller = new AbortController();
-    const token = localStorage.getItem('netops_token');
-    const headers: HeadersInit = token ? { Authorization: `Bearer ${token}` } : {};
-    fetch('/api/tags/definitions', { headers, signal: controller.signal })
-      .then(response => response.ok ? response.json() : Promise.reject(new Error('Failed to load tag definitions')))
-      .then(payload => {
-        const definitions = (Array.isArray(payload) ? payload : (payload.data ?? [])) as TagDefinition[];
-        setTagDefinitions(definitions.filter(tag => Number(tag.is_active ?? 1) !== 0));
+    setTagDefinitions(null);
+    fetch('/api/tags/definitions', {
+      headers: { Authorization: `Bearer ${authToken}` },
+      signal: controller.signal,
+    })
+      .then((response) => {
+        if (response.status === 401 || response.status === 403) {
+          throw new Error(`tag_definitions_${response.status}`);
+        }
+        return response.ok ? response.json() : Promise.reject(new Error('Failed to load tag definitions'));
       })
-      .catch(error => {
-        if (error instanceof DOMException && error.name === 'AbortError') return;
+      .then((payload) => {
+        if (!active || controller.signal.aborted) return;
+        const definitions = (Array.isArray(payload) ? payload : (payload.data ?? [])) as TagDefinition[];
+        setTagDefinitions(definitions.filter((tag) => Number(tag.is_active ?? 1) !== 0));
+      })
+      .catch((error) => {
+        if (!active || controller.signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) return;
         setTagDefinitions(null);
       });
-    return () => controller.abort();
-  }, []);
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [authToken, enabled, isAuthenticated]);
   const topologySiteOptions = useMemo(() => {
     const sites = new Map<string, string>();
     devices.forEach((device) => {

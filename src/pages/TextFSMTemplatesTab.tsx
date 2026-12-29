@@ -15,6 +15,8 @@ import {
   getEditorSelection, getPlatformFamilyOption, getVendorOption,
 } from './textfsmPlatformCatalog';
 import { TableActionCell, TableActionHeader } from '../components/ui/TableActionColumn';
+import { useIsMobile } from '../hooks/useIsMobile';
+import { MobileCard, MobileCardField, MobileCardList } from '../components/ui/MobileCardList';
 
 interface Template { filename: string; platform: string; command: string; source: 'builtin' | 'custom'; stem?: string; vendor?: string; platform_family?: string; version?: string; template_variant?: string; action_code?: string }
 interface ActionOption { action_code: string; name_zh: string; name_en: string; purpose?: string; command?: string | null; group_zh?: string; group_en?: string; available?: boolean }
@@ -73,6 +75,7 @@ const errMsg = (p: Record<string, any>, status: number, zh: boolean, fb: string)
 
 const TextFSMTemplatesTab: React.FC<{ t: (key: string) => string; language: string }> = ({ language }) => {
   const isZh = language === 'zh';
+  const isMobile = useIsMobile();
   const L = <T,>(a: T, b: T): T => (isZh ? a : b);
   const authHeaders = useMemo(() => sharedAuthHeaders(false), []);
   const [templates, setTemplates] = useState<Template[]>([]);
@@ -355,13 +358,13 @@ const TextFSMTemplatesTab: React.FC<{ t: (key: string) => string; language: stri
   return (
     <div className="flex-1 flex flex-col overflow-hidden min-h-0">
       <PageHero icon={FileCode} title={L('TextFSM 解析模板', 'TextFSM Parse Templates')} subtitle={L('管理设备 CLI 输出解析模板；内置模板可保存为自定义覆盖', 'Manage CLI output parsing templates; built-ins can be saved as custom overrides')} />
-      <div className="flex-1 flex flex-col overflow-hidden px-6 py-5 space-y-3 min-h-0">
+      <div className="flex-1 flex flex-col overflow-hidden px-3 sm:px-6 pt-3 pb-[calc(0.75rem+var(--safe-bottom))] sm:py-5 space-y-3 min-h-0">
         {toast && (
           <div className={`fixed top-20 right-6 z-50 flex items-center gap-2 px-4 py-2.5 rounded-xl shadow-lg border ${toast.type === 'success' ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-red-50 border-red-200 text-red-800'}`}>
             {toast.type === 'success' ? <CheckCircle2 size={16} /> : <AlertCircle size={16} />}<span className="text-sm font-medium">{toast.text}</span>
           </div>
         )}
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => setActiveView('templates')}
@@ -392,7 +395,7 @@ const TextFSMTemplatesTab: React.FC<{ t: (key: string) => string; language: stri
         {activeView === 'templates' ? (
         <>
         <ListToolbar className="py-1" leadingAction={perms.can_create ? <ActionButton icon={Plus} variant="primary" size="md" onClick={openNewEditor}>{L('新建', 'New')}</ActionButton> : null}>
-          <div className="relative min-w-[220px] max-w-md flex-1">
+          <div className="relative min-w-0 w-full sm:min-w-[220px] sm:max-w-md flex-1">
             <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-black/30" />
             <input type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder={L('搜索模板名称或命令...', 'Search filename or command...')} className="w-full pl-9 pr-3 py-2 rounded-lg bg-white border border-black/10 text-xs focus:outline-none focus:border-[#2563eb]" />
           </div>
@@ -415,6 +418,40 @@ const TextFSMTemplatesTab: React.FC<{ t: (key: string) => string; language: stri
         </ListToolbar>
         <div className={`${alertPanelClass} flex-1 min-h-0 flex flex-col overflow-hidden`}>
           <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar">
+            {isMobile ? (
+              <div className="p-3">
+                {loading && <div className="text-center py-10 text-black/30"><Loader2 size={20} className="animate-spin inline-block" /></div>}
+                {!loading && listError && <div role="alert" className="text-center py-4 text-sm text-red-600">{listError}</div>}
+                {!loading && !listError && templates.length === 0 && <div className="text-center py-10 text-sm text-black/30">{L('没有匹配的模板', 'No templates found')}</div>}
+                {!loading && !listError && templates.length > 0 && (
+                  <MobileCardList>
+                    {templates.map((tpl) => {
+                      const m = getMeta(tpl);
+                      const hasActions = perms.can_edit || (tpl.source === 'custom' && perms.can_delete);
+                      return (
+                        <MobileCard
+                          key={tpl.filename}
+                          title={<span className="font-mono text-xs break-all">{tpl.filename}</span>}
+                          subtitle={`${isZh ? m.vendor.label : m.vendor.labelEn} · ${isZh ? m.family.label : m.family.labelEn}`}
+                          badge={<span className={`nx-micro-text px-2 py-0.5 rounded-full font-bold ${tpl.source === 'custom' ? 'bg-amber-100 text-amber-700' : 'bg-cyan-100 text-cyan-700'}`}>{tpl.source === 'custom' ? L('自定义', 'Custom') : L('内置', 'Built-in')}</span>}
+                          actions={hasActions ? (
+                            <ActionIconGroup label={L('模板操作', 'Template actions')}>
+                              {perms.can_edit && <ActionIconButton icon={Pencil} label={tpl.source === 'builtin' ? L('编辑并创建自定义覆盖', 'Edit and create a custom override') : L('编辑', 'Edit')} onClick={() => void openEditor(tpl)} />}
+                              {tpl.source === 'custom' && perms.can_delete && <ActionIconButton icon={Trash2} label={L('删除', 'Delete')} variant="danger" onClick={() => setConfirmDelete(tpl)} />}
+                            </ActionIconGroup>
+                          ) : undefined}
+                        >
+                          <MobileCardField label={L('平台标识', 'Platform')} value={<span className="font-mono">{tpl.platform || '—'}</span>} />
+                          <MobileCardField label={L('版本', 'Version')} value={isZh ? m.version.label : m.version.labelEn} />
+                          <MobileCardField label={L('命令', 'Command')} value={<span className="font-mono break-all">{tpl.command || '—'}</span>} />
+                          <MobileCardField label={L('动作代码', 'Action Code')} value={tpl.action_code ? <span className="inline-flex rounded bg-violet-50 px-1.5 py-0.5 font-mono text-violet-700">{tpl.action_code}</span> : '—'} />
+                        </MobileCard>
+                      );
+                    })}
+                  </MobileCardList>
+                )}
+              </div>
+            ) : (
             <DataTable unstyled exportConfig={{ filename: 'textfsm-templates', language: isZh ? 'zh' : 'en', disabled: loading || templates.length === 0, exportData: exportTemplates }} className="nx-data-table table-fixed" style={{ minWidth: 1440 }}>
               <colgroup><col className="w-[26%]" /><col className="w-[7%]" /><col className="w-[9%]" /><col className="w-[10%]" /><col className="w-[7%]" /><col className="w-[16%]" /><col className="w-[11%]" /><col className="w-[6%]" /><col className="w-28" /></colgroup>
               <thead className="sticky top-0 z-10 border-b border-black/5">
@@ -453,6 +490,7 @@ const TextFSMTemplatesTab: React.FC<{ t: (key: string) => string; language: stri
                 })}
               </tbody>
             </DataTable>
+            )}
           </div>
           <div className="flex-shrink-0"><Pagination currentPage={page} totalItems={total} itemsPerPage={pageSize} onPageChange={setPage} onItemsPerPageChange={(sz) => { setPageSize(sz); setPage(1); }} language={language} alwaysVisible /></div>
         </div>
@@ -467,6 +505,48 @@ const TextFSMTemplatesTab: React.FC<{ t: (key: string) => string; language: stri
             <ActionIconButton icon={RefreshCw} label={L('刷新缺口榜', 'Refresh gaps')} iconClassName={gapsLoading ? 'animate-spin' : undefined} size="md" variant="accent" onClick={() => void fetchParseGaps()} />
           </div>
           <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar">
+            {isMobile ? (
+              <div className="p-3">
+                {gapsLoading && <div className="text-center py-10 text-black/30"><Loader2 size={20} className="animate-spin inline-block" /></div>}
+                {!gapsLoading && gapsError && <div role="alert" className="text-center py-4 text-sm text-red-600">{gapsError}</div>}
+                {!gapsLoading && !gapsError && parseGaps.length === 0 && (
+                  <div className="text-center py-10 text-sm text-black/40">{L('近 30 天暂无未解析模板缺口记录', 'No parse gaps recorded in the last 30 days')}</div>
+                )}
+                {!gapsLoading && !gapsError && parseGaps.length > 0 && (
+                  <MobileCardList>
+                    {parseGaps.map((gap) => {
+                      const key = `${gap.platform_code}:${gap.action_code}:${gap.command}`;
+                      return (
+                        <MobileCard
+                          key={key}
+                          title={isZh ? gap.action_name_zh : gap.action_name_en}
+                          subtitle={<span className="font-mono">{gap.parser_platform || gap.platform_code} · {gap.action_code}</span>}
+                          badge={<span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-800">{gap.gap_count}</span>}
+                          actions={perms.can_create ? (
+                            <button
+                              type="button"
+                              disabled={loadingGapKey === key}
+                              onClick={() => void openGapRemediation(gap)}
+                              className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                            >
+                              {loadingGapKey === key ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />}
+                              {L('智能补模板', 'Remediate')}
+                            </button>
+                          ) : undefined}
+                        >
+                          <MobileCardField label={L('命令', 'Command')} value={<span className="font-mono break-all">{gap.command || '—'}</span>} />
+                          <MobileCardField label={L('受影响设备', 'Devices')} value={gap.affected_device_count} />
+                          <MobileCardField label={L('真实样本', 'Sample')} value={gap.has_sample_output ? <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">{L('已脱敏就绪', 'Ready')}</span> : <span className="text-slate-400">{L('无样本', 'None')}</span>} />
+                          {gap.required_fields.length > 0 && (
+                            <MobileCardField label={L('契约必填字段', 'Required Fields')} value={gap.required_fields.join(', ')} />
+                          )}
+                        </MobileCard>
+                      );
+                    })}
+                  </MobileCardList>
+                )}
+              </div>
+            ) : (
             <table className="nx-data-table w-full text-left text-xs">
               <thead className="sticky top-0 z-10 border-b border-black/5 bg-slate-50/90">
                 <tr>
@@ -528,6 +608,7 @@ const TextFSMTemplatesTab: React.FC<{ t: (key: string) => string; language: stri
                 })}
               </tbody>
             </table>
+            )}
           </div>
         </div>
         )}
@@ -574,7 +655,7 @@ const TextFSMTemplatesTab: React.FC<{ t: (key: string) => string; language: stri
                 <textarea value={sampleOutput} onChange={(e) => { invalidateTest(); setSampleOutput(e.target.value); }} placeholder={L('粘贴设备真实 CLI 输出...', 'Paste real CLI output from device...')} className="flex-1 min-h-[140px] font-mono text-[11px] leading-5 p-3 rounded-lg border border-black/10 bg-white focus:outline-none focus:border-[#2563eb]" spellCheck={false} />
               </div>
               {perms.can_test && (
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <button type="button" onClick={() => void handleTest()} disabled={testing || generating} className="flex-1 flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-semibold disabled:opacity-50">
                     {testing ? <Loader2 size={13} className="animate-spin" /> : <PlayCircle size={13} />}{L('测试解析', 'Test Parse')}
                   </button>

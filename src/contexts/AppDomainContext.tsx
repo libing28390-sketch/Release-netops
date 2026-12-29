@@ -29,8 +29,9 @@ interface CoreAppContextValue {
   users: UserType[];
   // devices
   devices: Device[];
-  fetchDevicesData: () => Promise<void>;
+  fetchDevicesData: (assetType?: string, options?: { force?: boolean }) => Promise<void>;
   devicesLastUpdatedAt: number;
+  devicesError?: string | null;
   // Internet outbound health
   outboundHealth: OutboundHealthResponse | null;
   outboundLoading: boolean;

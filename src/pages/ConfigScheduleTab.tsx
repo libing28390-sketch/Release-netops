@@ -10,6 +10,8 @@ import type { ConfigSnapshot, Device } from '../types';
 import Pagination from '../components/Pagination';
 import PageHero from '../components/PageHero';
 import { DataTable } from '../components/DataTable';
+import { MobileCard, MobileCardField, MobileCardList } from '../components/ui/MobileCardList';
+import { useIsMobile } from '../hooks/useIsMobile';
 import BackupPolicyManager from './ConfigSchedule/BackupPolicyManager';
 import { authHeaders } from '../api/http';
 import { describeCron } from './ScheduledJobs/helpers';
@@ -127,6 +129,7 @@ const ConfigScheduleTab: React.FC<ConfigScheduleTabProps> = ({
   onRetentionDaysChange, onRetentionMaxPerDeviceChange, onSaveSchedule, onRunBackupNow, showToast,
 }) => {
   const zh = language === 'zh';
+  const isMobile = useIsMobile();
   const onlineCount = devices.filter(d => d.status === 'online').length;
   const cronParts = scheduleCron.split(/\s+/);
   const cronFields = [cronParts[0] ?? '0', cronParts[1] ?? '*', cronParts[2] ?? '*', cronParts[3] ?? '*', cronParts[4] ?? '*'];
@@ -240,16 +243,16 @@ const ConfigScheduleTab: React.FC<ConfigScheduleTabProps> = ({
   return (
     <div className="flex flex-col h-full overflow-hidden">
       {/* ── Sleek Compact Header (~42px) ── */}
-      <div className="flex h-11 items-center justify-between border-b border-slate-200 bg-white px-4 shrink-0">
-        <div className="flex items-center gap-2">
-          <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-cyan-50 text-cyan-700"> <CalendarClock size={14} /> </div>
-          <span className="font-sans text-xs font-black text-[#123b50]">{zh ? '备份计划与策略' : 'Backup Schedule'}</span>
+      <div className="flex min-h-11 flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-2 shrink-0 sm:h-11 sm:flex-nowrap sm:px-4 sm:py-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-cyan-50 text-cyan-700"> <CalendarClock size={14} /> </div>
+          <span className="truncate font-sans text-xs font-black text-[#123b50]">{zh ? '备份计划与策略' : 'Backup Schedule'}</span>
           <span className="text-[11px] text-slate-400 hidden sm:inline">{zh ? '管理定时备份与数据保留' : 'Automation & Retention'}</span>
         </div>
-        <div className="flex items-center gap-3">
-          <div className="flex items-center gap-2 rounded-full bg-slate-900 px-3 py-1 text-white shadow-xs">
-            <span className={`h-1.5 w-1.5 rounded-full ${scheduleEnabled ? 'bg-emerald-400 animate-pulse' : 'bg-slate-400'}`} />
-            <span className="font-mono text-[10px] font-bold text-slate-300">{zh ? '调度' : 'STATUS'}:</span>
+        <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+          <div className="flex items-center gap-1.5 sm:gap-2 rounded-full bg-slate-900 px-2.5 sm:px-3 py-1 text-white shadow-xs">
+            <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${scheduleEnabled ? 'bg-emerald-400 animate-pulse' : 'bg-slate-400'}`} />
+            <span className="hidden sm:inline font-mono text-[10px] font-bold text-slate-300">{zh ? '调度' : 'STATUS'}:</span>
             <span className="font-sans text-[10px] font-bold text-emerald-400">{scheduleEnabled ? (zh ? '运行中' : 'Active') : (zh ? '已停用' : 'Idle')}</span>
             <div className="h-3 w-px bg-white/20" />
             <span className="font-mono text-[10px] text-slate-400">{zh ? '下次' : 'Next'}:</span>
@@ -258,7 +261,7 @@ const ConfigScheduleTab: React.FC<ConfigScheduleTabProps> = ({
           <button
             onClick={() => void handleRunBackup()}
             disabled={isTakingSnapshot}
-            className="inline-flex h-7 items-center gap-1.5 rounded-lg bg-cyan-600 px-3 text-xs font-bold text-white shadow-xs hover:bg-cyan-700 active:scale-95 disabled:opacity-50 transition-all"
+            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-cyan-600 px-3 text-xs font-bold text-white shadow-xs hover:bg-cyan-700 active:scale-95 disabled:opacity-50 transition-all sm:h-7 sm:min-h-0"
           >
             {isTakingSnapshot ? <RefreshCw size={12} className="animate-spin" /> : <Play size={12} className="fill-current" />}
             {zh ? '立即备份' : 'Run Backup'}
@@ -335,9 +338,9 @@ const ConfigScheduleTab: React.FC<ConfigScheduleTabProps> = ({
           </div>
         </div>
         {/* ── Main 8:4 Balanced Grid ── */}
-        <div className="grid grid-cols-12 gap-2.5 items-stretch">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5 items-stretch">
           {/* Left Column: Trend/Schedule + Recent Backups (8 cols) */}
-          <div className="col-span-12 lg:col-span-8 flex flex-col gap-2.5">
+          <div className="lg:col-span-8 flex flex-col gap-2.5">
             {/* Middle Row: Trend chart & upcoming tasks */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
               <div className="rounded-xl border border-slate-200 bg-white p-3 shadow-xs">
@@ -416,6 +419,31 @@ const ConfigScheduleTab: React.FC<ConfigScheduleTabProps> = ({
                 </h3>
                 <span className="text-[9px] font-bold text-slate-400 uppercase">{zh ? '实时更新' : 'LIVE'}</span>
               </div>
+              {isMobile ? (
+                <div className="p-2.5 flex-1">
+                  {backupStats?.recent_backups?.length ? (
+                    <MobileCardList>
+                      {backupStats.recent_backups.map((bk) => (
+                        <MobileCard
+                          key={bk.id}
+                          title={bk.hostname}
+                          subtitle={<span className="font-mono">{new Date(bk.timestamp).toLocaleString(zh ? 'zh-CN' : 'en-US', { hour12: false })}</span>}
+                          badge={
+                            <span className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold ${bk.trigger === 'scheduled' ? 'bg-cyan-50 text-cyan-700' : 'bg-violet-50 text-violet-700'}`}>
+                              {bk.trigger === 'scheduled' ? (zh ? '定时' : 'Sched') : (zh ? '手动' : 'Manual')}
+                            </span>
+                          }
+                        >
+                          <MobileCardField label={zh ? '厂商' : 'Vendor'} value={bk.vendor || '--'} />
+                          <MobileCardField label={zh ? '大小' : 'Size'} value={<span className="font-mono">{fmtSize(bk.size)}</span>} />
+                        </MobileCard>
+                      ))}
+                    </MobileCardList>
+                  ) : (
+                    <p className="py-6 text-center text-xs text-slate-400">{zh ? '暂无记录' : 'No records'}</p>
+                  )}
+                </div>
+              ) : (
               <div className="overflow-x-auto flex-1">
                 <DataTable className="text-left" exportConfig={{ filename: 'config-schedule-recent-backups', language: zh ? 'zh' : 'en', disabled: !backupStats?.recent_backups?.length, exportData: exportRecentBackups }}>
                   <thead>
@@ -451,10 +479,11 @@ const ConfigScheduleTab: React.FC<ConfigScheduleTabProps> = ({
                   </tbody>
                 </DataTable>
               </div>
+              )}
             </div>
           </div>
           {/* Right Column: Settings Panel (4 cols) Stretched to exactly match left column */}
-          <div className="col-span-12 lg:col-span-4 flex flex-col">
+          <div className="lg:col-span-4 flex flex-col">
             <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-xs flex-1 flex flex-col justify-between">
               <div className="space-y-2.5">
                 <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">

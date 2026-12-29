@@ -12,6 +12,9 @@ import { CrudModal } from '../components/ui/CrudModal';
 import { IconInputField } from '../components/ui/IconInputField';
 import { TableExportMenu } from '../components/ui/TableExportMenu';
 import { VirtualDataTable, type VirtualColumnDef } from '../components/ui/VirtualDataTable';
+import { MobileCard, MobileCardField, MobileCardList } from '../components/ui/MobileCardList';
+import Pagination from '../components/Pagination';
+import { useIsMobile } from '../hooks/useIsMobile';
 import { DevicePanoramaPanel } from '../components/ipam/DevicePanoramaPanel';
 import { authHeaders } from '../api/http';
 import { formatMacAddress } from '../utils/resourceFormatters';
@@ -199,7 +202,7 @@ const ContextCard: React.FC<{ title: string; icon: React.ComponentType<any>; fie
 const HistoricalLastSeenBox: React.FC<{ data: HistoricalLastSeen; zh: boolean }> = ({ data, zh }) => (
   <div className="mt-3 rounded-xl border border-amber-300/60 dark:border-amber-500/30 bg-white/80 dark:bg-black/20 px-3.5 py-2.5 text-xs">
     <p className="font-semibold text-amber-800 dark:text-amber-300">{zh ? '历史最后观测位置（当前未确认）' : 'Last observed location (not confirmed current)'}</p>
-    <p className="mt-1 font-mono text-black/75 dark:text-white/80">{data.device} : {data.port || '-'}{data.vlan ? ` (VLAN ${data.vlan})` : ''}{data.mac ? ` · MAC ${data.mac}` : ''}</p>
+    <p className="mt-1 break-all font-mono text-black/75 dark:text-white/80">{data.device} : {data.port || '-'}{data.vlan ? ` (VLAN ${data.vlan})` : ''}{data.mac ? ` · MAC ${data.mac}` : ''}</p>
     <p className="mt-0.5 text-[11px] text-black/50 dark:text-white/50">{zh ? '最后观测时间' : 'Last observed'}: {formatExactTime(data.last_seen, zh)}</p>
   </div>
 );
@@ -262,6 +265,7 @@ const apiJson = async (url: string, init?: RequestInit) => {
 };
 
 const IPLocatorPage: React.FC<IPLocatorPageProps> = ({ language, mode }) => {
+  const isMobile = useIsMobile();
   const zh = language === 'zh';
   const token = localStorage.getItem('netops_token') || '';
   const [searchParams] = useSearchParams();
@@ -806,7 +810,7 @@ const IPLocatorPage: React.FC<IPLocatorPageProps> = ({ language, mode }) => {
       <PageHero icon={heroMeta[0]} title={heroMeta[1]} subtitle={heroMeta[2]} />
       <div className={`flex-1 min-h-0 px-4 py-4 sm:px-6 sm:py-5 space-y-5 ${activeTab === 'arp-table' ? 'flex flex-col overflow-hidden' : 'overflow-auto'}`}>
         {mode !== 'diagnose-only' && mode !== 'nsot-only' && (
-          <div role="group" aria-label={zh ? 'IP 定位工具视图' : 'IP locator views'} className="flex w-fit max-w-full flex-wrap gap-1 bg-black/[0.03] dark:bg-white/[0.04] rounded-xl p-1">
+          <div role="group" aria-label={zh ? 'IP 定位工具视图' : 'IP locator views'} className="flex w-full sm:w-fit max-w-full flex-wrap gap-1 bg-black/[0.03] dark:bg-white/[0.04] rounded-xl p-1">
             {[
               ...(mode !== 'toolbox' ? [{ id: 'diagnose' as TabMode, icon: ShieldAlert, iconCls: 'text-rose-500', label: zh ? 'NPA 智能路径诊断' : 'NPA Path Diagnostics' }] : []),
               { id: 'locate' as TabMode, icon: MapPin, label: zh ? 'IP 定位' : 'IP Locate' },
@@ -816,7 +820,7 @@ const IPLocatorPage: React.FC<IPLocatorPageProps> = ({ language, mode }) => {
             ].map((tab) => {
               const Icon = tab.icon;
               return (
-                <button key={tab.id} type="button" aria-pressed={activeTab === tab.id} onClick={() => setActiveTab(tab.id)} className={`min-h-10 px-3 sm:px-4 py-2 rounded-lg text-xs sm:text-sm font-medium transition-all flex items-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-accent)] ${activeTab === tab.id ? 'bg-white dark:bg-white/[0.08] text-[#164e63] dark:text-[var(--app-text)] shadow-sm' : 'text-black/40 dark:text-white/40 hover:text-black/60'}`}>
+                <button key={tab.id} type="button" aria-pressed={activeTab === tab.id} onClick={() => setActiveTab(tab.id)} className={`min-h-[44px] sm:min-h-10 px-3 sm:px-4 py-2 rounded-lg text-xs sm:text-sm font-medium transition-all flex items-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-accent)] ${activeTab === tab.id ? 'bg-white dark:bg-white/[0.08] text-[#164e63] dark:text-[var(--app-text)] shadow-sm' : 'text-black/40 dark:text-white/40 hover:text-black/60'}`}>
                   <Icon size={14} className={tab.iconCls} />{tab.label}
                   {tab.badge !== undefined && <span className={`text-[10px] rounded-full px-1.5 py-0.5 font-mono ${tab.badgeCls}`}>{tab.badge}</span>}
                 </button>
@@ -921,27 +925,27 @@ const IPLocatorPage: React.FC<IPLocatorPageProps> = ({ language, mode }) => {
                         {result.errors?.map((e, i) => <p key={i} className="mt-1">{e}</p>)}
                       </div>
                     )}
-                    <div className="px-5 py-5">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <div className="flex items-center gap-2.5 bg-white rounded-xl px-4 py-3 border border-black/8 shadow-sm"><Monitor size={16} className="text-violet-500" /><div><p className="text-[10px] text-black/40 font-medium uppercase">IP</p><p className="text-base font-bold text-[#164e63] font-mono">{result.target_ip}</p></div></div>
-                        <ArrowRight size={16} className="text-black/20 mx-1 flex-shrink-0" />
-                        <div className="flex items-center gap-2.5 bg-white rounded-xl px-4 py-3 border border-black/8 shadow-sm">
-                          <Cable size={16} className="text-amber-500" />
-                          <div>
+                    <div className="px-4 py-4 sm:px-5 sm:py-5">
+                      <div className="flex flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:flex-wrap sm:gap-1.5">
+                        <div className="flex min-w-0 items-center gap-2.5 bg-white rounded-xl px-3.5 py-3 border border-black/8 shadow-sm sm:px-4"><Monitor size={16} className="shrink-0 text-violet-500" /><div className="min-w-0"><p className="text-[10px] text-black/40 font-medium uppercase">IP</p><p className="break-all text-base font-bold text-[#164e63] font-mono">{result.target_ip}</p></div></div>
+                        <ArrowRight size={16} className="hidden text-black/20 mx-1 flex-shrink-0 sm:block" />
+                        <div className="flex min-w-0 items-center gap-2.5 bg-white rounded-xl px-3.5 py-3 border border-black/8 shadow-sm sm:px-4">
+                          <Cable size={16} className="shrink-0 text-amber-500" />
+                          <div className="min-w-0">
                             <p className="text-[10px] text-black/40 font-medium uppercase">MAC</p>
-                            <p className="text-base font-bold text-[#164e63] font-mono">{formatMacAddress(result.mac_display)}</p>
-                            {result.arp_source && <p className="text-[10px] text-black/35 mt-0.5">via {result.arp_source.device} ({result.arp_source.interface})</p>}
+                            <p className="break-all text-base font-bold text-[#164e63] font-mono">{formatMacAddress(result.mac_display)}</p>
+                            {result.arp_source && <p className="break-all text-[10px] text-black/35 mt-0.5">via {result.arp_source.device} ({result.arp_source.interface})</p>}
                           </div>
                         </div>
-                        <ArrowRight size={16} className="text-black/20 mx-1 flex-shrink-0" />
+                        <ArrowRight size={16} className="hidden text-black/20 mx-1 flex-shrink-0 sm:block" />
                         {accessLocations.map((loc, i) => (
                           <React.Fragment key={i}>
-                            {i > 0 && <span className="text-xs text-black/30 mx-1">/</span>}
-                            <div className="flex items-center gap-2.5 bg-white rounded-xl px-4 py-3 border border-[#06b6d4]/30 shadow-sm ring-1 ring-[#06b6d4]/10">
-                              <Server size={16} className="text-[#0891b2]" />
-                              <div>
+                            {i > 0 && <span className="hidden text-xs text-black/30 mx-1 sm:inline">/</span>}
+                            <div className="flex min-w-0 items-center gap-2.5 bg-white rounded-xl px-3.5 py-3 border border-[#06b6d4]/30 shadow-sm ring-1 ring-[#06b6d4]/10 sm:px-4">
+                              <Server size={16} className="shrink-0 text-[#0891b2]" />
+                              <div className="min-w-0">
                                 <p className="text-[10px] text-black/40 font-medium uppercase">{loc.type === 'ARP_DIRECT' ? (zh ? 'ARP 来源设备:接口' : 'ARP Source:Interface') : (zh ? '交换机:端口' : 'Switch:Port')}</p>
-                                <p className="text-base font-bold text-[#164e63] font-mono">{loc.switch_name}<span className="text-[#0891b2] mx-1">:</span><span className="text-[#0891b2]">{loc.port}</span></p>
+                                <p className="break-all text-base font-bold text-[#164e63] font-mono">{loc.switch_name}<span className="text-[#0891b2] mx-1">:</span><span className="text-[#0891b2]">{loc.port}</span></p>
                                 <div className="flex items-center gap-2 mt-1">
                                   {loc.vlan && <span className="text-[10px] bg-cyan-50 text-cyan-700 rounded px-1.5 py-0.5 font-medium">VLAN {loc.vlan}</span>}
                                   {loc.type === 'ARP_DIRECT' ? <span className="text-[10px] bg-amber-50 text-amber-700 rounded px-1.5 py-0.5 font-medium">{zh ? '直连/网关' : 'Direct/Gateway'}</span> : loc.type && <span className="text-[10px] text-black/35">{formatLocationType(loc.type, zh)}</span>}
@@ -1128,13 +1132,13 @@ const IPLocatorPage: React.FC<IPLocatorPageProps> = ({ language, mode }) => {
 
         {activeTab === 'probe' && (
           <>
-            <div className="bg-white rounded-2xl border border-black/5 shadow-sm p-5 space-y-4">
-              <div className="flex items-center gap-3">
-                <div className="relative flex-1 max-w-lg">
+            <div className="bg-white rounded-2xl border border-black/5 shadow-sm p-4 sm:p-5 space-y-4">
+              <div className="flex flex-col items-stretch gap-3 sm:flex-row sm:items-center">
+                <div className="relative w-full min-w-0 sm:flex-1 sm:max-w-lg">
                   <Activity size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#0891b2]" />
                   <input type="text" value={probeIp} onChange={(e) => { clearProbeResult(); setProbeIp(e.target.value); }} onKeyDown={(e) => { if (e.key === 'Enter' && !probeLoading) doProbe(); }} placeholder={zh ? '输入目标 IP，如 10.1.1.1 或 192.168.1.1' : 'Target IP, e.g. 10.1.1.1'} className="w-full pl-10 pr-4 py-3 rounded-xl border border-black/10 text-sm bg-white focus:ring-2 focus:ring-[#06b6d4]/30 outline-none" />
                 </div>
-                <button type="button" onClick={doProbe} disabled={probeLoading || !probeIp.trim()} className="px-6 py-3 rounded-xl bg-[#0891b2] text-white text-sm font-semibold hover:bg-[#0e7490] disabled:opacity-40 flex items-center gap-2 shadow-sm">
+                <button type="button" onClick={doProbe} disabled={probeLoading || !probeIp.trim()} className="min-h-11 w-full sm:w-auto px-6 py-3 rounded-xl bg-[#0891b2] text-white text-sm font-semibold hover:bg-[#0e7490] disabled:opacity-40 flex items-center justify-center gap-2 shadow-sm">
                   {probeLoading ? <Loader2 size={15} className="animate-spin" /> : <Zap size={15} />}{zh ? '探测' : 'Probe'}
                 </button>
               </div>
@@ -1229,17 +1233,54 @@ const IPLocatorPage: React.FC<IPLocatorPageProps> = ({ language, mode }) => {
               )}
               {arpSweepStatus && <div className={`mt-3 rounded-xl border px-3.5 py-2.5 text-xs flex items-start gap-2 ${arpSweepStatus.kind === 'success' ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-amber-200 bg-amber-50 text-amber-700'}`}>{arpSweepStatus.kind === 'success' ? <CheckCircle2 size={14} className="mt-0.5" /> : <AlertCircle size={14} className="mt-0.5" />}<span>{arpSweepStatus.message}</span></div>}
             </div>
-            <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-              <VirtualDataTable className="min-h-0 flex-1" rows={filteredArpEntries.slice((arpPage - 1) * arpPageSize, arpPage * arpPageSize)} columns={arpColumns} getRowKey={(e) => `${e.ip}-${e.mac}-${e.device}`} loading={arpLoading} error={arpError || null} onRetry={() => void fetchArpTable()} language={language} emptyTitle={arpFilter ? (zh ? `未找到匹配 "${arpFilter}" 的记录` : `No entries matching "${arpFilter}"`) : (zh ? '暂无 ARP 数据。点击「立即采集」从在线设备获取 ARP 表。' : 'No ARP data. Click "Sweep Now" to collect from online devices.')} onRowClick={(e) => { setIp(e.ip); setActiveTab('locate'); }} pagination={{ currentPage: arpPage, totalItems: filteredArpEntries.length, itemsPerPage: arpPageSize, onPageChange: setArpPage, onItemsPerPageChange: (v) => { setArpPage(1); setArpPageSize(v); }, alwaysVisible: true }} />
+            <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-hidden">
+              {isMobile ? (
+                <>
+                  <div className="min-h-0 flex-1 overflow-y-auto pr-0.5">
+                    {arpLoading && filteredArpEntries.length === 0 ? (
+                      <div className="flex min-h-[160px] items-center justify-center rounded-xl border border-black/5 bg-white text-xs text-black/50">{zh ? '加载中...' : 'Loading...'}</div>
+                    ) : arpError ? (
+                      <div role="alert" className="flex min-h-[160px] flex-col items-center justify-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 text-center text-xs text-rose-700">
+                        <span>{arpError}</span>
+                        <button type="button" onClick={() => void fetchArpTable()} className="rounded-lg bg-white px-3 py-1.5 font-semibold text-rose-700">{zh ? '重试' : 'Retry'}</button>
+                      </div>
+                    ) : filteredArpEntries.length === 0 ? (
+                      <div className="flex min-h-[160px] items-center justify-center rounded-xl border border-black/5 bg-white px-4 text-center text-xs text-black/50">{arpFilter ? (zh ? `未找到匹配 "${arpFilter}" 的记录` : `No entries matching "${arpFilter}"`) : (zh ? '暂无 ARP 数据。点击「立即采集」从在线设备获取 ARP 表。' : 'No ARP data. Click "Sweep Now" to collect from online devices.')}</div>
+                    ) : (
+                      <MobileCardList>
+                        {filteredArpEntries.slice((arpPage - 1) * arpPageSize, arpPage * arpPageSize).map((e) => (
+                          <MobileCard
+                            key={`${e.ip}-${e.mac}-${e.device}`}
+                            title={<span className="break-all font-mono text-[#164e63]">{e.ip}</span>}
+                            subtitle={<span className="break-all font-mono">{formatMacAddress(e.mac)}</span>}
+                            badge={e.vlan ? <span className="rounded bg-cyan-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-cyan-700">VLAN {e.vlan}</span> : undefined}
+                            onClick={() => { setIp(e.ip); setActiveTab('locate'); }}
+                          >
+                            <MobileCardField label={zh ? '来源设备' : 'Device'} value={e.device || '-'} />
+                            {e.interface && <MobileCardField label={zh ? '接口' : 'Interface'} value={<span className="break-all font-mono">{e.interface}</span>} />}
+                            {e.vendor && <MobileCardField label={zh ? '厂商' : 'Vendor'} value={e.vendor} />}
+                            <MobileCardField label={zh ? '采集时间' : 'Collected'} value={formatRelTime(e.cached_at, zh)} />
+                          </MobileCard>
+                        ))}
+                      </MobileCardList>
+                    )}
+                  </div>
+                  <div className="shrink-0 rounded-xl border border-black/5 bg-white px-2 py-1.5">
+                    <Pagination currentPage={arpPage} totalItems={filteredArpEntries.length} itemsPerPage={arpPageSize} onPageChange={setArpPage} onItemsPerPageChange={(v) => { setArpPage(1); setArpPageSize(v); }} language={language} alwaysVisible />
+                  </div>
+                </>
+              ) : (
+                <VirtualDataTable className="min-h-0 flex-1" rows={filteredArpEntries.slice((arpPage - 1) * arpPageSize, arpPage * arpPageSize)} columns={arpColumns} getRowKey={(e) => `${e.ip}-${e.mac}-${e.device}`} loading={arpLoading} error={arpError || null} onRetry={() => void fetchArpTable()} language={language} emptyTitle={arpFilter ? (zh ? `未找到匹配 "${arpFilter}" 的记录` : `No entries matching "${arpFilter}"`) : (zh ? '暂无 ARP 数据。点击「立即采集」从在线设备获取 ARP 表。' : 'No ARP data. Click "Sweep Now" to collect from online devices.')} onRowClick={(e) => { setIp(e.ip); setActiveTab('locate'); }} pagination={{ currentPage: arpPage, totalItems: filteredArpEntries.length, itemsPerPage: arpPageSize, onPageChange: setArpPage, onItemsPerPageChange: (v) => { setArpPage(1); setArpPageSize(v); }, alwaysVisible: true }} />
+              )}
             </div>
           </div>
         )}
 
         {activeTab === 'mac-changes' && (
           <>
-            <div className="bg-white rounded-2xl border border-black/5 shadow-sm p-5">
+            <div className="bg-white rounded-2xl border border-black/5 shadow-sm p-4 sm:p-5">
               <div className="flex items-center gap-3 flex-wrap">
-                <div className="relative flex-1 min-w-[200px]">
+                <div className="relative w-full min-w-0 flex-1 sm:min-w-[200px]">
                   <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-black/30" />
                   <input type="text" value={macFilter} onChange={(e) => { setMacFilter(e.target.value); setMacPage(1); }} placeholder={zh ? '搜索 IP / MAC / 厂商 / 设备...' : 'Search IP / MAC / Vendor / Device...'} className="w-full pl-9 pr-8 py-2.5 text-sm bg-black/[0.02] border border-black/8 rounded-xl outline-none" />
                   {macFilter && <button type="button" onClick={() => { setMacFilter(''); setMacPage(1); }} aria-label={zh ? '清空搜索' : 'Clear search'} className="absolute right-2.5 top-1/2 -translate-y-1/2"><X size={13} /></button>}
@@ -1249,7 +1290,41 @@ const IPLocatorPage: React.FC<IPLocatorPageProps> = ({ language, mode }) => {
               </div>
               {macChanges && <div className="mt-3 text-[11px] text-black/40">{macChanges.total} {zh ? '条变更记录' : 'change records'} · {zh ? '更新时间' : 'Updated'}: {fmtTs(macChanges.timestamp)}</div>}
             </div>
-            <VirtualDataTable rows={filteredMacChanges.slice((macPage - 1) * macPageSize, macPage * macPageSize)} columns={macColumns} getRowKey={(e) => String(e.id)} loading={macChangesLoading} error={macChangesError || null} onRetry={fetchMacChanges} language={language} emptyTitle={macFilter ? (zh ? `未找到匹配 "${macFilter}" 的记录` : `No entries matching "${macFilter}"`) : (zh ? '暂无 MAC 变更记录。所有 IP-MAC 绑定关系稳定。' : 'No MAC changes detected. All IP-MAC bindings are stable.')} pagination={{ currentPage: macPage, totalItems: filteredMacChanges.length, itemsPerPage: macPageSize, onPageChange: setMacPage, onItemsPerPageChange: (v) => { setMacPage(1); setMacPageSize(v); }, alwaysVisible: true }} />
+            {isMobile ? (
+              <div className="space-y-2.5">
+                {macChangesLoading && filteredMacChanges.length === 0 ? (
+                  <div className="rounded-xl border border-black/5 bg-white py-10 text-center text-xs text-black/50">{zh ? '加载中...' : 'Loading...'}</div>
+                ) : macChangesError ? (
+                  <div role="alert" className="flex flex-col items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-8 text-center text-xs text-rose-700">
+                    <span>{macChangesError}</span>
+                    <button type="button" onClick={fetchMacChanges} className="rounded-lg bg-white px-3 py-1.5 font-semibold text-rose-700">{zh ? '重试' : 'Retry'}</button>
+                  </div>
+                ) : filteredMacChanges.length === 0 ? (
+                  <div className="rounded-xl border border-black/5 bg-white px-4 py-10 text-center text-xs text-black/50">{macFilter ? (zh ? `未找到匹配 "${macFilter}" 的记录` : `No entries matching "${macFilter}"`) : (zh ? '暂无 MAC 变更记录。所有 IP-MAC 绑定关系稳定。' : 'No MAC changes detected. All IP-MAC bindings are stable.')}</div>
+                ) : (
+                  <MobileCardList>
+                    {filteredMacChanges.slice((macPage - 1) * macPageSize, macPage * macPageSize).map((e) => (
+                      <MobileCard
+                        key={String(e.id)}
+                        title={<span className="break-all font-mono text-[#164e63]">{e.ip}</span>}
+                        subtitle={e.new_device || '-'}
+                        onClick={() => { setIp(e.ip); setActiveTab('locate'); }}
+                      >
+                        <MobileCardField label={zh ? '旧 MAC' : 'Old MAC'} value={<span className="break-all font-mono text-red-500">{e.old_mac}</span>} />
+                        <MobileCardField label={zh ? '新 MAC' : 'New MAC'} value={<span className="break-all font-mono text-emerald-600">{e.new_mac}</span>} />
+                        {(e.old_vendor || e.new_vendor) && <MobileCardField label={zh ? '厂商变化' : 'Vendor'} value={`${e.old_vendor || '?'} → ${e.new_vendor || '?'}`} />}
+                        <MobileCardField label={zh ? '检测时间' : 'Detected'} value={formatRelTime(e.detected_at, zh)} />
+                      </MobileCard>
+                    ))}
+                  </MobileCardList>
+                )}
+                <div className="rounded-xl border border-black/5 bg-white px-2 py-1.5">
+                  <Pagination currentPage={macPage} totalItems={filteredMacChanges.length} itemsPerPage={macPageSize} onPageChange={setMacPage} onItemsPerPageChange={(v) => { setMacPage(1); setMacPageSize(v); }} language={language} alwaysVisible />
+                </div>
+              </div>
+            ) : (
+              <VirtualDataTable rows={filteredMacChanges.slice((macPage - 1) * macPageSize, macPage * macPageSize)} columns={macColumns} getRowKey={(e) => String(e.id)} loading={macChangesLoading} error={macChangesError || null} onRetry={fetchMacChanges} language={language} emptyTitle={macFilter ? (zh ? `未找到匹配 "${macFilter}" 的记录` : `No entries matching "${macFilter}"`) : (zh ? '暂无 MAC 变更记录。所有 IP-MAC 绑定关系稳定。' : 'No MAC changes detected. All IP-MAC bindings are stable.')} pagination={{ currentPage: macPage, totalItems: filteredMacChanges.length, itemsPerPage: macPageSize, onPageChange: setMacPage, onItemsPerPageChange: (v) => { setMacPage(1); setMacPageSize(v); }, alwaysVisible: true }} />
+            )}
           </>
         )}
 
@@ -1290,7 +1365,43 @@ const IPLocatorPage: React.FC<IPLocatorPageProps> = ({ language, mode }) => {
               </div>
             )}
             {nsotSweepSuccessMsg && <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 text-sm text-emerald-600 flex items-center justify-between"><span className="flex items-center gap-2"><CheckCircle2 size={16} />{nsotSweepSuccessMsg}</span><button type="button" onClick={() => setNsotSweepSuccessMsg('')}><X size={14} /></button></div>}
-            <VirtualDataTable key={nsotSubTab} rows={nsotFilteredRows.slice((nsotPage - 1) * nsotPageSize, nsotPage * nsotPageSize)} columns={nsotColumns} getRowKey={(_r, i) => `${nsotSubTab}-${(nsotPage - 1) * nsotPageSize + i}`} loading={nsotLoading} error={nsotError || null} onRetry={fetchNsotData} language={language} emptyTitle={zh ? '暂无数据' : 'No data yet'} emptyDescription={zh ? '点击上方「立即同步全网数据」或等待定时采集任务自动刷新' : 'Click "Sync All Data" above or wait for scheduled sync'} pagination={{ currentPage: nsotPage, totalItems: nsotFilteredRows.length, itemsPerPage: nsotPageSize, onPageChange: setNsotPage, onItemsPerPageChange: (v) => { setNsotPage(1); setNsotPageSize(v); }, alwaysVisible: true }} />
+            {isMobile ? (
+              <div className="space-y-2.5">
+                {nsotLoading && nsotFilteredRows.length === 0 ? (
+                  <div className="rounded-xl border border-black/5 bg-white py-10 text-center text-xs text-black/50">{zh ? '加载中...' : 'Loading...'}</div>
+                ) : nsotError ? (
+                  <div role="alert" className="flex flex-col items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-8 text-center text-xs text-rose-700">
+                    <span>{nsotError}</span>
+                    <button type="button" onClick={fetchNsotData} className="rounded-lg bg-white px-3 py-1.5 font-semibold text-rose-700">{zh ? '重试' : 'Retry'}</button>
+                  </div>
+                ) : nsotFilteredRows.length === 0 ? (
+                  <div className="rounded-xl border border-black/5 bg-white px-4 py-10 text-center text-xs text-black/50">{zh ? '暂无数据' : 'No data yet'}</div>
+                ) : (
+                  <MobileCardList>
+                    {nsotFilteredRows.slice((nsotPage - 1) * nsotPageSize, nsotPage * nsotPageSize).map((row, i) => {
+                      const titleKey = nsotSubTab === 'endpoints' ? 'ip' : nsotSubTab === 'neighbors' ? 'neighbor_ip' : nsotSubTab === 'bgp_stats' ? 'vrf_name' : 'peer_ip';
+                      const subKey = nsotSubTab === 'endpoints' ? 'mac_display' : 'device_name';
+                      return (
+                        <MobileCard
+                          key={`${nsotSubTab}-${(nsotPage - 1) * nsotPageSize + i}`}
+                          title={<span className="break-all font-mono">{row[titleKey] ?? '—'}</span>}
+                          subtitle={<span className="break-all">{row[subKey] ?? '—'}</span>}
+                        >
+                          {nsotSpec.filter((c) => c.key !== titleKey && c.key !== subKey).slice(0, 5).map((c) => (
+                            <MobileCardField key={c.key} label={c.label} value={<span className="break-all font-mono">{nsotExportValue(row, c.key)}</span>} />
+                          ))}
+                        </MobileCard>
+                      );
+                    })}
+                  </MobileCardList>
+                )}
+                <div className="rounded-xl border border-black/5 bg-white px-2 py-1.5">
+                  <Pagination currentPage={nsotPage} totalItems={nsotFilteredRows.length} itemsPerPage={nsotPageSize} onPageChange={setNsotPage} onItemsPerPageChange={(v) => { setNsotPage(1); setNsotPageSize(v); }} language={language} alwaysVisible />
+                </div>
+              </div>
+            ) : (
+              <VirtualDataTable key={nsotSubTab} rows={nsotFilteredRows.slice((nsotPage - 1) * nsotPageSize, nsotPage * nsotPageSize)} columns={nsotColumns} getRowKey={(_r, i) => `${nsotSubTab}-${(nsotPage - 1) * nsotPageSize + i}`} loading={nsotLoading} error={nsotError || null} onRetry={fetchNsotData} language={language} emptyTitle={zh ? '暂无数据' : 'No data yet'} emptyDescription={zh ? '点击上方「立即同步全网数据」或等待定时采集任务自动刷新' : 'Click "Sync All Data" above or wait for scheduled sync'} pagination={{ currentPage: nsotPage, totalItems: nsotFilteredRows.length, itemsPerPage: nsotPageSize, onPageChange: setNsotPage, onItemsPerPageChange: (v) => { setNsotPage(1); setNsotPageSize(v); }, alwaysVisible: true }} />
+            )}
           </>
         )}
 
@@ -1304,9 +1415,9 @@ const IPLocatorPage: React.FC<IPLocatorPageProps> = ({ language, mode }) => {
                 <div><label className="block text-xs font-semibold text-black/50 mb-1.5">{zh ? '目标端口' : 'Target Port'}</label><input type="text" value={diagProtocol === 'ICMP' ? '' : diagPort} onChange={(e) => setDiagPort(e.target.value)} disabled={diagProtocol === 'ICMP'} placeholder={diagProtocol === 'ICMP' ? 'N/A' : '443'} className="w-full px-3.5 py-2.5 rounded-xl border border-black/10 text-sm bg-white font-mono disabled:opacity-50" /></div>
                 <div><label className="block text-xs font-semibold text-black/50 mb-1.5">{zh ? 'VRF 路由表 (选填)' : 'VRF Context (Optional)'}</label><input type="text" value={diagVrf} onChange={(e) => setDiagVrf(e.target.value)} placeholder="e.g. VRF-Busi" className="w-full px-3.5 py-2.5 rounded-xl border border-black/10 text-sm bg-white font-mono" /></div>
               </div>
-              <div className="flex items-center justify-between pt-2">
-                <div className="text-[11px] text-black/40 flex items-center gap-1.5"><Zap size={12} className="text-[#06b6d4]" /><span>{zh ? '所有结论均来自本次实时采集；未取得的证据会标记为未知并限制置信度。' : 'All conclusions use evidence collected for this run; missing evidence is marked unknown and caps confidence.'}</span></div>
-                <button type="button" onClick={doDiagnose} disabled={diagLoading || !diagSourceIp.trim() || !diagTargetIp.trim()} className="px-6 py-2.5 rounded-xl bg-gradient-to-r from-[#0891b2] to-[#06b6d4] text-white text-sm font-semibold disabled:opacity-40 flex items-center gap-2 shadow-sm">{diagLoading ? <Loader2 size={15} className="animate-spin" /> : <Play size={15} />}{zh ? '开始诊断' : 'Start Diagnose'}</button>
+              <div className="flex flex-col items-stretch gap-3 pt-2 sm:flex-row sm:items-center sm:justify-between">
+                <div className="text-[11px] text-black/40 flex items-center gap-1.5"><Zap size={12} className="shrink-0 text-[#06b6d4]" /><span>{zh ? '所有结论均来自本次实时采集；未取得的证据会标记为未知并限制置信度。' : 'All conclusions use evidence collected for this run; missing evidence is marked unknown and caps confidence.'}</span></div>
+                <button type="button" onClick={doDiagnose} disabled={diagLoading || !diagSourceIp.trim() || !diagTargetIp.trim()} className="min-h-11 w-full sm:w-auto px-6 py-2.5 rounded-xl bg-gradient-to-r from-[#0891b2] to-[#06b6d4] text-white text-sm font-semibold disabled:opacity-40 flex items-center justify-center gap-2 shadow-sm">{diagLoading ? <Loader2 size={15} className="animate-spin" /> : <Play size={15} />}{zh ? '开始诊断' : 'Start Diagnose'}</button>
               </div>
             </div>
             {diagHistory.length > 0 && !diagLoading && (

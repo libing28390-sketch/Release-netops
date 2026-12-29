@@ -258,7 +258,7 @@ describe('AssetManagementTab request states', () => {
   it('refreshes the shared device count after an asset is saved', async () => {
     let summaryRequestCount = 0;
     stubAssetFetch((url, init) => {
-      if (url === '/api/assets/summary') return (++summaryRequestCount) <= 2 ? assetSummary(0, 0) : assetSummary(2, 1);
+      if (url === '/api/assets/summary') return (++summaryRequestCount) === 1 ? assetSummary(0, 0) : assetSummary(2, 1);
       if (url === '/api/assets' && init?.method === 'POST') return response({ ok: true });
       return undefined;
     });
@@ -270,6 +270,7 @@ describe('AssetManagementTab request states', () => {
     fillRequiredAssetFields();
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(useInventoryStore.getState().assetsTotal).toBe(3));
+    expect(summaryRequestCount).toBe(2);
     expect(fetch).toHaveBeenCalledWith('/api/assets', expect.objectContaining({ method: 'POST' }));
   });
 
@@ -456,7 +457,7 @@ describe('AssetManagementTab request states', () => {
         { ...pendingJob, results: [{ row: 1, status: 'created' }] },
         [
           response({ batch_id: 'batch-28', status: 'running', total: 2, processed: 1, succeeded: 1, failed: 0, summary: {}, error: null }),
-          response({ batch_id: 'batch-28', status: 'completed', total: 2, processed: 2, succeeded: 2, failed: 0, summary: { platform_bound: 2 }, error: null }),
+          response({ batch_id: 'batch-28', status: 'completed', total: 2, processed: 2, succeeded: 2, failed: 0, summary: { platform_bound: 2, sync_rows: [{ device_id: 'test', row: 1, hostname_status: 'synced', hostname: 'verified-name', model_status: 'synced', model: 'verified-model' }] }, error: null }),
         ],
       );
       await startImport();
@@ -470,6 +471,7 @@ describe('AssetManagementTab request states', () => {
       const listCallsBeforeCompletion = tracker.assetListCalls();
       await advancePoll();
       await screen.findByText('Background identification completed: 2 succeeded, 0 failed');
+      expect(screen.getByText(/verified-name/).textContent).toContain('verified-model');
       await waitFor(() => expect(tracker.assetListCalls()).toBeGreaterThan(listCallsBeforeCompletion));
       expect(screen.queryByTestId('asset-import-job-progress')).toBeNull();
       await advancePoll();

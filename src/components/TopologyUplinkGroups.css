@@ -19,6 +19,7 @@
 .topology-uplink-device-wrap { position: absolute; z-index: 3; transform: translate(-50%, -50%); }
 .topology-uplink-device { display: flex; align-items: center; gap: 7px; width: 140px; min-width: 0; min-height: 43px; padding: 5px 7px; overflow: hidden; border: 1px solid #cddbeb; border-radius: 8px; background: #fff; color: #243b57; box-shadow: 0 2px 5px #1b3b6810; text-align: left; cursor: pointer; transition: background-color .14s, border-color .14s, box-shadow .14s; }
 .topology-uplink-device:hover { border-color: #93b4e1; background: #f4f8ff; }
+.topology-uplink-device:focus-visible { outline: 2px solid #2563eb; outline-offset: 1px; border-color: #3172d5; }
 .topology-uplink-device[data-selected="true"] { border-color: #3172d5; background: #e5efff; box-shadow: 0 0 0 2px #bfdbfe, 0 3px 10px #285aac18; color: #174ea6; }
 .topology-uplink-device[data-uplink-parent="true"] { border-color: #43a5b5; box-shadow: 0 0 0 1px #c3edf1; }
 .topology-uplink-device-icon { display: grid; width: 28px; height: 28px; flex: none; place-items: center; border-radius: 5px; background: #f1f5f9; color: #53677d; }
@@ -70,3 +71,36 @@
 @media (max-width: 900px) {
   .topology-uplink-detail { top: auto; right: 8px; bottom: 8px; left: 8px; width: auto; max-height: 55%; }
 }
+:is(:root[data-theme='dark'], .dark) .topology-uplink-canvas { border-color: #27272a; background-color: #111318; background-image: radial-gradient(circle, rgba(148, 163, 184, 0.16) .65px, transparent .7px); box-shadow: none; }
+:is(:root[data-theme='dark'], .dark) .topology-uplink-band { border-color: color-mix(in srgb, var(--uplink-ink) 32%, #18181b); }
+:is(:root[data-theme='dark'], .dark) .topology-uplink-band-heading small { color: #a1a1aa; }
+:is(:root[data-theme='dark'], .dark) .topology-uplink-layer-edge { --uplink-ink: #fca5a5; --uplink-fill: rgba(185, 28, 28, 0.12); }
+:is(:root[data-theme='dark'], .dark) .topology-uplink-layer-core { --uplink-ink: #93c5fd; --uplink-fill: rgba(37, 99, 235, 0.12); }
+:is(:root[data-theme='dark'], .dark) .topology-uplink-layer-distribution { --uplink-ink: #5eead4; --uplink-fill: rgba(13, 148, 136, 0.12); }
+:is(:root[data-theme='dark'], .dark) .topology-uplink-layer-access { --uplink-ink: #7dd3fc; --uplink-fill: rgba(2, 132, 199, 0.12); }
+:is(:root[data-theme='dark'], .dark) .topology-uplink-layer-wireless { --uplink-ink: #d8b4fe; --uplink-fill: rgba(147, 51, 234, 0.12); }
+:is(:root[data-theme='dark'], .dark) .topology-uplink-layer-other { --uplink-ink: #cbd5e1; --uplink-fill: rgba(100, 116, 139, 0.14); }
+:is(:root[data-theme='dark'], .dark) .topology-uplink-wire { stroke: #64748b; }
+:is(:root[data-theme='dark'], .dark) .topology-uplink-wire[data-focused="true"] { stroke: #60a5fa; }
+:is(:root[data-theme='dark'], .dark) .topology-uplink-device { border-color: #3f3f46; background: #18181b; color: #f4f4f5; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35); }
+:is(:root[data-theme='dark'], .dark) .topology-uplink-device:hover { border-color: #60a5fa; background: #1f2937; }
+:is(:root[data-theme='dark'], .dark) .topology-uplink-device:focus-visible { outline: 2px solid #60a5fa; outline-offset: 1px; border-color: #60a5fa; }
+:is(:root[data-theme='dark'], .dark) .topology-uplink-device[data-selected="true"] { border-color: #3b82f6; background: rgba(30, 58, 138, 0.45); box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.35); color: #dbeafe; }
+:is(:root[data-theme='dark'], .dark) .topology-uplink-device[data-uplink-parent="true"] { border-color: #22d3ee; box-shadow: 0 0 0 1px rgba(34, 211, 238, 0.35); }
+:is(:root[data-theme='dark'], .dark) .topology-uplink-device-icon { background: #27272a; color: #d4d4d8; }
+:is(:root[data-theme='dark'], .dark) .topology-uplink-device-meta, :is(:root[data-theme='dark'], .dark) .topology-uplink-group-status { color: #a1a1aa; }
+:is(:root[data-theme='dark'], .dark) .topology-uplink-group-card, :is(:root[data-theme='dark'], .dark) .topology-uplink-ap-card, :is(:root[data-theme='dark'], .dark) .topology-uplink-controller-panel { border-color: #3f3f46; background: #18181b; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35); }
+:is(:root[data-theme='dark'], .dark) .topology-uplink-group-toggle { color: #f4f4f5; }
+:is(:root[data-theme='dark'], .dark) .topology-uplink-group-toggle:hover, :is(:root[data-theme='dark'], .dark) .topology-uplink-group-toggle[aria-expanded="true"] { background: #27272a; }
+:is(:root[data-theme='dark'], .dark) .topology-uplink-group-members, :is(:root[data-theme='dark'], .dark) .topology-uplink-ap-members { border-top-color: #27272a; }
+:is(:root[data-theme='dark'], .dark) .topology-uplink-ap-toggle, :is(:root[data-theme='dark'], .dark) .topology-uplink-controller-panel > strong { color: #d8b4fe; }
+:is(:root[data-theme='dark'], .dark) .topology-uplink-detail { border-color: #3f3f46; background: rgba(24, 24, 27, 0.96); box-shadow: 0 14px 34px rgba(0, 0, 0, 0.5); }
+:is(:root[data-theme='dark'], .dark) .topology-uplink-detail-header, :is(:root[data-theme='dark'], .dark) .topology-uplink-detail-footer { border-color: #27272a; background: rgba(24, 24, 27, 0.98); }
+:is(:root[data-theme='dark'], .dark) .topology-uplink-detail-header p, :is(:root[data-theme='dark'], .dark) .topology-uplink-detail-header code, :is(:root[data-theme='dark'], .dark) .topology-uplink-detail-meta dt, :is(:root[data-theme='dark'], .dark) .topology-uplink-detail-note { color: #a1a1aa; }
+:is(:root[data-theme='dark'], .dark) .topology-uplink-detail-header h2, :is(:root[data-theme='dark'], .dark) .topology-uplink-detail-meta dd, :is(:root[data-theme='dark'], .dark) .topology-uplink-detail-section { color: #f4f4f5; }
+:is(:root[data-theme='dark'], .dark) .topology-uplink-detail-meta { border-bottom-color: #27272a; }
+:is(:root[data-theme='dark'], .dark) .topology-uplink-selected-path { border-color: #3f3f46; background: #27272a; }
+:is(:root[data-theme='dark'], .dark) .topology-uplink-selected-path li strong { color: #f4f4f5; }
+:is(:root[data-theme='dark'], .dark) .topology-uplink-selected-path li span { color: #a1a1aa; }
+:is(:root[data-theme='dark'], .dark) .topology-uplink-locate { border-color: #1d4ed8; background: rgba(30, 58, 138, 0.45); color: #bfdbfe; }
+:is(:root[data-theme='dark'], .dark) .topology-uplink-locate:hover { background: rgba(30, 64, 175, 0.6); }

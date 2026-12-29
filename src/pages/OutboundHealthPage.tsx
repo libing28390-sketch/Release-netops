@@ -129,7 +129,7 @@ const OutboundOverviewSummary: React.FC<{
           </button>
         </div>
       </div>
-      <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+      <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
         {cards.map((card, index) => (
           <div key={card.label} className={`rounded-xl border px-3 py-3 ${index === 0 ? `${statusTone.border} ${statusTone.bg}` : 'border-[var(--card-border)] bg-black/[0.02]'}`}>
             <p className="text-[10px] font-bold text-[var(--muted-text)]">{card.label}</p>
@@ -523,7 +523,7 @@ const OutboundHealthPage: React.FC = () => {
         }
       />
       <div className="border-b border-[var(--card-border)] bg-[var(--app-bg)] px-4 pt-3 md:px-6">
-        <div className="flex flex-wrap gap-2">
+        <div className="flex overflow-x-auto gap-1.5 sm:gap-2 sm:flex-wrap pb-px">
           {([
             ['overview', zh ? '综合总览' : 'Overview'],
             ['availability', zh ? '服务可用性' : 'Service availability'],
@@ -531,7 +531,7 @@ const OutboundHealthPage: React.FC = () => {
             ['alerts', zh ? '告警事件' : 'Alert events'],
             ['analysis', zh ? '故障与容量' : 'Correlation & capacity'],
             ['operations', zh ? '运维与报告' : 'Operations & reports'],
-          ] as const).map(([key, label]) => <button key={key} type="button" onClick={() => setView(key)} className={`rounded-t-xl border px-3 py-2 text-xs font-bold ${view === key ? 'border-cyan-300 bg-cyan-50 text-cyan-800' : 'border-transparent text-[var(--muted-text)] hover:bg-black/[0.03]'}`}>{label}</button>)}
+          ] as const).map(([key, label]) => <button key={key} type="button" onClick={() => setView(key)} className={`shrink-0 whitespace-nowrap rounded-t-xl border px-3 py-2 text-xs font-bold ${view === key ? 'border-cyan-300 bg-cyan-50 text-cyan-800' : 'border-transparent text-[var(--muted-text)] hover:bg-black/[0.03]'}`}>{label}</button>)}
         </div>
       </div>
       {view !== 'overview' && <div className="sticky top-0 z-20 border-b border-[var(--card-border)] bg-[var(--app-bg)]/95 px-4 py-3 backdrop-blur md:px-6">
@@ -613,7 +613,7 @@ const OutboundHealthPage: React.FC = () => {
           {(outboundHealth?.targets || []).map((target) => {
             const result = outboundHealth?.current?.targets.find((item) => item.target_id === target.id);
             const selected = target.id === selectedTargetId;
-            return <button key={target.id} type="button" onClick={() => setSelectedTargetId(target.id)} className={`inline-flex min-w-[132px] items-center gap-2 rounded-xl border px-3 py-2 text-left transition-colors ${selected ? 'border-sky-400 bg-sky-50 text-sky-800 shadow-sm' : 'border-[var(--card-border)] bg-[var(--card-bg)] text-[var(--app-text)] hover:border-sky-300'}`}><span className={`h-2 w-2 rounded-full ${result?.success == null ? 'bg-slate-400' : result.success ? 'bg-emerald-500' : 'bg-red-500'}`} /><span className="min-w-0"><span className="block truncate text-[11px] font-bold">{target.target_name}</span><span className="block truncate text-[9px] text-[var(--muted-text)]">{targetGroupLabel(target.group_name, zh)} · {target.probe_type}</span></span></button>;
+            return <button key={target.id} type="button" onClick={() => setSelectedTargetId(target.id)} className={`inline-flex min-w-0 flex-1 basis-[calc(50%-0.25rem)] sm:flex-none sm:basis-auto sm:min-w-[132px] items-center gap-2 rounded-xl border px-3 py-2 text-left transition-colors ${selected ? 'border-sky-400 bg-sky-50 text-sky-800 shadow-sm' : 'border-[var(--card-border)] bg-[var(--card-bg)] text-[var(--app-text)] hover:border-sky-300'}`}><span className={`h-2 w-2 shrink-0 rounded-full ${result?.success == null ? 'bg-slate-400' : result.success ? 'bg-emerald-500' : 'bg-red-500'}`} /><span className="min-w-0"><span className="block truncate text-[11px] font-bold">{target.target_name}</span><span className="block truncate text-[9px] text-[var(--muted-text)]">{targetGroupLabel(target.group_name, zh)} · {target.probe_type}</span></span></button>;
           })}
           {!outboundHealth?.targets?.length && <span className="text-xs text-[var(--muted-text)]">{zh ? '暂无已启用的探测指标' : 'No probe targets configured'}</span>}
         </div>

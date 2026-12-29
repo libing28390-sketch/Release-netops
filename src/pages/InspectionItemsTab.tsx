@@ -15,6 +15,8 @@ import { FormDialogShell } from '../components/ui/FormLayout';
 import { loadVisibleColumnKeys, saveVisibleColumnKeys, type ColumnPreferenceDefinition } from '../components/ui/columnPreferences';
 import { buildInspectionItemsExportData, filterInspectionItems, getFriendlyInspectionVendor } from './inspectionItemsExport';
 import { useEscapeClose } from '../hooks/useEscapeClose';
+import { useIsMobile } from '../hooks/useIsMobile';
+import { MobileCard, MobileCardField, MobileCardList } from '../components/ui/MobileCardList';
 
 interface InspectionItem {
   id: string; name: string; name_zh: string; category: string; check_key: string; description: string;
@@ -205,7 +207,7 @@ const InspectionItemDetailsDialog: React.FC<InspectionItemDetailsDialogProps> = 
         onClose={onClose} language={zh ? 'zh' : 'en'} widthClassName="max-w-4xl"
         className="inspection-item-detail-dialog w-full sm:max-h-[calc(100vh-2.5rem)]" bodyClassName="space-y-5"
         actions={(
-          <div className="flex justify-end gap-2 px-5 py-3">
+          <div className="flex justify-end gap-2 px-5 pt-3 pb-[calc(0.75rem+var(--safe-bottom))] sm:py-3">
             <button type="button" onClick={onClose} className="inline-flex min-h-9 items-center rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-3 text-sm font-medium text-[var(--ui-fg)] hover:bg-[var(--ui-surface-muted)]">{zh ? '关闭' : 'Close'}</button>
             <button type="button" onClick={() => onEdit(item)} className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-blue-600 px-3 text-sm font-semibold text-white hover:bg-blue-700"><Pencil size={14} />{zh ? '编辑指标' : 'Edit metric'}</button>
           </div>
@@ -268,6 +270,7 @@ const InspectionItemDetailsDialog: React.FC<InspectionItemDetailsDialogProps> = 
 
 const InspectionItemsTab: React.FC<InspectionItemsTabProps> = ({ language, showToast }) => {
   const zh = language === 'zh';
+  const isMobile = useIsMobile();
   const itemColumnDefinitions = useMemo<readonly ColumnPreferenceDefinition<InspectionItemColumnKey>[]>(() => [
     { key: 'nameZh', defaultVisible: true }, { key: 'name', defaultVisible: false }, { key: 'category', defaultVisible: true },
     { key: 'vendor', defaultVisible: true }, { key: 'checkKey', defaultVisible: true }, { key: 'method', defaultVisible: true },
@@ -449,7 +452,7 @@ const InspectionItemsTab: React.FC<InspectionItemsTabProps> = ({ language, showT
   return (
     <div className="nx-page-shell flex-1 flex flex-col overflow-hidden min-h-0">
       <PageHero icon={ListFilter} title={zh ? '巡检指标项管理' : 'Inspection Items Management'} subtitle={zh ? '定义与维护自动化巡检的核心监控指标' : 'Define and manage core metrics for automated inspection'} />
-      <div className="flex-1 flex flex-col overflow-hidden px-6 py-5 space-y-4 min-h-0">
+      <div className="flex-1 flex flex-col overflow-hidden px-3 py-3 sm:px-6 sm:py-5 space-y-4 min-h-0">
         <div className="grid flex-shrink-0 grid-cols-2 gap-x-6 gap-y-3 border-b border-slate-200/70 px-1 pb-3 md:grid-cols-3 xl:grid-cols-5">
           {summaryCards.map(({ icon: Icon, label, value, detail }) => (
             <div key={label} className="flex min-w-0 items-center gap-2.5">
@@ -471,7 +474,7 @@ const InspectionItemsTab: React.FC<InspectionItemsTabProps> = ({ language, showT
         </div>
 
         <div className={`${alertPanelClass} flex-1 min-h-0 flex flex-col overflow-hidden`}>
-          <div className="border-b border-slate-200/70 bg-white px-5 pt-2">
+          <div className="border-b border-slate-200/70 bg-white px-3 sm:px-5 pt-2">
             <div className="flex items-center gap-1 overflow-x-auto no-scrollbar" role="tablist" aria-label={zh ? '指标分类' : 'Metric category'}>
               {[{ id: 'All', zh: '全部指标', en: 'All Metrics' }, ...CATEGORIES].map(cat => {
                 const active = categoryFilter === cat.id;
@@ -486,7 +489,7 @@ const InspectionItemsTab: React.FC<InspectionItemsTabProps> = ({ language, showT
             </div>
           </div>
 
-          <div className="border-b border-slate-200/70 bg-white px-5 py-2">
+          <div className="border-b border-slate-200/70 bg-white px-3 sm:px-5 py-2">
             <div className="flex flex-wrap items-center gap-1.5">
               <div className="mr-1 flex items-center gap-1.5"><Filter className="h-3.5 w-3.5 text-slate-400" /><span className="text-xs font-medium text-slate-500">{zh ? '采集方式' : 'Method'}</span></div>
               <button type="button" onClick={() => setMethodFilter('All')} className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${methodFilter === 'All' ? 'bg-blue-50 text-blue-700' : 'text-slate-500 hover:bg-slate-50 hover:text-slate-700'}`}>{zh ? '全部' : 'All'}</button>
@@ -514,7 +517,7 @@ const InspectionItemsTab: React.FC<InspectionItemsTabProps> = ({ language, showT
             </button>
           }>
             <div className="flex w-full flex-wrap items-center justify-end gap-2">
-              <ListSearchInput language={language} value={searchQuery} onChange={e => setSearchQuery(e.target.value)} onClear={() => setSearchQuery('')} placeholder={zh ? '搜索指标...' : 'Search items...'} className="w-48 lg:w-64" />
+              <ListSearchInput language={language} value={searchQuery} onChange={e => setSearchQuery(e.target.value)} onClear={() => setSearchQuery('')} placeholder={zh ? '搜索指标...' : 'Search items...'} className="w-full sm:w-48 lg:w-64" />
               <ColumnSettingsButton columns={itemColumnOptions} visibleKeys={visibleItemColumnKeys} defaultVisibleKeys={itemColumnDefinitions.filter(c => c.defaultVisible || c.required).map(c => c.key)} onApply={keys => setVisibleItemColumnKeys(keys as InspectionItemColumnKey[])} language={language} />
             </div>
           </ListToolbar>
@@ -583,6 +586,34 @@ const InspectionItemsTab: React.FC<InspectionItemsTabProps> = ({ language, showT
               </div>
             ) : !filteredItems.length ? (
               <div className="flex-1 flex flex-col items-center justify-center p-12 text-black/20 italic h-64">{zh ? '暂无匹配的指标项' : 'No items found'}</div>
+            ) : isMobile && !editingId ? (
+              <div className="p-3">
+                <MobileCardList>
+                  {filteredItems.map(item => {
+                    const catLabel = zh ? (CATEGORIES.find(c => c.id === item.category)?.zh || item.category) : item.category || '—';
+                    return (
+                      <MobileCard
+                        key={item.id}
+                        title={item.name_zh || item.name || '—'}
+                        subtitle={<span className="font-mono text-[11px]">{item.check_key || '—'}</span>}
+                        badge={<span className="px-2 py-0.5 rounded-full text-[11px] font-bold uppercase bg-blue-50 text-blue-700">{catLabel}</span>}
+                        onClick={() => setDetailItemId(item.id)}
+                        actions={(
+                          <>
+                            <ActionIconButton icon={Eye} label={zh ? '查看指标详情' : 'View metric details'} className="min-h-9 min-w-9" onClick={e => { e.stopPropagation(); setDetailItemId(item.id); }} />
+                            <ActionIconButton icon={Pencil} label={zh ? '编辑指标' : 'Edit Metric'} className="min-h-9 min-w-9" onClick={e => { e.stopPropagation(); setExpandedId(item.id); setEditingId(item.id); setForm({ ...item, threshold_direction: item.threshold_direction || 'above' }); }} />
+                            <ActionIconButton icon={Trash2} label={zh ? '删除指标' : 'Delete Metric'} variant="danger" className="min-h-9 min-w-9" onClick={e => { e.stopPropagation(); handleDelete(item.id); }} />
+                          </>
+                        )}
+                      >
+                        <MobileCardField label={zh ? '厂商 / 平台' : 'Vendor'} value={getFriendlyVendor(item.vendor) || '—'} />
+                        <MobileCardField label={zh ? '采集方式' : 'Method'} value={item.method?.toUpperCase() || '—'} />
+                        <MobileCardField label={zh ? '解析 / 单位' : 'Parse / Unit'} value={`${item.parse_type || 'numeric'} · ${getInspectionThresholdUnit(item, zh)}`} />
+                      </MobileCard>
+                    );
+                  })}
+                </MobileCardList>
+              </div>
             ) : (
               <DataTable unstyled exportConfig={{ filename: 'inspection-items', disabled: Boolean(editingId), exportData }} className="nx-data-table text-left">
                 <thead className="sticky top-0 z-10">

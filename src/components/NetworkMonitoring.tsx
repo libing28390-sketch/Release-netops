@@ -15,6 +15,9 @@ import type { TableExportData } from './ui/TableExportMenu';
 import { formatUptimeSeconds } from '../utils/formatUptimeSeconds';
 import { monitoringReportExportEndpoints } from '../api/monitoringReports';
 import { fmtFullTime, formatSampleTime, MonitoringTimeControls, NETWORK_RANGES } from './MonitoringTimeControls';
+import { useIsMobile } from '../hooks/useIsMobile';
+import { MobileBottomSheet } from './ui/MobileBottomSheet';
+import { MobileCard, MobileCardField, MobileCardList } from './ui/MobileCardList';
 
 interface NetworkMonitoringProps {
   language: 'zh' | 'en';
@@ -125,6 +128,8 @@ const NetworkMonitoring: React.FC<NetworkMonitoringProps> = ({language, devices,
   const [alertTotal, setAlertTotal] = useState(0);
   const [alertsPage, setAlertsPage] = useState(1);
   const [exportingExcel, setExportingExcel] = useState(false);
+  const isMobile = useIsMobile();
+  const [devicePickerOpen, setDevicePickerOpen] = useState(false);
   const handleExportInterfacesExcel = async () => {
     setExportingExcel(true);
     try {
@@ -614,8 +619,103 @@ const NetworkMonitoring: React.FC<NetworkMonitoringProps> = ({language, devices,
           </div>
         }
       />
-      <div className="ops-page-scroll flex-1 overflow-hidden flex">
-        {/* ── Left: Switch list ── */}
+      <div className="ops-page-scroll flex-1 overflow-hidden flex flex-col md:flex-row">
+        {/* ── Left: Switch list (inline on >=768px, bottom sheet on <768px) ── */}
+        {isMobile ? (
+          <>
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-gray-200/70 dark:border-zinc-800/80 bg-gray-50/40 dark:bg-zinc-900/30 px-3 py-2">
+              <button
+                type="button"
+                onClick={() => setDevicePickerOpen(true)}
+                className="flex min-h-[40px] min-w-0 flex-1 items-center gap-2 rounded-xl border border-gray-200/80 dark:border-zinc-700 bg-white dark:bg-zinc-800 px-3 py-1.5 text-left text-xs shadow-2xs"
+              >
+                <Router size={14} className="shrink-0 text-blue-600 dark:text-blue-400" />
+                <span className="min-w-0 flex-1 truncate font-semibold text-gray-800 dark:text-zinc-100">
+                  {selectedDevice ? `${selectedDevice.hostname || selectedDevice.ip_address}` : (zh ? '选择网络设备' : 'Select switch')}
+                </span>
+                <span className="shrink-0 text-[10px] font-medium text-blue-600 dark:text-blue-400">{zh ? '切换' : 'Switch'}</span>
+              </button>
+              <span className="shrink-0 text-[11px] tabular-nums text-gray-400">{deviceTotal}</span>
+            </div>
+            <MobileBottomSheet
+              open={devicePickerOpen}
+              onClose={() => setDevicePickerOpen(false)}
+              title={zh ? '选择网络设备' : 'Select network device'}
+              subtitle={deviceListLoading ? (zh ? '正在加载设备…' : 'Loading…') : `${deviceTotal} ${zh ? '台在管网络设备' : 'switches'}`}
+            >
+              <div className="space-y-2.5">
+                <form onSubmit={submitDeviceSearch} className="relative">
+                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" size={13} />
+                  <input
+                    type="search"
+                    value={searchInput}
+                    onChange={(e) => setSearchInput(e.target.value)}
+                    onKeyDown={handleDeviceSearchKeyDown}
+                    placeholder={zh ? '输入设备名 / IP...' : 'Search switch / IP...'}
+                    className="w-full pl-8 pr-3 py-2 bg-white dark:bg-zinc-800 border border-gray-200/80 dark:border-zinc-700 rounded-xl text-xs outline-none focus:border-blue-500 text-gray-800 dark:text-zinc-100 placeholder-gray-400"
+                  />
+                </form>
+                <select
+                  value={siteFilter}
+                  onChange={(e) => { setSiteFilter(e.target.value); setDevicePage(1); }}
+                  className="w-full bg-white dark:bg-zinc-800 border border-gray-200/80 dark:border-zinc-700 rounded-xl px-2.5 py-2 text-xs outline-none text-gray-700 dark:text-zinc-200"
+                >
+                  <option value="all">{zh ? '全部区域' : 'All Sites'}</option>
+                  {availableSites.map((site) => ( <option key={site.id} value={site.id}>{site.name}</option> ))}
+                </select>
+                <div className="flex rounded-xl bg-gray-200/60 dark:bg-zinc-800 p-0.5">
+                  {(['all', 'online', 'offline'] as const).map((status) => (
+                    <button
+                      key={status}
+                      type="button"
+                      onClick={() => { setStatusFilter(status); setDevicePage(1); }}
+                      className={`flex-1 py-1.5 rounded-lg text-[11px] font-semibold transition-all ${statusFilter === status ? 'bg-white dark:bg-zinc-700 text-gray-900 dark:text-white shadow-2xs' : 'text-gray-500 dark:text-zinc-400'}`}
+                    >
+                      {status === 'all' && (zh ? '全部' : 'All')}
+                      {status === 'online' && (zh ? '在线' : 'Online')}
+                      {status === 'offline' && (zh ? '离线' : 'Offline')}
+                    </button>
+                  ))}
+                </div>
+                <div className="space-y-1.5">
+                  {deviceRows.length === 0 ? (
+                    <p className="py-6 text-center text-xs text-gray-400">{deviceListLoading ? (zh ? '加载中…' : 'Loading…') : (zh ? '无匹配设备' : 'No match')}</p>
+                  ) : deviceRows.map((dev) => {
+                    const online = String(dev.status || '').toLowerCase() === 'online';
+                    const active = selectedId === dev.id;
+                    return (
+                      <button
+                        key={dev.id}
+                        type="button"
+                        onClick={() => { selectDevice(dev.id); setDevicePickerOpen(false); }}
+                        className={`w-full flex items-center gap-2.5 rounded-xl border px-3 py-2.5 text-left ${active ? 'border-blue-500/50 bg-blue-50/70 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300' : 'border-gray-200/70 dark:border-zinc-700 bg-white dark:bg-zinc-800/40'}`}
+                      >
+                        <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${active ? 'bg-blue-600 text-white' : 'bg-gray-100 dark:bg-zinc-700 text-gray-500 dark:text-zinc-400'}`}>
+                          <Router size={14} />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-1.5">
+                            <p className="truncate text-xs font-bold">{dev.hostname || dev.ip_address}</p>
+                            <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${online ? 'bg-emerald-500' : 'bg-gray-300'}`} />
+                          </div>
+                          <p className="truncate text-[10px] font-mono text-gray-400 mt-0.5">{dev.ip_address}</p>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="flex items-center justify-between gap-2 border-t border-gray-200/70 dark:border-zinc-800/80 pt-2">
+                  <span className="text-[10px] tabular-nums text-gray-400">{pageStart}-{pageEnd} / {deviceTotal || 0}</span>
+                  <div className="flex items-center gap-1">
+                    <button type="button" aria-label={zh ? '上一页' : 'Previous page'} disabled={devicePage <= 1 || deviceListLoading} onClick={() => setDevicePage((page) => Math.max(1, page - 1))} className="rounded-lg p-1.5 text-gray-400 disabled:opacity-35"><ChevronLeft size={14} /></button>
+                    <span className="min-w-[40px] text-center text-[10px] font-semibold tabular-nums text-gray-500">{devicePage} / {totalDevicePages}</span>
+                    <button type="button" aria-label={zh ? '下一页' : 'Next page'} disabled={devicePage >= totalDevicePages || deviceListLoading} onClick={() => setDevicePage((page) => Math.min(totalDevicePages, page + 1))} className="rounded-lg p-1.5 text-gray-400 disabled:opacity-35"><ChevronRight size={14} /></button>
+                  </div>
+                </div>
+              </div>
+            </MobileBottomSheet>
+          </>
+        ) : (
         <div className="w-[270px] shrink-0 border-r border-gray-200/70 dark:border-zinc-800/80 bg-gray-50/40 dark:bg-zinc-900/30 flex flex-col overflow-hidden">
           <div className="p-3 border-b border-gray-200/70 dark:border-zinc-800/80 space-y-2.5">
             <form onSubmit={submitDeviceSearch} className="relative">
@@ -712,8 +812,9 @@ const NetworkMonitoring: React.FC<NetworkMonitoringProps> = ({language, devices,
             </div>
           </div>
         </div>
+        )}
         {/* ── Right: Telemetry details ── */}
-        <div className="flex-1 overflow-auto p-5 space-y-4">
+        <div className="flex-1 overflow-auto p-3 sm:p-5 space-y-4">
           {!selectedDevice ? (
             <div className="flex h-full items-center justify-center text-sm text-gray-400">
               {deviceListLoading
@@ -725,7 +826,7 @@ const NetworkMonitoring: React.FC<NetworkMonitoringProps> = ({language, devices,
           ) : (
             <>
               {/* Header card */}
-              <div className="bg-white dark:bg-zinc-900/90 border border-gray-200/70 dark:border-zinc-800/80 flex items-center justify-between rounded-2xl p-4 shadow-2xs">
+              <div className="bg-white dark:bg-zinc-900/90 border border-gray-200/70 dark:border-zinc-800/80 flex flex-wrap items-center justify-between gap-3 rounded-2xl p-4 shadow-2xs">
                 <div className="flex items-center gap-3.5">
                   <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400">
                     <Router size={18} />
@@ -861,6 +962,27 @@ const NetworkMonitoring: React.FC<NetworkMonitoringProps> = ({language, devices,
                     </div>
                   )}
                 </div>
+                {isMobile ? (
+                  upInterfaces.length === 0 ? (
+                    <div className="rounded-xl border border-gray-100 dark:border-zinc-800 px-4 py-8 text-center text-xs text-gray-400">
+                      {zh ? '暂无 UP 接口实时样本' : 'No realtime UP interface samples yet'}
+                    </div>
+                  ) : (
+                    <MobileCardList>
+                      {upInterfaces.map((it: any, idx: number) => (
+                        <MobileCard
+                          key={`${it.interface_name}-${idx}`}
+                          title={<span className="font-mono text-xs">{it.interface_name}</span>}
+                          badge={<span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300"><span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />UP</span>}
+                        >
+                          <MobileCardField label="IN / OUT" value={<span className="font-mono"><span className="text-blue-600 dark:text-blue-400">{fmtRate(it.in_bps)}</span> / <span className="text-orange-600 dark:text-orange-400">{fmtRate(it.out_bps)}</span></span>} />
+                          <MobileCardField label="BW%" value={<span className="font-mono">{Number(it.bw_in_pct || 0).toFixed(1)}% / {Number(it.bw_out_pct || 0).toFixed(1)}%</span>} />
+                          <MobileCardField label="Errors (IN/OUT/CRC)" value={<span className="font-mono text-gray-500">{Number(it.in_errors || 0)} / {Number(it.out_errors || 0)} / {Number(it.fcs_errors || 0)}</span>} />
+                        </MobileCard>
+                      ))}
+                    </MobileCardList>
+                  )
+                ) : (
                 <div className="max-h-[260px] overflow-auto border border-gray-100 dark:border-zinc-800 rounded-xl">
                   <DataTable unstyled exportConfig={{ filename: 'network-interface-health' }} className="nx-data-table nx-data-table--compact">
                     <thead className="bg-gray-50 dark:bg-zinc-800 sticky top-0 backdrop-blur-md">
@@ -903,6 +1025,7 @@ const NetworkMonitoring: React.FC<NetworkMonitoringProps> = ({language, devices,
                     </tbody>
                   </DataTable>
                 </div>
+                )}
               </div>
               {/* Trend Chart */}
               <div className="bg-white dark:bg-zinc-900/90 border border-gray-200/70 dark:border-zinc-800/80 rounded-2xl p-4 shadow-2xs space-y-3">
@@ -1010,7 +1133,7 @@ const NetworkMonitoring: React.FC<NetworkMonitoringProps> = ({language, devices,
               </div>
               {/* Alert History Timeline */}
               <div className="bg-white dark:bg-zinc-900/90 border border-gray-200/70 dark:border-zinc-800/80 rounded-2xl overflow-hidden shadow-2xs">
-                <div className="px-4 py-3 border-b border-gray-200/70 dark:border-zinc-800/80 flex items-center justify-between gap-4">
+                <div className="px-4 py-3 border-b border-gray-200/70 dark:border-zinc-800/80 flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <h3 className="text-sm font-bold text-gray-900 dark:text-white">{zh ? '设备告警时间线' : 'Device Alert Timeline'}</h3>
                     <p className="text-xs text-gray-400">{zh ? '当前设备发生的活跃与历史告警记录' : 'Active and history alerts for this device'}</p>
@@ -1037,6 +1160,36 @@ const NetworkMonitoring: React.FC<NetworkMonitoringProps> = ({language, devices,
                     </select>
                   </div>
                 </div>
+                {isMobile ? (
+                  <div className="p-3">
+                    {alerts.length === 0 ? (
+                      <p className="py-8 text-center text-xs text-gray-400">{zh ? '暂无告警记录' : 'No alerts recorded'}</p>
+                    ) : (
+                      <MobileCardList>
+                        {alerts.map((a) => {
+                          const sev = String(a.severity).toLowerCase();
+                          const isRecovered = a.resolved_at !== null;
+                          return (
+                            <MobileCard
+                              key={a.id}
+                              title={a.title}
+                              subtitle={fmtFullTime(a.created_at)}
+                              badge={
+                                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${sev === 'critical' ? 'bg-rose-50 text-rose-700' : sev === 'major' ? 'bg-amber-50 text-amber-700' : 'bg-blue-50 text-blue-700'}`}>
+                                  {sev === 'critical' ? (zh ? '严重' : 'Critical') : sev === 'major' ? (zh ? '主要' : 'Major') : (zh ? '次要' : 'Minor')}
+                                </span>
+                              }
+                            >
+                              <MobileCardField label={zh ? '状态' : 'Phase'} value={<span className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-bold ${isRecovered ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'}`}>{isRecovered ? (zh ? '已恢复' : 'Recovered') : (zh ? '告警中' : 'Active')}</span>} />
+                              {a.message && <p className="text-xs text-gray-500 dark:text-zinc-400 break-words">{a.message}</p>}
+                              {a.resolved_at && <MobileCardField label={zh ? '恢复时间' : 'Recovered'} value={fmtFullTime(a.resolved_at)} />}
+                            </MobileCard>
+                          );
+                        })}
+                      </MobileCardList>
+                    )}
+                  </div>
+                ) : (
                 <div className="overflow-auto max-h-[240px]">
                   <DataTable unstyled exportConfig={{ filename: 'network-alert-events', language: zh ? 'zh' : 'en', disabled: loading || !alertTotal, exportData: exportAllAlerts }} className="nx-data-table nx-data-table--compact">
                     <thead className="bg-gray-50 dark:bg-zinc-800 sticky top-0">
@@ -1078,6 +1231,7 @@ const NetworkMonitoring: React.FC<NetworkMonitoringProps> = ({language, devices,
                     </tbody>
                   </DataTable>
                 </div>
+                )}
                 {alertTotal > 10 && (
                   <div className="flex flex-col gap-3 px-5 py-3 border-t border-gray-200/70 dark:border-zinc-800/80 lg:flex-row lg:items-center lg:justify-between">
                     <p className="text-[10px] font-bold uppercase text-gray-400 tracking-widest">

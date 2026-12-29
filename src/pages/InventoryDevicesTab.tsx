@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useInventoryStore } from '../store/inventoryStore';
 import { useInventoryTableActions } from '../hooks/useInventoryTableActions';
@@ -9,12 +9,13 @@ import DeviceTable, { DEFAULT_COLUMNS, type ColumnVisibility, type ColumnKey } f
 import { COLUMN_KEYS, loadColumnVisibility, saveColumnVisibility, setColumnVisibility } from '../components/DeviceList/deviceColumns';
 import { ColumnSettingsButton, ListSearchInput, ListToolbar } from '../components/ui/TableListControls';
 import { apiRequest } from '../api/http';
-import { buildNetworkDeviceExportData, fetchAllNetworkDevicePages, filterNetworkDevicesForExport } from '../components/DeviceList/deviceExport';
+import { buildNetworkDeviceExportData, fetchAllNetworkDevicePages } from '../components/DeviceList/deviceExport';
 import { TableExportMenu, type TableExportData } from '../components/ui/TableExportMenu';
 import TagFilterDropdown from '../components/TagFilterDropdown';
 import PageHero from '../components/PageHero';
 import BatchPlatformBindingModal from '../components/BatchPlatformBindingModal';
 import { deviceRoleLabel } from '../domain/deviceLabels';
+import { useIsMobile } from '../hooks/useIsMobile';
 
 /* ─── Column Visibility Toggle ─── */
 const COLUMN_LABELS: Record<ColumnKey, { zh: string; en: string }> = {
@@ -70,6 +71,7 @@ const InventoryDevicesTab: React.FC<InventoryDevicesTabProps> = ({
   setSelectedDevice, setActiveTab, onRefresh, language, currentUserRole, t,
 }) => {
   const zh = language === 'zh';
+  const isMobile = useIsMobile();
   const canWrite = !currentUserRole || currentUserRole === 'Operator' || currentUserRole === 'Administrator';
   const [searchParams, setSearchParams] = useSearchParams();
   const requestedStatus = searchParams.get('status') || '';
@@ -144,9 +146,9 @@ const InventoryDevicesTab: React.FC<InventoryDevicesTabProps> = ({
   }, []);
   // ── Fetch inventory data whenever filters / pagination / refresh tick change ──
   useEffect(() => {
-    void fetchInventory();
+    void fetchInventory({ quickFilter, tagFilterIds });
   }, [
-    fetchInventory,
+    fetchInventory, quickFilter, tagFilterIds, inventoryLifecycleFilter,
     inventorySearch,
     inventorySiteIdFilter,
     inventoryPlatformFilter,
@@ -172,24 +174,14 @@ const InventoryDevicesTab: React.FC<InventoryDevicesTabProps> = ({
     });
   };
   // Status & Health Counts
-  const totalDevices = inventoryTotal || 0;
-  const offlineCount = inventoryStatusCounts['offline'] || 0;
+  const totalDevices = inventoryHealthCounts?.all_count ?? inventoryTotal ?? 0;
+  const offlineCount = inventoryHealthCounts?.offline ?? inventoryStatusCounts['offline'] ?? 0;
   const onlineCount = inventoryStatusCounts['online'] || 0;
   const warningCount = inventoryHealthCounts?.warning ?? null;
   const stagingOrMaintCount = inventoryHealthCounts?.staging_maintenance ?? null;
   const healthyCount = inventoryHealthCounts?.healthy ?? null;
-  // Client-side filtering pipeline
-  const lifecycleRows = (inventoryLifecycleFilter && inventoryLifecycleFilter !== 'all')
-    ? inventoryRows.filter(d => d.lifecycle_status === inventoryLifecycleFilter)
-    : inventoryRows;
-  const baseRows = tagFilterIds.length > 0 ? lifecycleRows.filter(d => d.tag_ids && tagFilterIds.some(tid => d.tag_ids!.includes(tid))) : lifecycleRows;
-  const displayRows = useMemo(() => {
-    if (quickFilter === 'offline') return baseRows.filter(d => d.status === 'offline');
-    if (quickFilter === 'warning') return baseRows.filter(d => d.health_status === 'warning' || d.health_status === 'critical' || (d.open_alert_count && d.open_alert_count > 0));
-    if (quickFilter === 'staging_maintenance') return baseRows.filter(d => d.lifecycle_status === 'staging' || d.lifecycle_status === 'maintenance' || d.status === 'pending');
-    if (quickFilter === 'healthy') return baseRows.filter(d => d.status === 'online' && d.health_status === 'healthy' && (!d.open_alert_count || d.open_alert_count === 0));
-    return baseRows;
-  }, [baseRows, quickFilter]);
+  // Filters apply before server pagination.
+  const displayRows = inventoryRows;
   const exportAllFilteredDevices = useCallback(async (): Promise<TableExportData> => {
     const pageSize = 1000;
     const params = new URLSearchParams({
@@ -205,14 +197,17 @@ const InventoryDevicesTab: React.FC<InventoryDevicesTabProps> = ({
       page: '1',
       page_size: String(pageSize),
     });
+    params.set('include_counts', 'false');
+    params.set('quick_filter', quickFilter);
+    params.set('lifecycle_status', inventoryLifecycleFilter || 'all');
+    if (tagFilterIds.length) params.set('tag_ids', tagFilterIds.join(','));
     type DevicePageResponse = { items?: unknown[]; total?: number };
     const devices = await fetchAllNetworkDevicePages(async (page, size) => {
       params.set('page', String(page));
       params.set('page_size', String(size));
       return apiRequest<DevicePageResponse>(`/api/devices?${params.toString()}`);
     }, pageSize);
-    const filteredDevices = filterNetworkDevicesForExport(devices, { quickFilter, lifecycleFilter: inventoryLifecycleFilter, tagFilterIds, });
-    return buildNetworkDeviceExportData(filteredDevices, { columns, language, connectionChecks: deviceConnectionChecks, });
+    return buildNetworkDeviceExportData(devices, { columns, language, connectionChecks: deviceConnectionChecks, });
   }, [
     columns,
     deviceConnectionChecks,
@@ -293,9 +288,9 @@ const InventoryDevicesTab: React.FC<InventoryDevicesTabProps> = ({
   return (
     <div className="nx-page-shell flex flex-col h-full overflow-hidden">
       <PageHero icon={Router} title={zh ? '网络设备' : t('deviceInventory')} />
-      <div className="flex-1 overflow-auto px-6 py-4 space-y-3.5">
+      <div className="flex-1 overflow-x-hidden overflow-y-auto px-3.5 pt-3.5 pb-[calc(0.875rem+var(--safe-bottom))] space-y-3.5 sm:px-6 sm:py-4">
         {/* ════ 5 联状态统计卡片 ════ */}
-        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3">
+        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-2.5 sm:gap-3">
           {([
             {
               key: 'all',
@@ -357,7 +352,7 @@ const InventoryDevicesTab: React.FC<InventoryDevicesTabProps> = ({
                 key={c.key}
                 type="button"
                 onClick={() => setQuickFilter(c.filterVal === 'all' ? 'all' : isActive ? 'all' : c.filterVal)}
-                className={`relative text-left p-3.5 rounded-2xl border transition-all duration-200 cursor-pointer group flex flex-col justify-between ${
+                className={`relative min-w-0 text-left p-3 sm:p-3.5 rounded-2xl border transition-all duration-200 cursor-pointer group flex flex-col justify-between ${
                   isActive
                     ? `bg-white dark:bg-zinc-900 shadow-md ${c.activeBorder}`
                     : 'bg-white dark:bg-zinc-900/90 border-gray-100 dark:border-zinc-800/80 hover:border-gray-200 dark:hover:border-zinc-700 hover:shadow-2xs'
@@ -407,7 +402,7 @@ const InventoryDevicesTab: React.FC<InventoryDevicesTabProps> = ({
             )}
             <ListSearchInput
                 language={language}
-                className="min-w-[220px] 2xl:max-w-[320px]"
+                className="w-full sm:w-auto sm:min-w-[220px] 2xl:max-w-[320px]"
                 aria-label={zh ? '搜索 IP、主机名、序列号或站点' : 'Search IP, hostname, serial number, or site'}
                 placeholder={zh ? '搜索 IP / 主机名 / 序列号 / 站点…' : 'Search IP / hostname / SN / site…'}
                 value={searchDraft}
@@ -419,7 +414,7 @@ const InventoryDevicesTab: React.FC<InventoryDevicesTabProps> = ({
               value={inventoryPlatformFilter}
               onChange={e => setInventoryPlatformFilter(e.target.value)}
               title={zh ? '按平台筛选' : 'Filter by platform'}
-              className={`h-9 shrink-0 px-3 rounded-xl border text-xs outline-none cursor-pointer transition-all ${
+              className={`h-10 sm:h-9 max-w-full shrink-0 px-3 rounded-xl border text-xs outline-none cursor-pointer transition-all ${
                 inventoryPlatformFilter !== 'all'
                   ? 'bg-blue-50 border-blue-200 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300 font-semibold'
                   : 'bg-gray-50 dark:bg-zinc-800 border-gray-200/80 dark:border-zinc-700 text-gray-600 dark:text-zinc-300'
@@ -446,7 +441,7 @@ const InventoryDevicesTab: React.FC<InventoryDevicesTabProps> = ({
               value={inventoryRoleFilter}
               onChange={e => setInventoryRoleFilter(e.target.value)}
               title={zh ? '按设备角色筛选' : 'Filter by device role'}
-              className={`h-9 shrink-0 px-3 rounded-xl border text-xs outline-none cursor-pointer transition-all ${
+              className={`h-10 sm:h-9 max-w-full shrink-0 px-3 rounded-xl border text-xs outline-none cursor-pointer transition-all ${
                 inventoryRoleFilter !== 'all'
                   ? 'bg-blue-50 border-blue-200 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300 font-semibold'
                   : 'bg-gray-50 dark:bg-zinc-800 border-gray-200/80 dark:border-zinc-700 text-gray-600 dark:text-zinc-300'
@@ -462,7 +457,7 @@ const InventoryDevicesTab: React.FC<InventoryDevicesTabProps> = ({
               value={inventoryStatusFilter}
               onChange={e => setInventoryStatusFilter(e.target.value)}
               title={zh ? '按在线状态筛选' : 'Filter by status'}
-              className={`h-9 shrink-0 px-3 rounded-xl border text-xs outline-none cursor-pointer transition-all ${
+              className={`h-10 sm:h-9 max-w-full shrink-0 px-3 rounded-xl border text-xs outline-none cursor-pointer transition-all ${
                 inventoryStatusFilter !== 'all'
                   ? 'bg-blue-50 border-blue-200 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300 font-semibold'
                   : 'bg-gray-50 dark:bg-zinc-800 border-gray-200/80 dark:border-zinc-700 text-gray-600 dark:text-zinc-300'
@@ -478,7 +473,7 @@ const InventoryDevicesTab: React.FC<InventoryDevicesTabProps> = ({
               value={inventoryLifecycleFilter ?? 'all'}
               onChange={e => setInventoryLifecycleFilter(e.target.value)}
               title={zh ? '按生命周期筛选' : 'Filter by lifecycle'}
-              className={`h-9 shrink-0 px-3 rounded-xl border text-xs outline-none cursor-pointer transition-all ${
+              className={`h-10 sm:h-9 max-w-full shrink-0 px-3 rounded-xl border text-xs outline-none cursor-pointer transition-all ${
                 inventoryLifecycleFilter && inventoryLifecycleFilter !== 'all'
                   ? 'bg-blue-50 border-blue-200 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300 font-semibold'
                   : 'bg-gray-50 dark:bg-zinc-800 border-gray-200/80 dark:border-zinc-700 text-gray-600 dark:text-zinc-300'
@@ -499,19 +494,21 @@ const InventoryDevicesTab: React.FC<InventoryDevicesTabProps> = ({
               </button>
             )}
             <div className="ml-auto flex shrink-0 items-center gap-2">
-              <ColumnSettingsButton
-                columns={(Object.keys(COLUMN_LABELS) as ColumnKey[]).map(key => ({
-                  key,
-                  label: COLUMN_LABELS[key][zh ? 'zh' : 'en'],
-                  required: key === 'actions' || (key === lastVisibleDeviceDataKey && DEFAULT_COLUMNS[key]),
-                  isAction: key === 'actions',
-                }))}
-                visibleKeys={COLUMN_KEYS.filter(key => columns[key])}
-                defaultVisibleKeys={COLUMN_KEYS.filter(key => DEFAULT_COLUMNS[key])}
-                onApply={handleColumnApply}
-                language={language}
-                label={zh ? '列设置' : 'Columns'}
-              />
+              {!isMobile && (
+                <ColumnSettingsButton
+                  columns={(Object.keys(COLUMN_LABELS) as ColumnKey[]).map(key => ({
+                    key,
+                    label: COLUMN_LABELS[key][zh ? 'zh' : 'en'],
+                    required: key === 'actions' || (key === lastVisibleDeviceDataKey && DEFAULT_COLUMNS[key]),
+                    isAction: key === 'actions',
+                  }))}
+                  visibleKeys={COLUMN_KEYS.filter(key => columns[key])}
+                  defaultVisibleKeys={COLUMN_KEYS.filter(key => DEFAULT_COLUMNS[key])}
+                  onApply={handleColumnApply}
+                  language={language}
+                  label={zh ? '列设置' : 'Columns'}
+                />
+              )}
               <TableExportMenu
                 filename="devices"
                 language={zh ? 'zh' : 'en'}
@@ -535,14 +532,14 @@ const InventoryDevicesTab: React.FC<InventoryDevicesTabProps> = ({
         </div>
         {/* ════ Batch Action Floating Capsule ════ */}
         {selectedDeviceIds.length > 0 && (
-          <div className="rounded-2xl border border-blue-100 dark:border-blue-900/40 bg-blue-50/60 dark:bg-blue-950/30 p-3 flex items-center justify-between gap-3 shadow-2xs animate-fadeIn">
+          <div className="rounded-2xl border border-blue-100 dark:border-blue-900/40 bg-blue-50/60 dark:bg-blue-950/30 p-3 flex flex-col items-stretch sm:flex-row sm:items-center sm:justify-between gap-2.5 sm:gap-3 shadow-2xs animate-fadeIn">
             <div className="flex items-center gap-2">
               <span className="h-6 w-6 rounded-full bg-blue-600 text-white text-xs font-bold font-mono inline-flex items-center justify-center"> {selectedDeviceIds.length} </span>
               <span className="text-xs font-semibold text-gray-700 dark:text-zinc-200">
                 {zh ? `已选中 ${selectedDeviceIds.length} 台网络设备` : `${selectedDeviceIds.length} devices selected`}
               </span>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               {canWrite && (
                 <>
                   <button
@@ -596,8 +593,8 @@ const InventoryDevicesTab: React.FC<InventoryDevicesTabProps> = ({
                       <span>{zh ? '批量标签' : 'Batch Tags'}</span>
                     </button>
                     {batchTagOpen && (
-                      <div className="absolute right-0 top-full mt-1.5 z-50 w-72 rounded-2xl border border-gray-100 dark:border-zinc-800
-                        bg-white dark:bg-zinc-900 shadow-xl shadow-black/10 dark:shadow-black/40 overflow-hidden">
+                      <div className={`${isMobile ? 'fixed inset-x-3 bottom-4' : 'absolute right-0 top-full mt-1.5 w-72'} z-50 rounded-2xl border border-gray-100 dark:border-zinc-800
+                        bg-white dark:bg-zinc-900 shadow-xl shadow-black/10 dark:shadow-black/40 overflow-hidden`}>
                         <div className="px-3.5 py-2.5 border-b border-gray-100 dark:border-zinc-800 text-xs font-bold text-gray-700 dark:text-zinc-200">
                           {zh
                             ? `为选中的 ${selectedDeviceIds.length} 台设备添加标签`
@@ -697,7 +694,7 @@ const InventoryDevicesTab: React.FC<InventoryDevicesTabProps> = ({
           onCompleted={async () => {
             setBatchPlatformOpen(false);
             setSelectedDeviceIds([]);
-            await fetchInventory();
+            await fetchInventory({ quickFilter, tagFilterIds });
             onRefresh();
           }}
         />

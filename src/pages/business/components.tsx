@@ -8,8 +8,10 @@ import { ticketSurfaceClass } from '../../components/tickets/TicketUI';
 import { classifyFailure, type LoadFailure, type Paged, type TimelineEvent } from './api';
 import { eventLabel, formatDateTime, stepLabel } from './labels';
 
+export const BUSINESS_DIALOG_CLASS = 'w-full max-h-[min(92dvh,900px)]! [&>.nx-form-dialog-footer]:pb-[var(--safe-bottom)]';
+
 export const PageShell: React.FC<{ children: React.ReactNode; label: string }> = ({ children, label }) => (
-  <div className="h-full overflow-auto px-4 py-5 sm:px-6" aria-label={label}> <div className="mx-auto w-full max-w-[1600px] space-y-4 pb-8">{children}</div> </div>
+  <div className="h-full overflow-auto px-3 py-4 sm:px-6 sm:py-5" aria-label={label}> <div className="mx-auto w-full max-w-[1600px] space-y-4 pb-[calc(2rem+var(--safe-bottom))]">{children}</div> </div>
 );
 
 export const Section: React.FC<{
@@ -20,7 +22,7 @@ export const Section: React.FC<{
   className?: string;
 }> = ({ title, icon: Icon, actions, children, className = '' }) => (
   <section className={`${ticketSurfaceClass} p-3.5 ${className}`}>
-    <div className="mb-3 flex items-center justify-between gap-2">
+    <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
       <div className="flex min-w-0 items-center gap-2">
         {Icon && <Icon size={14} className="text-[var(--ui-fg-muted)]" aria-hidden="true" />}
         <h3 className="text-[var(--ui-text-label)] font-semibold text-[var(--ui-fg)]">{title}</h3>
@@ -151,7 +153,7 @@ export function usePagedList<T>(
   return { data, phase, stale, reload: load };
 }
 
-export const segmentedClass = (active: boolean) => `rounded-lg px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-accent)] ${active
+export const segmentedClass = (active: boolean) => `min-h-[36px] whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-accent)] sm:min-h-0 ${active
   ? 'bg-[var(--ui-accent-subtle)] text-[var(--ui-accent)]'
   : 'text-[var(--ui-fg-muted)] hover:bg-[var(--ui-surface-muted)] hover:text-[var(--ui-fg)]'}`;
 
@@ -162,10 +164,10 @@ export const ScopeTabs = <K extends string>({ tabs, value, onChange, label }: {
   onChange: (key: K) => void;
   label: string;
 }) => (
-  <div role="tablist" aria-label={label} className="flex flex-wrap items-center gap-1 border-b border-[var(--ui-border)] px-4 pt-3">
+  <div role="tablist" aria-label={label} className="flex items-center gap-1 overflow-x-auto border-b border-[var(--ui-border)] px-2 pt-2 sm:px-4 sm:pt-3">
     {tabs.map((tab) => (
       <button key={tab.key} type="button" role="tab" aria-selected={value === tab.key} onClick={() => onChange(tab.key)}
-        className={`-mb-px rounded-t-xl border-b-2 px-4 py-2 text-sm font-medium transition-all ${value === tab.key
+        className={`-mb-px min-h-[44px] shrink-0 whitespace-nowrap rounded-t-xl border-b-2 px-3 py-2 text-sm font-medium transition-all sm:min-h-0 sm:px-4 ${value === tab.key
           ? 'border-[var(--ui-accent)] bg-[var(--ui-accent-subtle)] text-[var(--ui-accent)]'
           : 'border-transparent text-[var(--ui-fg-muted)] hover:text-[var(--ui-fg)]'}`}>
         {tab.label}

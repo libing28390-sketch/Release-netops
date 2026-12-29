@@ -23,7 +23,7 @@ const alertItem = (title: string, extra: Record<string, unknown> = {}) => ({
 const listResponse = (title: string) => jsonResponse({ items: [alertItem(title)], total: 1, page: 1, page_size: 10, status_counts: { open: 1 } });
 const renderAlertDesk = (showToast = vi.fn(), initialEntry = '/alerts/desk') => render(
   <MemoryRouter initialEntries={[initialEntry]}>
-    <AlertDeskTab language="en" currentUsername="operator" showToast={showToast} activeAlertSection="alerts" onNavigateAlertSection={vi.fn()} />
+    <AlertDeskTab language="en" currentUsername="operator" currentRole="Operator" showToast={showToast} activeAlertSection="alerts" onNavigateAlertSection={vi.fn()} />
   </MemoryRouter>,
 );
 
@@ -103,6 +103,14 @@ describe('AlertDeskTab search request control', () => {
     await waitFor(() => expect(countDetailCalls()).toBeGreaterThan(before));
   });
 
+  it('disables batch selection for a viewer', async () => {
+    vi.mocked(fetch).mockResolvedValue(listResponse('read-only'));
+    render(<MemoryRouter><AlertDeskTab language="en" currentUsername="viewer" currentRole="Viewer"
+      showToast={vi.fn()} activeAlertSection="alerts" onNavigateAlertSection={vi.fn()} /></MemoryRouter>);
+    await screen.findByText('read-only');
+    expect((screen.getByRole('button', { name: 'Select alert read-only' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it('gives alert selection controls accessible names and pressed state', async () => {
     vi.mocked(fetch).mockResolvedValue(listResponse('router-down'));
     renderAlertDesk();
@@ -130,5 +138,41 @@ describe('AlertDeskTab search request control', () => {
     await user.keyboard('{Escape}');
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Alert details' })).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(openDetails));
+  });
+
+  it('renders mobile card list with workflow status badge and no table below 768px', async () => {
+    const origMatchMedia = window.matchMedia;
+    Object.defineProperty(window, 'matchMedia', {
+      writable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: query.includes('max-width: 767px'),
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+      })),
+    });
+    try {
+      stubFetchRoutes((url) => {
+        if (url.includes('/activity')) return jsonResponse({ items: [] });
+        if (url.includes('/api/alerts?')) {
+          return jsonResponse({
+            items: [alertItem('mobile-link-down', { severity: 'critical', workflow_status: 'investigating', hostname: 'CORE-SW-01', device_id: 'dev-1' })],
+            total: 1, page: 1, page_size: 10, status_counts: { open: 1 },
+          });
+        }
+        return jsonResponse({ item: alertItem('mobile-link-down', { severity: 'critical', workflow_status: 'investigating' }), timeline: [] });
+      });
+      renderAlertDesk();
+      const cardTitle = await screen.findByText('mobile-link-down');
+      expect(screen.queryByRole('table')).toBeNull();
+      expect(screen.getByText('CORE-SW-01')).toBeTruthy();
+      const card = cardTitle.closest('div.space-y-2\\.5')!;
+      expect(card.textContent).toContain('Investigating');
+      expect(screen.queryByText('--')).toBeNull();
+    } finally {
+      Object.defineProperty(window, 'matchMedia', { writable: true, value: origMatchMedia });
+    }
   });
 });

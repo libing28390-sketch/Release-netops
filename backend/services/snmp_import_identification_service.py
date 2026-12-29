@@ -385,15 +385,35 @@ async def _read_identity(ip: str, settings: Mapping[str, Any]) -> dict[str, str]
     # Review #17: always use the production multi-get; tests mock it.
     snmp_auth, snmp_version = _snmp_auth_from_settings(settings)
     oids = [oid for _field, oid in fields]
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + snmp_service.SNMP_COLLECTION_TIMEOUT_SECONDS
     try:
         batch = await snmp_service.coalesced_get_many_versioned(ip, snmp_auth, oids, port, snmp_version, consumer="import_identification")
     except Exception as exc:
         identity["_probe_error"] = type(exc).__name__
         return identity
+    # Retry only transient gaps inside the original time budget. Never retry
+    # authentication errors, unsupported OIDs or backpressure from the limiter.
+    errors = getattr(batch, "errors", {}) or {}
+    needed = [IDENTITY_OIDS[k] for k in ("sys_name", "sys_object_id", "sys_descr")]
+    retry = [oid for oid in needed if not batch.get(oid) and errors.get(oid) in {
+        "transport_error", "device_timeout", "invalid_response_id",
+    }] if isinstance(batch, Mapping) else []
+    if retry and not {"security_error", "access_denied", "queue_timeout"}.intersection(errors.values()) and deadline - loop.time() > 0.1:
+        try:
+            async with asyncio.timeout_at(deadline):
+                extra = await snmp_service.coalesced_get_many_versioned(
+                    ip, snmp_auth, retry, port, snmp_version, consumer="import_identification", deadline=deadline,
+                )
+            batch = {**batch, **{oid: extra[oid] for oid in retry if extra.get(oid)}}
+        except Exception as exc:
+            logger.debug("Import identity partial retry failed (%s)", type(exc).__name__)
     for field, oid in fields:
         value = batch.get(oid) if isinstance(batch, Mapping) else None
         if value is not None:
             identity[field] = str(value).strip()
+    if errors:
+        identity["_probe_error"] = next((errors[oid] for oid in needed if oid in errors and not batch.get(oid)), "")
     return identity
 
 def _safe_result( item: Mapping[str, Any],  status: str,  message: str,  *,  hostname_sync: Mapping[str, Any] | None = None,  **details: Any,) -> dict[str, Any]:

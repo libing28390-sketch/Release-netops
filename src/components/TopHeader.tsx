@@ -166,56 +166,56 @@ const ROLE_LEVEL: Record<string, number> = { Administrator: 3, Operator: 2, View
   // Auto-focus search when opened
   useEffect(() => { if (appSwitcherOpen) { setTimeout(() => appSearchRef.current?.focus(), 60); } }, [appSwitcherOpen]);
   return (
-    <header className="theme-header h-14 md:h-16 shadow-sm px-3 md:px-8 flex items-center justify-between z-[40]">
-      <div className="flex items-center gap-2 md:gap-4 flex-1 min-w-0">
+    <header className="theme-header pt-safe md:pt-0 h-[calc(3.5rem+var(--safe-top))] md:h-16 shadow-sm px-2.5 sm:px-3 md:px-8 flex items-center justify-between gap-2 z-[40] min-w-0">
+      <div className="flex items-center gap-1.5 sm:gap-2 md:gap-4 flex-1 min-w-0">
         {isHomePage ? (
           /* Home page: Grid icon + Nexora branding */
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
             <div className="w-9 h-9 rounded-xl flex items-center justify-center flex-shrink-0" style={{ background: 'rgba(0,120,212,0.08)' }} >
               <Grid3X3 size={19} strokeWidth={1.8} style={{ color: '#0078d4' }} />
             </div>
-            <div>
-              <h2 style={{ color: 'var(--heading-text)' }} className="text-base md:text-lg font-bold tracking-tight leading-none"> {systemInfo?.system_name || 'Nexora'} </h2>
-              <p style={{ color: 'var(--dim-text)' }} className="text-[11px] hidden sm:block mt-0.5 leading-none"> {language === 'zh' ? '智能网络中枢' : 'Smart Net Hub'} </p>
+            <div className="min-w-0">
+              <h2 style={{ color: 'var(--heading-text)' }} className="text-base md:text-lg font-bold tracking-tight leading-none truncate"> {systemInfo?.system_name || 'Nexora'} </h2>
+              <p style={{ color: 'var(--dim-text)' }} className="text-[11px] hidden sm:block mt-0.5 leading-none truncate"> {language === 'zh' ? '智能网络中枢' : 'Smart Net Hub'} </p>
             </div>
           </div>
         ) : (
           /* Normal pages: home grid + sidebar toggle + page title */
-          <div className="flex items-center gap-2 md:gap-3">
+          <div className="flex items-center gap-1 sm:gap-2 md:gap-3 min-w-0 flex-1">
             <button
               onClick={onOpenDashboard}
               title={language === 'zh' ? '返回功能中心' : 'Back to Home'}
-              className={`p-2 rounded-lg transition-all ${resolvedTheme === 'dark' ? 'text-blue-400 hover:bg-white/10' : 'text-blue-600 hover:bg-blue-50/50'}`}
+              className={`p-1.5 sm:p-2 rounded-lg transition-all flex-shrink-0 ${resolvedTheme === 'dark' ? 'text-blue-400 hover:bg-white/10' : 'text-blue-600 hover:bg-blue-50/50'}`}
             >
               <Grid3X3 size={18} strokeWidth={1.8} />
             </button>
-            <div className={`w-px h-5 ${resolvedTheme === 'dark' ? 'bg-white/10' : 'bg-black/10'}`} />
+            <div className={`w-px h-5 flex-shrink-0 ${resolvedTheme === 'dark' ? 'bg-white/10' : 'bg-black/10'}`} />
             <button
               onClick={onToggleSidebar}
               title={language === 'zh' ? (sidebarCollapsed ? '展开侧栏' : '收起侧栏') : (sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar')}
-              className={`p-2 rounded-lg transition-all ${resolvedTheme === 'dark' ? 'text-white/55 hover:text-white hover:bg-white/10' : 'text-black/45 hover:text-black hover:bg-black/5'}`}
+              className={`p-1.5 sm:p-2 rounded-lg transition-all flex-shrink-0 ${resolvedTheme === 'dark' ? 'text-white/55 hover:text-white hover:bg-white/10' : 'text-black/45 hover:text-black hover:bg-black/5'}`}
             >
               <span className="md:hidden"><Menu size={20} /></span>
               <span className="hidden md:inline">{sidebarCollapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}</span>
             </button>
-            <div className="relative" ref={appSwitcherRef}>
+            <div className="relative min-w-0" ref={appSwitcherRef}>
               <button
                 onClick={() => { setAppSwitcherOpen(v => !v); setAppSearch(''); }}
-                className={`flex items-center gap-1 rounded-lg px-1.5 py-1 transition-all ${resolvedTheme === 'dark' ? 'hover:bg-white/10' : 'hover:bg-black/[0.04]'}`}
+                className={`flex items-center gap-1 rounded-lg px-1 sm:px-1.5 py-1 transition-all max-w-full min-w-0 ${resolvedTheme === 'dark' ? 'hover:bg-white/10' : 'hover:bg-black/[0.04]'}`}
               >
-                <div>
-                  <h2 className={`text-base md:text-lg font-semibold tracking-tight truncate text-left ${resolvedTheme === 'dark' ? 'text-white/92' : 'text-black/85'}`}>
+                <div className="min-w-0">
+                  <h2 className={`text-sm sm:text-base md:text-lg font-semibold tracking-tight truncate text-left ${resolvedTheme === 'dark' ? 'text-white/92' : 'text-black/85'}`}>
                     {pageTitle}
                   </h2>
-                  <p className={`text-[11px] hidden sm:block text-left ${resolvedTheme === 'dark' ? 'text-white/45' : 'text-black/40'}`}>
+                  <p className={`text-[11px] hidden sm:block text-left truncate ${resolvedTheme === 'dark' ? 'text-white/45' : 'text-black/40'}`}>
                     {new Date().toLocaleDateString()} · {systemInfo?.system_name || 'Nexora'} Control Plane
                   </p>
                 </div>
-                <ChevronDown size={14} className={`flex-shrink-0 ml-1 transition-transform ${appSwitcherOpen ? 'rotate-180' : ''} ${resolvedTheme === 'dark' ? 'text-white/45' : 'text-black/35'}`} />
+                <ChevronDown size={14} className={`flex-shrink-0 ml-0.5 sm:ml-1 transition-transform ${appSwitcherOpen ? 'rotate-180' : ''} ${resolvedTheme === 'dark' ? 'text-white/45' : 'text-black/35'}`} />
               </button>
               {appSwitcherOpen && (
                 <div
-                  className={`absolute top-full left-0 mt-1.5 w-64 rounded-xl shadow-2xl z-50 overflow-hidden transition-all duration-150 ${resolvedTheme === 'dark' ? 'bg-[#121c2d] border border-white/10' : 'bg-white border border-black/10'}`}
+                  className={`fixed left-4 top-[calc(3.5rem+var(--safe-top)+0.25rem)] sm:absolute sm:top-full sm:left-0 sm:mt-1.5 w-[calc(100vw-2rem)] sm:w-64 max-w-64 rounded-xl shadow-2xl z-50 overflow-hidden transition-all duration-150 ${resolvedTheme === 'dark' ? 'bg-[#121c2d] border border-white/10' : 'bg-white border border-black/10'}`}
                 >
                   {/* Search */}
                   <div className={`px-3 py-2.5 border-b ${resolvedTheme === 'dark' ? 'border-white/10' : 'border-black/[0.06]'}`}>
@@ -231,7 +231,7 @@ const ROLE_LEVEL: Record<string, number> = { Administrator: 3, Operator: 2, View
                     </div>
                   </div>
                   {/* App list */}
-                  <div className="max-h-[400px] overflow-auto py-1">
+                  <div className="max-h-[min(400px,calc(100dvh-8rem))] overflow-auto py-1">
                     {filteredApps.length === 0 ? (
                       <p className={`text-center text-xs py-4 ${resolvedTheme === 'dark' ? 'text-white/40' : 'text-black/40'}`}>
                         {language === 'zh' ? '无匹配结果' : 'No results'}
@@ -264,7 +264,7 @@ const ROLE_LEVEL: Record<string, number> = { Administrator: 3, Operator: 2, View
           </div>
         )}
       </div>
-      <div className="relative flex items-center gap-3" ref={userMenuRef}>
+      <div className="relative flex items-center gap-1 sm:gap-2 md:gap-3 flex-shrink-0" ref={userMenuRef}>
         <div className="relative">
           <button
             onClick={onToggleNotifications}
@@ -278,7 +278,7 @@ const ROLE_LEVEL: Record<string, number> = { Administrator: 3, Operator: 2, View
           </button>
           {showNotifications && (
             <div
-              className={`absolute top-12 right-0 w-[calc(100vw-2rem)] sm:w-80 max-w-80 rounded-xl shadow-2xl z-50 overflow-hidden transition-all duration-150 ${resolvedTheme === 'dark' ? 'bg-[#2d2d2d] border border-white/10' : 'bg-white border border-black/10'}`}
+              className={`fixed right-4 top-[calc(3.5rem+var(--safe-top)+0.25rem)] sm:absolute sm:top-12 sm:right-0 w-[calc(100vw-2rem)] sm:w-80 max-w-80 rounded-xl shadow-2xl z-50 overflow-hidden transition-all duration-150 ${resolvedTheme === 'dark' ? 'bg-[#2d2d2d] border border-white/10' : 'bg-white border border-black/10'}`}
             >
               <div className={`px-4 py-3 border-b flex items-center justify-between ${resolvedTheme === 'dark' ? 'border-white/10 bg-white/5' : 'border-black/5 bg-black/[0.02]'}`}>
                 <p className={`text-sm font-semibold ${resolvedTheme === 'dark' ? 'text-white/90' : 'text-black/80'}`}>Notifications</p>
@@ -352,19 +352,19 @@ const ROLE_LEVEL: Record<string, number> = { Administrator: 3, Operator: 2, View
             </div>
           )}
         </div>
-        <button
-          onClick={onToggleUserMenu}
-          className={`flex items-center gap-2 px-2 py-1.5 rounded-lg transition-all ${resolvedTheme === 'dark' ? 'hover:bg-white/10' : 'hover:bg-black/[0.04]'}`}
-        >
-          <div className={`w-7 h-7 rounded-full border overflow-hidden flex items-center justify-center ${resolvedTheme === 'dark' ? 'bg-white/10 border-white/10 text-white/70' : 'bg-black/10 border-black/5 text-black/60'}`}>
-            {renderAvatarContent(currentAvatar, 15)}
-          </div>
-          <span className={`text-xs font-semibold max-w-24 truncate ${resolvedTheme === 'dark' ? 'text-white/85' : 'text-black/70'}`}>{currentUser.username}</span>
-          <ChevronDown size={14} className={resolvedTheme === 'dark' ? 'text-white/45' : 'text-black/35'} />
-        </button>
+          <button
+            onClick={onToggleUserMenu}
+            className={`flex items-center gap-1.5 sm:gap-2 px-1.5 sm:px-2 py-1.5 rounded-lg transition-all ${resolvedTheme === 'dark' ? 'hover:bg-white/10' : 'hover:bg-black/[0.04]'}`}
+          >
+            <div className={`w-7 h-7 rounded-full border overflow-hidden flex items-center justify-center flex-shrink-0 ${resolvedTheme === 'dark' ? 'bg-white/10 border-white/10 text-white/70' : 'bg-black/10 border-black/5 text-black/60'}`}>
+              {renderAvatarContent(currentAvatar, 15)}
+            </div>
+            <span className={`hidden sm:inline text-xs font-semibold max-w-24 truncate ${resolvedTheme === 'dark' ? 'text-white/85' : 'text-black/70'}`}>{currentUser.username}</span>
+            <ChevronDown size={14} className={resolvedTheme === 'dark' ? 'text-white/45' : 'text-black/35'} />
+          </button>
         {showUserMenu && (
           <div
-            className={`absolute top-14 right-0 w-[calc(100vw-2rem)] sm:w-[300px] max-w-[300px] rounded-xl shadow-2xl z-50 overflow-hidden transition-all duration-150 ${resolvedTheme === 'dark' ? 'bg-[#2d2d2d] border border-white/[0.12]' : 'bg-white border border-black/[0.12] shadow-lg'}`}
+            className={`absolute top-14 right-0 w-[calc(100vw-2rem)] sm:w-[300px] max-w-[300px] max-h-[calc(100dvh-5rem)] overflow-y-auto rounded-xl shadow-2xl z-50 transition-all duration-150 ${resolvedTheme === 'dark' ? 'bg-[#2d2d2d] border border-white/[0.12]' : 'bg-white border border-black/[0.12] shadow-lg'}`}
           >
             {menuView === 'main' ? (
               <>

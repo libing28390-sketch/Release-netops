@@ -129,5 +129,39 @@ describe('network device table core columns', () => {
     const emptyCell = screen.getByText('没有匹配的设备').closest('td');
     expect(emptyCell?.colSpan).toBe(2 + Object.values(DEFAULT_COLUMNS).filter(Boolean).length);
   });
+
+  it('renders mobile cards without a table below 768px and preserves expand/detail actions', () => {
+    const origMatchMedia = window.matchMedia;
+    Object.defineProperty(window, 'matchMedia', {
+      writable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: query.includes('max-width: 767px'),
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+      })),
+    });
+    try {
+      const onManage = vi.fn();
+      const { onShowDetails } = renderTable({ onManage });
+      expect(screen.queryByRole('table')).toBeNull();
+      const titleEl = screen.getByText('S6850-6');
+      const card = titleEl.closest('article')!;
+      expect(within(card).getByText('10.254.0.6')).toBeTruthy();
+      expect(within(card).getByText('NET-BJ-00112')).toBeTruthy();
+      expect(within(card).getByText('WH-DC-02 (WH-DC-02-R01 · U16)')).toBeTruthy();
+      fireEvent.click(within(card).getByRole('button', { name: '详情' }));
+      expect(within(card).getByText('硬件')).toBeTruthy();
+      fireEvent.click(within(card).getByRole('button', { name: '管理 / 配置' }));
+      expect(onManage).toHaveBeenCalledWith(sampleDevice);
+      expect(onShowDetails).not.toHaveBeenCalled();
+      fireEvent.click(card);
+      expect(onShowDetails).toHaveBeenCalledWith(sampleDevice);
+    } finally {
+      Object.defineProperty(window, 'matchMedia', { writable: true, value: origMatchMedia });
+    }
+  });
 });
 

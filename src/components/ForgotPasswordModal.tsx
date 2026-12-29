@@ -163,7 +163,7 @@ const ForgotPasswordModal: React.FC<ForgotPasswordModalProps> = ({ open, onClose
   return (
     <AnimatePresence>
       {open && (
-        <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed inset-0 z-[9999] flex items-center justify-center p-4" >
+        <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed inset-0 z-[9999] flex items-center justify-center p-2 sm:p-4" >
           {/* backdrop */}
           <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={onClose} />
           <motion.div
@@ -171,7 +171,7 @@ const ForgotPasswordModal: React.FC<ForgotPasswordModalProps> = ({ open, onClose
             animate={{ scale: 1, opacity: 1, y: 0 }}
             exit={{ scale: 0.92, opacity: 0, y: 20 }}
             transition={{ type: 'spring', duration: 0.4 }}
-            className="relative w-full max-w-[440px] rounded-[24px] border border-white/[0.08] bg-[#0a1628]/95 backdrop-blur-xl shadow-[0_32px_80px_rgba(0,0,0,0.5),inset_0_1px_0_rgba(255,255,255,0.06)]"
+            className="relative w-full max-w-[440px] max-h-[92dvh] overflow-y-auto rounded-[24px] border border-white/[0.08] bg-[#0a1628]/95 backdrop-blur-xl shadow-[0_32px_80px_rgba(0,0,0,0.5),inset_0_1px_0_rgba(255,255,255,0.06)]"
           >
             {/* top accent */}
             <div className="h-[2px] rounded-t-[24px] bg-gradient-to-r from-transparent via-[#06b6d4]/60 to-transparent" />
@@ -183,7 +183,7 @@ const ForgotPasswordModal: React.FC<ForgotPasswordModalProps> = ({ open, onClose
             >
               <X size={16} />
             </button>
-            <div className="px-8 pt-7 pb-7">
+            <div className="px-5 py-6 sm:px-8 sm:pt-7 sm:pb-7">
               {/* header */}
               <div className="mb-6">
                 <h3 className="text-lg font-bold text-white/90 tracking-tight">{t('fpTitle')}</h3>

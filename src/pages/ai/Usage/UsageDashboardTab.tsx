@@ -293,11 +293,11 @@ export const UsageDashboardTab: React.FC = () => {
             title={zh ? '按 Provider / Model 分布' : 'Provider & Model Breakdown'}
             actions={<span className="text-xs text-fg-subtle">{breakdown.length} {zh ? '个组合' : 'entries'}</span>}
           />
-          <div className="overflow-x-auto">
+          <div className="nx-scroll-hint-x overflow-x-auto">
             <table className="w-full min-w-[560px] border-collapse text-left text-[13px]">
               <thead className="border-b border-line">
                 <tr>
-                  <th className={thClass}>Model</th>
+                  <th className={cn(thClass, 'nx-mobile-sticky-col')}>Model</th>
                   <th className={thClass}>Provider</th>
                   <th className={cn(thClass, 'text-right')}>{zh ? '请求' : 'Requests'}</th>
                   <th className={cn(thClass, 'text-right')}>Tokens</th>
@@ -309,7 +309,7 @@ export const UsageDashboardTab: React.FC = () => {
                   const providerLabel = formatDisplayProvider(item.provider_name, item.provider_id, zh);
                   return (
                   <tr key={`${item.provider_id}-${item.model_id}-${idx}`} className="hover:bg-accent-subtle">
-                    <td className={cn(tdClass, 'max-w-[280px] truncate font-medium text-fg')} title={modelLabel}>{modelLabel}</td>
+                    <td className={cn(tdClass, 'nx-mobile-sticky-col max-w-[200px] truncate font-medium text-fg sm:max-w-[280px]')} title={modelLabel}>{modelLabel}</td>
                     <td className={cn(tdClass, 'max-w-[220px] truncate text-xs text-fg-muted')} title={providerLabel}>{providerLabel}</td>
                     <td className={cn(tdClass, 'text-right tabular-nums text-fg')}>{item.requests.toLocaleString()} {zh ? '次' : 'req'}</td>
                     <td className={cn(tdClass, 'text-right font-mono tabular-nums text-fg')}>{(item.input_tokens + item.output_tokens).toLocaleString()} tok</td>
@@ -375,8 +375,8 @@ export const UsageDashboardTab: React.FC = () => {
           </div>
         ) : (
           <>
-            <div className="overflow-x-auto">
-              <DataTable unstyled exportConfig={{ filename: 'ai-usage-audit', language: zh ? 'zh' : 'en', disabled: loading || logs.length === 0, exportData: auditExportData }} className="min-w-[1200px] w-full border-collapse text-left text-[13px]">
+            <div className="nx-scroll-hint-x overflow-x-auto">
+              <DataTable unstyled stickyFirstColumn exportConfig={{ filename: 'ai-usage-audit', language: zh ? 'zh' : 'en', disabled: loading || logs.length === 0, exportData: auditExportData }} className="min-w-[1200px] w-full border-collapse text-left text-[13px]">
                 <thead className="border-b border-line">
                   <tr>
                     <th data-export="include" className={thClass}>Request ID</th>

@@ -15,7 +15,16 @@ import {
 export const fmtTime = (iso: string) => {
   if (!iso) return '—';
   try {
-    return new Date(iso).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+    const date = new Date(iso);
+    if (!Number.isFinite(date.getTime())) return iso;
+    const includeYear = date.getFullYear() !== new Date().getFullYear();
+    return date.toLocaleString('zh-CN', {
+      ...(includeYear ? { year: 'numeric' as const } : {}),
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
   } catch { return iso; }
 };
 
@@ -119,6 +128,36 @@ export const describeCurrentResponsibility = (order: ChangeOrder, lang: string):
       return { stage: statusLabel(order.status, lang), owner: requester };
     default:
       return { stage: statusLabel(order.status, lang), owner: '—' };
+  }
+};
+
+/** Actionable next-stage hint for the table's handling column (avoids repeating the status pill). */
+export const describeHandlingHint = (order: ChangeOrder, lang: string, now = Date.now()): string => {
+  const zh = lang === 'zh';
+  const todoKind = (order as ChangeOrder & { todo_kind?: string }).todo_kind;
+  switch (order.status) {
+    case 'draft': return zh ? '待提交' : 'Draft to submit';
+    case 'rejected': return zh ? '待修改重提' : 'Needs revision';
+    case 'initial_review':
+    case 'pending': return zh ? '待初审' : 'Pending initial review';
+    case 'final_review': return zh ? '待终审' : 'Pending final approval';
+    case 'approved':
+      return getChangeOrderWindowState(order, now) === 'ended'
+        ? (zh ? '窗口已过期 · 需重排/废除' : 'Window expired')
+        : (zh ? '待进入实施' : 'Ready to implement');
+    case 'implementing':
+    case 'executing':
+      return todoKind === 'business_verification'
+        ? (zh ? '待业务验证' : 'Pending business check')
+        : (zh ? '实施与验证中' : 'In implementation');
+    case 'implementation_review': return zh ? '待复核结果' : 'Pending result review';
+    case 'implementation_result_review': return zh ? '待初审人确认' : 'Pending initial reviewer';
+    case 'failed': return zh ? '失败待处理/回退' : 'Needs failure handling';
+    case 'rollback_in_progress': return zh ? '回退执行中' : 'Rollback in progress';
+    case 'completed':
+    case 'rolled_back':
+    case 'cancelled': return '';
+    default: return '';
   }
 };
 

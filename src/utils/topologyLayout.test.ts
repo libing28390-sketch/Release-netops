@@ -73,5 +73,45 @@ describe('buildRingGroupPositions', () => {
     expect(first.OUTSIDE).toBeUndefined();
     expect(new Set(Object.values(first).map((point) => `${point.x}:${point.y}`)).size).toBe(4);
   });
+
+  it('orders non-alphabetical ring members along cycle traversal order with zero bowtie crossings', () => {
+    // Cycle A -> C -> B -> D -> A (alphabetical order A,B,C,D creates a bowtie crossing!)
+    const nodes = ['A', 'B', 'C', 'D'].map((id) => ({ id }));
+    const links = [
+      { source_device_id: 'A', target_device_id: 'C', relation_type: 'RING' },
+      { source_device_id: 'C', target_device_id: 'B', relation_type: 'RING' },
+      { source_device_id: 'B', target_device_id: 'D', relation_type: 'RING' },
+      { source_device_id: 'D', target_device_id: 'A', relation_type: 'RING' },
+    ];
+    const positions = buildRingGroupPositions(nodes, links, 800, 600);
+    const reversed = buildRingGroupPositions(nodes, [...links].reverse(), 800, 600);
+    expect(reversed).toEqual(positions);
+    const metrics = measureTopologyLayout(
+      nodes.map((n) => ({ id: n.id, ...positions[n.id] })),
+      links,
+    );
+    expect(metrics.crossings).toBe(0);
+  });
+
+  it('respects virtual layoutWidth and seedPositions beyond viewport width instead of clamping', () => {
+    const nodes = ['R1', 'R2', 'R3', 'R4'].map((id) => ({ id }));
+    const links = [
+      { source_device_id: 'R1', target_device_id: 'R2', relation_type: 'RING' },
+      { source_device_id: 'R2', target_device_id: 'R3', relation_type: 'RING' },
+      { source_device_id: 'R3', target_device_id: 'R4', relation_type: 'RING' },
+      { source_device_id: 'R4', target_device_id: 'R1', relation_type: 'RING' },
+    ];
+    const seedPositions = {
+      R1: { x: 2600, y: 300 },
+      R2: { x: 2700, y: 300 },
+      R3: { x: 2800, y: 300 },
+      R4: { x: 2900, y: 300 },
+    };
+    const positions = buildRingGroupPositions(nodes, links, 1000, 600, seedPositions, 3600);
+    expect(positions.R1.x).toBeGreaterThan(2000);
+    expect(positions.R2.x).toBeGreaterThan(2000);
+    expect(positions.R3.x).toBeGreaterThan(2000);
+    expect(positions.R4.x).toBeGreaterThan(2000);
+  });
 });
 

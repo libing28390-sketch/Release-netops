@@ -14,6 +14,8 @@ import { splitOutputByCommand, downloadInspJSON } from '../helpers';
 import { buildPlaybookMarkdownReport, classifyCommandBlock, parseStructuredInspectionOutput, triggerTextDownload } from '../playbookOutputParser';
 import { buildExecutionSnapshotExportData, getExecutionSnapshotCells } from '../executionSnapshotExport';
 import { useEscapeClose } from '../../../hooks/useEscapeClose';
+import { useIsMobile } from '../../../hooks/useIsMobile';
+import { MobileCard, MobileCardField, MobileCardList } from '../../../components/ui/MobileCardList';
 
 type InspectionHealthKind = 'healthy' | 'warning' | 'critical' | 'not_collected' | 'unknown';
 interface InspectionSummaryIssue { severity: 'critical' | 'warning'; reason: string; suggestion: string; key: string; }
@@ -229,10 +231,10 @@ const ExecutionDetail: React.FC<ExecutionDetailProps> = (props) => {
   return (
     <AnimatePresence>
       {open && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 sm:p-6 lg:p-8">
+        <div className="fixed inset-0 z-[100] flex items-center justify-center p-0 sm:p-6 lg:p-8">
           <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={onClose} className="absolute inset-0 bg-black/50 backdrop-blur-sm" />
-          <motion.div initial={{ opacity: 0, scale: 0.95, y: 20 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.95, y: 20 }} className={`relative bg-white rounded-[2rem] shadow-2xl w-full ${isDeniedNotice ? 'max-w-xl h-auto max-h-[calc(100vh-2rem)]' : 'max-w-6xl h-[90vh]'} overflow-hidden flex flex-col z-10 border border-black/10`}>
-            <div className="px-6 py-4 border-b border-black/5 flex items-center justify-between bg-black/[0.015] flex-shrink-0">
+          <motion.div initial={{ opacity: 0, scale: 0.95, y: 20 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.95, y: 20 }} className={`relative bg-white shadow-2xl w-full ${isDeniedNotice ? 'max-w-xl h-auto max-h-[92dvh] rounded-2xl mx-2 sm:mx-0' : 'max-w-6xl h-[100dvh] rounded-none sm:h-[90dvh] sm:rounded-[2rem] pb-[env(safe-area-inset-bottom,0px)]'} overflow-hidden flex flex-col z-10 border border-black/10`}>
+            <div className="px-4 py-3 sm:px-6 sm:py-4 border-b border-black/5 flex items-center justify-between gap-2 bg-black/[0.015] flex-shrink-0">
               <div className="flex items-center gap-3">
                 <div className="w-10 h-10 rounded-xl bg-indigo-50 flex items-center justify-center text-indigo-600 border border-indigo-100"><Activity size={18} /></div>
                 <div><h3 className="text-base font-bold text-blue-900">{selectedLog.name}</h3><p className="text-[10px] text-black/30 font-mono mt-0.5">{zh ? '编号：' : 'ID: '}{selectedLog.id}</p></div>
@@ -308,8 +310,8 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
   }, [inspectionDetail?.results, zh]);
 
   return (
-    <div className="flex flex-col md:flex-row h-full">
-      <div className="w-full md:w-4/12 border-r border-black/5 flex flex-col h-full bg-slate-50/50">
+    <div className="flex flex-col md:flex-row h-full min-h-0">
+      <div className="w-full md:w-4/12 max-h-[40%] shrink-0 border-b border-black/5 md:max-h-none md:border-b-0 md:border-r flex flex-col md:h-full bg-slate-50/50">
         <div className="p-4 border-b border-black/5 bg-white flex items-center justify-between">
           <span className="text-xs font-bold text-black/50">{zh ? '设备巡检结果' : 'Inspection Results'}</span>
           <span className="text-[10px] font-bold text-black/20 uppercase tracking-widest tabular-nums">{inspectionDetail?.results?.length || 0} {zh ? '台设备' : 'Devices'}</span>
@@ -398,9 +400,9 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
                     <ChevronRight size={14} className="shrink-0 text-white/40 transition-transform group-open:rotate-90" />
                   </summary>
                   <div className="p-4 pt-1 space-y-6">
-                    <div className="flex items-center gap-1 border-b border-white/10 px-2">
+                    <div className="flex items-center gap-1 border-b border-white/10 px-2 overflow-x-auto">
                       {([['analysis', '指标分析', 'Analysis'], ['snapshot', '指标快照', 'Snapshot'], ['compliance', '合规检查', 'Compliance'], ['raw', '原始输出', 'Raw Output']] as [InspDetailTab, string, string][]).map(([k, z, e]) => (
-                        <button key={k} onClick={() => { setInspDetailTab(k); setTrendData(null); }} className={`px-3 py-1.5 text-[11px] font-bold uppercase tracking-wider transition-colors ${inspDetailTab === k ? 'text-cyan-400 border-b-2 border-cyan-400' : 'text-white/40 hover:text-white/70'}`}>{zh ? z : e}</button>
+                        <button key={k} onClick={() => { setInspDetailTab(k); setTrendData(null); }} className={`shrink-0 whitespace-nowrap min-h-9 sm:min-h-0 px-3 py-1.5 text-[11px] font-bold uppercase tracking-wider transition-colors ${inspDetailTab === k ? 'text-cyan-400 border-b-2 border-cyan-400' : 'text-white/40 hover:text-white/70'}`}>{zh ? z : e}</button>
                       ))}
                     </div>
                     {inspDetailTab === 'analysis' && <AnalysisTab zh={zh} analysis={analysis} correlatedRisks={correlatedRisks} trendData={trendData} trendLoading={trendLoading} setTrendData={setTrendData} onFetchTrend={onFetchTrend} deviceId={res.device_id} />}
@@ -420,7 +422,9 @@ export const InspectionView: React.FC<InspectionViewProps> = ({
   );
 };
 
-const AnalysisTab: React.FC<{ zh: boolean; analysis: any[]; correlatedRisks: any[]; trendData: any; trendLoading: boolean; setTrendData: (d: any) => void; onFetchTrend: (deviceId: string, metric: string) => void; deviceId: string }> = ({ zh, analysis, correlatedRisks, trendData, trendLoading, setTrendData, onFetchTrend, deviceId }) => (
+const AnalysisTab: React.FC<{ zh: boolean; analysis: any[]; correlatedRisks: any[]; trendData: any; trendLoading: boolean; setTrendData: (d: any) => void; onFetchTrend: (deviceId: string, metric: string) => void; deviceId: string }> = ({ zh, analysis, correlatedRisks, trendData, trendLoading, setTrendData, onFetchTrend, deviceId }) => {
+  const isMobile = useIsMobile();
+  return (
   <div className="space-y-4">
     {correlatedRisks.length > 0 && (
       <div className="space-y-2">
@@ -451,6 +455,29 @@ const AnalysisTab: React.FC<{ zh: boolean; analysis: any[]; correlatedRisks: any
       </div>
     )}
     {analysis.length > 0 ? (
+      isMobile ? (
+        <div className="space-y-2.5">
+          {analysis.map((a, i) => {
+            const st = normalizeInspectionHealth(a.status);
+            return (
+              <div key={i} className={`rounded-xl border border-white/10 p-3 space-y-1.5 text-[11px] ${st === 'critical' ? 'bg-red-500/15' : st === 'warning' ? 'bg-amber-500/15' : 'bg-white/5'}`}>
+                <div className="flex items-start justify-between gap-2">
+                  <span className="font-bold text-white/90 break-words">{a.metric}</span>
+                  <span className={`shrink-0 text-[11px] font-bold px-1.5 py-0.5 rounded ${st === 'critical' ? 'bg-red-500/30 text-red-300' : st === 'warning' ? 'bg-amber-500/30 text-amber-300' : st === 'healthy' ? 'bg-emerald-500/30 text-emerald-300' : 'bg-slate-500/30 text-slate-300'}`}>{getInspectionIssueLabel(st, zh)}</span>
+                </div>
+                <div className="flex items-baseline justify-between gap-2"><span className="text-white/45">{zh ? '当前值' : 'Value'}</span><span className="font-mono text-white/85">{String(a.value ?? '—')}</span></div>
+                {a.conclusion && <div className="text-white/65 leading-relaxed">{a.conclusion}</div>}
+                {a.suggestion && <div className="text-cyan-300/80 leading-relaxed">{a.suggestion}</div>}
+                {typeof a.value === 'number' && a.key && (
+                  <div className="pt-1 flex justify-end">
+                    <ActionIconButton icon={Activity} label={zh ? '查看趋势' : 'View trend'} variant="accent" className="min-h-9 min-w-9" onClick={() => onFetchTrend(deviceId, a.key)} />
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      ) : (
       <DataTable unstyled exportConfig={{ filename: 'execution-analysis-results' }} className="nx-data-table nx-data-table--compact text-[11px]">
         <thead><tr className="text-white/50 border-b border-white/10">
           {([['指标', 'Metric'], ['当前值', 'Value'], ['状态', 'Status'], ['诊断结论', 'Conclusion'], ['建议', 'Suggestion']] as const).map(([z, e]) => <th key={e} className="text-left py-2 px-2 font-bold uppercase tracking-wider">{zh ? z : e}</th>)}
@@ -474,13 +501,30 @@ const AnalysisTab: React.FC<{ zh: boolean; analysis: any[]; correlatedRisks: any
           })}
         </tbody>
       </DataTable>
+      )
     ) : <div className="text-white/30 text-center py-6 text-xs italic">{zh ? '暂无分析结果' : 'No analysis available'}</div>}
   </div>
-);
+  );
+};
 
-const SnapshotTab: React.FC<{ zh: boolean; metricsObj: Record<string, any> }> = ({ zh, metricsObj }) => (
+const SnapshotTab: React.FC<{ zh: boolean; metricsObj: Record<string, any> }> = ({ zh, metricsObj }) => {
+  const isMobile = useIsMobile();
+  return (
   <div className="space-y-2">
-    {Object.keys(metricsObj).length === 0 ? <div className="text-white/30 text-center py-6 text-xs italic">{zh ? '暂无指标数据' : 'No metrics'}</div> : (
+    {Object.keys(metricsObj).length === 0 ? <div className="text-white/30 text-center py-6 text-xs italic">{zh ? '暂无指标数据' : 'No metrics'}</div> : isMobile ? (
+      <div className="space-y-2">
+        {Object.entries(metricsObj).map(([key, val]) => {
+          const { value, error, isError } = getExecutionSnapshotCells(key, val);
+          return (
+            <div key={key} className="rounded-xl border border-white/10 bg-white/5 p-3 space-y-1 text-[11px]">
+              <div className={`font-mono break-all ${isError ? 'text-red-400' : 'text-white/85'}`}>{key}</div>
+              <div className="font-mono text-white/70 break-words">{value || '—'}</div>
+              {error && <div className="text-red-400 text-[10px]">⚠ {error}</div>}
+            </div>
+          );
+        })}
+      </div>
+    ) : (
       <DataTable unstyled exportConfig={{ filename: 'execution-collected-metrics', exportData: buildExecutionSnapshotExportData(metricsObj, zh ? 'zh' : 'en') }} className="nx-data-table nx-data-table--compact text-[11px]">
         <thead><tr className="text-white/50 border-b border-white/10">{([['指标键', 'Metric Key'], ['值', 'Value'], ['错误', 'Error']] as const).map(([z, e]) => <th key={e} className="text-left py-2 px-2 font-bold uppercase tracking-wider">{zh ? z : e}</th>)}</tr></thead>
         <tbody>
@@ -492,11 +536,31 @@ const SnapshotTab: React.FC<{ zh: boolean; metricsObj: Record<string, any> }> = 
       </DataTable>
     )}
   </div>
-);
+  );
+};
 
-const ComplianceTab: React.FC<{ zh: boolean; complianceItems: any[] }> = ({ zh, complianceItems }) => (
+const ComplianceTab: React.FC<{ zh: boolean; complianceItems: any[] }> = ({ zh, complianceItems }) => {
+  const isMobile = useIsMobile();
+  return (
   <div className="space-y-2">
-    {complianceItems.length === 0 ? <div className="text-white/30 text-center py-6 text-xs italic">{zh ? '暂无合规检查项' : 'No compliance checks defined'}</div> : (
+    {complianceItems.length === 0 ? <div className="text-white/30 text-center py-6 text-xs italic">{zh ? '暂无合规检查项' : 'No compliance checks defined'}</div> : isMobile ? (
+      <div className="space-y-2">
+        {complianceItems.map((c, i) => {
+          const st = normalizeInspectionHealth(c.status);
+          const [cls, txt] = st === 'healthy' ? ['text-emerald-400', `✓ ${zh ? '通过' : 'Pass'}`] : st === 'critical' ? ['text-red-400', `✗ ${zh ? '失败' : 'Fail'}`] : st === 'warning' ? ['text-amber-400', `! ${zh ? '警告' : 'Warning'}`] : ['text-slate-400', `— ${getInspectionIssueLabel(st, zh)}`];
+          return (
+            <div key={i} className="rounded-xl border border-white/10 bg-white/5 p-3 space-y-1 text-[11px]">
+              <div className="flex items-start justify-between gap-2">
+                <span className="font-bold text-white/90 break-words">{c.metric}</span>
+                <span className={`shrink-0 ${cls} text-[10px] font-bold`}>{txt}</span>
+              </div>
+              <div className="font-mono text-white/70 break-words">{String(c.value ?? '—')}</div>
+              {c.conclusion && <div className="text-white/55 leading-relaxed">{c.conclusion}</div>}
+            </div>
+          );
+        })}
+      </div>
+    ) : (
       <DataTable unstyled exportConfig={{ filename: 'execution-compliance-results' }} className="nx-data-table nx-data-table--compact text-[11px]">
         <thead><tr className="text-white/50 border-b border-white/10">{([['合规项', 'Item'], ['当前值', 'Value'], ['状态', 'Status'], ['说明', 'Description']] as const).map(([z, e]) => <th key={e} className="text-left py-2 px-2 font-bold uppercase tracking-wider">{zh ? z : e}</th>)}</tr></thead>
         <tbody>
@@ -509,7 +573,8 @@ const ComplianceTab: React.FC<{ zh: boolean; complianceItems: any[] }> = ({ zh, 
       </DataTable>
     )}
   </div>
-);
+  );
+};
 
 const RawOutputTab: React.FC<{
   zh: boolean; res: any; rawOutputs: Record<string, string>; analysis: any[]; findings: any[];
@@ -608,6 +673,7 @@ const ConfigBackupRunView: React.FC<{
   zh: boolean; selectedLog: UnifiedExecutionLog; detail: ConfigBackupRunDetail | null; error: string; loading: boolean;
   page: number; statusFilter: BackupDetailStatus; onPageChange: (page: number) => void; onStatusFilterChange: (status: BackupDetailStatus) => void; onRetry: () => void;
 }> = ({ zh, selectedLog, detail, error, loading, page, statusFilter, onPageChange, onStatusFilterChange, onRetry }) => {
+  const isMobile = useIsMobile();
   const counts = [
     { label: zh ? '設備總數' : 'Total', value: selectedLog.total_devices, tone: 'text-slate-700' },
     { label: zh ? '成功' : 'Success', value: selectedLog.success_count, tone: 'text-emerald-600' },
@@ -645,6 +711,28 @@ const ConfigBackupRunView: React.FC<{
           <div className="flex min-h-40 items-center justify-center gap-2 text-xs text-black/35"><RotateCcw size={16} className="animate-spin" />{zh ? '正在加载设备结果…' : 'Loading device results…'}</div>
         ) : !detail?.devices.length ? (
           <div className="flex min-h-40 items-center justify-center rounded-2xl border border-dashed border-black/10 text-xs text-black/35">{detail?.total === 0 && statusFilter === 'all' ? (zh ? '该批次没有设备结果' : 'This batch has no device results') : (zh ? '此筛选条件下没有设备结果' : 'No device results match this filter')}</div>
+        ) : isMobile ? (
+          <MobileCardList>
+            {detail.devices.map((d, i) => {
+              const [lbl, tone] = statusMeta(d.status), low = d.status.toLowerCase();
+              return (
+                <MobileCard
+                  key={d.device_id || d.ip_address || `${d.hostname || 'device'}-${i}`}
+                  title={d.hostname || d.device_id || '--'}
+                  subtitle={<span className="font-mono">{d.ip_address || '--'}</span>}
+                  badge={<span className={`inline-flex rounded-full px-2.5 py-1 text-[11px] font-bold ${tone}`}>{lbl}</span>}
+                >
+                  {['failed', 'error', 'unreachable', 'unknown', 'skipped'].includes(low) && (
+                    <MobileCardField label={zh ? '原因' : 'Reason'} value={d.reason || '--'} />
+                  )}
+                  {['failed', 'error', 'unreachable'].includes(low) && d.detail && (
+                    <MobileCardField label={zh ? '详细说明' : 'Details'} value={d.detail} />
+                  )}
+                  <MobileCardField label={zh ? '耗时' : 'Duration'} value={<span className="font-mono">{d.duration_ms == null ? '--' : `${d.duration_ms} ms`}</span>} />
+                </MobileCard>
+              );
+            })}
+          </MobileCardList>
         ) : (
           <div className="overflow-x-auto rounded-xl border border-black/5 bg-white">
             <table className="w-full min-w-[820px] border-collapse text-left">
@@ -724,8 +812,8 @@ const PlaybookView: React.FC<{
   const selDev = devices.find((d) => d.id === selectedPbDevice);
 
   return (
-    <div className="flex flex-col md:flex-row h-full">
-      <div className="w-full md:w-4/12 border-r border-black/5 flex flex-col h-full bg-slate-50/50">
+    <div className="flex flex-col md:flex-row h-full min-h-0">
+      <div className="w-full md:w-4/12 max-h-[38%] shrink-0 border-b border-black/5 md:max-h-none md:border-b-0 md:border-r flex flex-col md:h-full bg-slate-50/50">
         <div className="p-4 border-b border-black/5 bg-white flex items-center justify-between gap-2">
           <span className="text-xs font-bold text-black/60">{zh ? '执行设备情况' : 'Device Execution'}</span>
           <div className="flex items-center gap-2 text-[10px] font-semibold">

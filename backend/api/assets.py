@@ -67,12 +67,7 @@ _ASSET_MONITORING_SYNC_FIELDS = frozenset({
     'connection_method', 'management_port', 'snmp_port', 'snmp_credential_id', 'snmp_community',
     'snmp_collection_enabled', 'credential_id', 'admin_credential_id',
 })
-_ONLINE_STATUS_SQL = (
-    "COALESCE(NULLIF(d.status, ''), CASE "
-    "WHEN pa.status = 'active' THEN 'online' "
-    "WHEN pa.status IN ('inactive', 'maintenance', 'decommissioned') THEN 'offline' "
-    "ELSE 'pending' END)"
-)
+_ONLINE_STATUS_SQL = "COALESCE(NULLIF(LOWER(BTRIM(d.status)), ''), 'pending')"
 _DCIM_PLACEMENT_PAYLOAD_FIELDS = (
     'rack', 'rack_unit', 'rack_id', 'rack_position', 'rack_mount_kind',
     'rack_height_u', 'rack_placement_status', 'rack_placement_source',
@@ -1639,14 +1634,14 @@ _ASSET_SEVERITIES = frozenset({"critical", "major", "warning", "healthy"})
 def _asset_severity_sql(has_monitoring: bool = True) -> str:
     if not has_monitoring:
         return "'unknown'"
-    online = "LOWER(COALESCE(NULLIF(TRIM(d.status), ''), CASE WHEN LOWER(COALESCE(pa.status, '')) = 'active' THEN 'online' WHEN LOWER(COALESCE(pa.status, '')) IN ('inactive', 'maintenance', 'decommissioned') THEN 'offline' ELSE 'pending' END))"
+    online = _ONLINE_STATUS_SQL
     lc = "LOWER(COALESCE(NULLIF(TRIM(d.lifecycle_status), ''), pa.lifecycle_status, ''))"
     st = "LOWER(COALESCE(pa.status, ''))"
     return (
         f"CASE WHEN {online} = 'offline' OR {st} IN ('inactive', 'decommissioned') OR {lc} = 'decommissioned' THEN 'critical' "
         f"WHEN {st} = 'maintenance' OR {lc} = 'maintenance' THEN 'major' "
         f"WHEN ((COALESCE(pa.warranty_expiry, '') <> '' AND pa.warranty_expiry <= ? AND pa.warranty_expiry >= ?) OR {st} = 'in_storage' OR {lc} = 'staging') THEN 'warning' "
-        "ELSE 'healthy' END"
+        f"WHEN {online} = 'online' THEN 'healthy' ELSE 'unknown' END"
     )
 
 @router.get('/assets/summary')
@@ -1686,7 +1681,7 @@ def asset_summary(_user=require_role("Viewer")):
         ):
             c = int(row['cnt']); ov = str(row['online_status'] or ('unknown' if has_monitoring else 'unmonitored')).strip().lower() or ('unknown' if has_monitoring else 'unmonitored'); pv = str(row['platform'] or 'unknown').strip() or 'unknown'; sv = str(row['severity'] or '').strip().lower()
             by_online[ov] = by_online.get(ov, 0) + c; by_platform[pv] = by_platform.get(pv, 0) + c
-            if sv in by_severity: by_severity[sv] += c
+            by_severity[sv] = by_severity.get(sv, 0) + c
         by_type = {'server': servers, 'network_device': network}
         if dumb_devices > 0:
             by_type['dumb_device'] = dumb_devices
@@ -1699,10 +1694,11 @@ def list_assets(
     device_category: str = '', lifecycle_status: str = '', status: str = 'all',
     severity: str = 'all', device_role: str = '', tag_ids: str = '', tag_match_all: bool = True,
     q: str = '', page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=1000),
+    include_facets: bool = False, sort_key: str = '', sort_direction: str = 'asc',
     _user=require_role("Viewer"),
 ):
     has_monitoring, _has_pam, has_dcim, _ledger = _asset_license_flags()
-    allowed_severities = _ASSET_SEVERITIES if has_monitoring else (_ASSET_SEVERITIES | {'unknown'})
+    allowed_severities = _ASSET_SEVERITIES | {'unknown'}
     if severity != 'all' and severity not in allowed_severities:
         raise HTTPException(status_code=422, detail='Invalid severity')
     online_sql = _online_status_sql(has_monitoring)
@@ -1710,7 +1706,7 @@ def list_assets(
     with closing(get_db_connection()) as conn:
         conditions, params = _asset_scope_clauses(conn, _user)
         for col, val, skip in (
-            ('pa.asset_type', asset_type, 'all'), ('pa.vendor', vendor, ''), ('pa.site_id', site_id, ''),
+            ('pa.asset_type', asset_type, 'all'), ('pa.site_id', site_id, ''),
             ('pa.department', department, ''), ('pa.device_category', device_category, ''),
             ("COALESCE(NULLIF(d.lifecycle_status, ''), NULLIF(pa.lifecycle_status, ''), 'staging')", lifecycle_status, 'all'),
             ('pa.device_role', device_role, ''),
@@ -1718,9 +1714,6 @@ def list_assets(
             if val and val != skip:
                 conditions.append(f'{col} = ?')
                 params.append(val)
-        if status != 'all':
-            conditions.append(f'{online_sql} = ?' if status in ('online', 'offline', 'pending', 'unmonitored') else 'pa.status = ?')
-            params.append(status)
         req_tags = [i.strip() for i in tag_ids.split(',') if i.strip()][:100]
         if req_tags:
             t_exists = ["EXISTS (SELECT 1 FROM tag_assignments dt_filter WHERE dt_filter.resource_type='device' AND dt_filter.resource_id = d.id AND dt_filter.tag_id = ?)" for _ in req_tags]
@@ -1752,16 +1745,40 @@ def list_assets(
                 params.extend([f'%{q_member}%', f'%{q_member}%'])
             conditions.append(f"({' OR '.join(search_clauses)})")
         if severity != 'all':
+            conditions.append("pa.asset_type IN ('network_device', 'server')")
             conditions.append(f"({severity_sql}) = ?")
             if has_monitoring:
                 now_str, future_str = _utc_now()[:10], (datetime.now(timezone.utc) + timedelta(days=90)).strftime('%Y-%m-%d')
                 params.extend([future_str, now_str, severity])
             else:
                 params.append(severity)
+        facets = {}
+        if include_facets:
+            facet_where = ' WHERE ' + ' AND '.join(conditions) if conditions else ''
+            status_counts, vendors = {}, set()
+            for row in conn.execute(
+                f"SELECT pa.status, pa.vendor, COUNT(*) AS cnt {_ASSET_BASE_JOIN}{facet_where} GROUP BY pa.status, pa.vendor",
+                params,
+            ):
+                if row['vendor']:
+                    vendors.add(row['vendor'])
+                if not vendor or row['vendor'] == vendor:
+                    key = row['status'] or 'unknown'
+                    status_counts[key] = status_counts.get(key, 0) + int(row['cnt'])
+            facets = {'status_counts': status_counts, 'vendors': sorted(vendors)}
+        if vendor:
+            conditions.append('pa.vendor = ?')
+            params.append(vendor)
+        if status != 'all':
+            conditions.append(f'{online_sql} = ?' if status in ('online', 'offline', 'pending', 'unmonitored') else 'pa.status = ?')
+            params.append(status)
+        sort = {'hostname': 'pa.hostname', 'vendor': 'pa.vendor', 'site_name': "COALESCE(NULLIF(s.site_name,''),s.site_code)", 'status': 'pa.status'}.get(sort_key)
+        direction = 'DESC' if sort_direction == 'desc' else 'ASC'
+        ordering = f'{sort} {direction}' if sort else 'pa.created_at DESC'
         where = (' WHERE ' + ' AND '.join(conditions)) if conditions else ''
         total = conn.execute(f'SELECT COUNT(*) {_ASSET_BASE_JOIN}{where}', params).fetchone()[0]
         if total == 0:
-            return {'items': [], 'total': 0, 'page': page, 'page_size': page_size, 'total_pages': 1}
+            return {**facets, 'items': [], 'total': 0, 'page': page, 'page_size': page_size, 'total_pages': 1}
         rows = conn.execute(
             f"""SELECT pa.*, d.id AS device_id, COALESCE(d.snmp_collection_enabled, TRUE) AS snmp_collection_enabled,
                        d.collection_policy_json AS _device_collection_policy, s.site_name, s.site_code, s.tenant_id AS site_tenant_id,
@@ -1772,7 +1789,7 @@ def list_assets(
                        COALESCE(NULLIF(pa.username,''), d.username, '') AS username,
                        sc.credential_name AS snmp_credential_name
                 {_ASSET_BASE_JOIN} LEFT JOIN credentials sc ON sc.id = COALESCE(NULLIF(pa.snmp_credential_id, ''), d.snmp_credential_id)
-                {where} ORDER BY pa.created_at DESC LIMIT ? OFFSET ?""",
+                {where} ORDER BY {ordering}, pa.id, d.id LIMIT ? OFFSET ?""",
             params + [page_size, (page - 1) * page_size],
         ).fetchall()
         items = []
@@ -1802,7 +1819,7 @@ def list_assets(
         for item in items:
             aid = str(item.get('id') or '')
             item.update({'placement': placement_map.get(aid), 'chassis_members': chassis_map.get(aid, []), **_stack_count_fields(stack_map.get(aid)), 'tags': tag_map.get(str(item.get('device_id') or ''), []), 'web_profiles': web_map.get(aid, [])})
-        return {'items': items, 'total': total, 'page': page, 'page_size': page_size, 'total_pages': max(1, -(-total // page_size))}
+        return {**facets, 'items': items, 'total': total, 'page': page, 'page_size': page_size, 'total_pages': max(1, -(-total // page_size))}
 
 @router.get('/assets/tree')
 def asset_tree(_user=require_role("Viewer")):
@@ -1812,7 +1829,7 @@ def asset_tree(_user=require_role("Viewer")):
         sc, sp = _asset_scope_clauses(conn, _user)
         group_cols = "pa.site_id, s.site_name, s.site_code, pa.asset_type, pa.device_category, pa.device_role"
         if has_monitoring:
-            group_cols += ", pa.status, d.status"
+            group_cols += f", {online_sql}"
         rows = conn.execute(
             f"""SELECT COALESCE(NULLIF(pa.asset_type, ''), 'other') AS asset_type,
                        COALESCE(NULLIF(pa.device_category, ''), 'other') AS device_category,
@@ -2604,8 +2621,26 @@ def _import_identity_result_ok(item: dict, output) -> bool:
         return False
     status = str(output.get('status') or '')
     if item.get('refresh_existing'):
-        return bool(status) and 'fail' not in status
-    return bool(output.get('detected_vendor')) or status == 'identified'
+        return status == 'serial_sync_only' and (output.get('serial_sync') or {}).get('status') not in {'failed', 'error'}
+    return (status == 'identified' and (output.get('rack_sync') or {}).get('status') != 'failed'
+            and (output.get('hostname_sync') or {}).get('status') == 'synced'
+            and bool(output.get('synced_model') or output.get('detected_model')))
+
+
+def _import_sync_detail(item, result):
+    host = result.get('hostname_sync') or {}
+    status = result.get('status') or 'identification_failed'
+    model = result.get('synced_model') or result.get('detected_model')
+    return {
+        'row': item.get('row'), 'status': status,
+        'rack_status': (result.get('rack_sync') or {}).get('status') or 'skipped',
+        'hostname_status': host.get('status') or 'failed',
+        'hostname': host.get('hostname') if host.get('status') == 'synced' else '',
+        'model_status': ('kept' if result.get('model_source') in {'existing', 'operator'} else 'synced')
+                        if status == 'identified' and model else 'unresolved',
+        'model': model if status == 'identified' else '',
+    }
+
 
 def _finish_manual_network_asset_enrichment(item: dict, actor, job_batch_id: str | None = None) -> None:
     has_monitoring, _has_pam, _has_dcim, _ledger = _asset_license_flags()
@@ -2653,7 +2688,7 @@ def _finish_manual_network_asset_enrichment(item: dict, actor, job_batch_id: str
         id_ok = _import_identity_result_ok(item, result)
         hres = result.get('hostname_sync')
         if isinstance(hres, dict):
-            h_ok = hres.get('status') != 'failed'
+            h_ok = hres.get('status') == 'synced'
             outcome['hostname_sync'] = {
                 'total': 1, 'succeeded': int(h_ok), 'failed': int(not h_ok),
                 'failed_items': [] if h_ok else [{**{k: item.get(k) for k in ('device_id', 'ip')}, 'error': hres.get('error') or ''}],
@@ -3359,71 +3394,98 @@ def import_assets(items: list[AssetImportCreate], atomic: bool = False, detailed
                     import_job_progress.start()
                 except Exception:
                     logger.warning('Asset import job %s could not start', batch_id, exc_info=True)
-            def _rec_stage(did, stage: str, ok: bool) -> None:
-                _record_job_stage(import_job_progress, did, stage, ok)
-            librenms_results: list[dict] = []
             if pending_librenms_enrollment:
                 from services.librenms_enrollment_service import enroll_imported_network_device
-                uniq_enr: dict[str, dict] = {}
-                for it in pending_librenms_enrollment:
-                    g = uniq_enr.setdefault(it['device_id'], {**it, 'rows': []})
-                    if it.get('row') not in g['rows']:
-                        g['rows'].append(it.get('row'))
-                pending_librenms_enrollment = list(uniq_enr.values())
-                async def _enroll_one(it, sem):
-                    try:
-                        async with sem:
-                            r = await enroll_imported_network_device(it['device_id'], actor=_user)
-                    except Exception as exc:
-                        logger.warning('LibreNMS enrollment failed for imported device %s (%s)', it['device_id'], type(exc).__name__)
-                        r = {'status': 'api_failed', 'message': 'LibreNMS 纳管暂时失败；资产已保存，可重新导入该行重试'}
-                    return {**it, 'status': str(r.get('status') or 'api_failed'), 'message': str(r.get('message') or ''), 'profile_applied': bool(r.get('profile_applied'))}
-                for it, out in zip(pending_librenms_enrollment, _run_import_stage(pending_librenms_enrollment, _enroll_one, limit=12)):
-                    if isinstance(out, BaseException):
-                        logger.warning('LibreNMS enrollment task failed for imported device %s (%s)', it['device_id'], type(out).__name__)
-                        librenms_results.append({**it, 'status': 'api_failed', 'message': 'LibreNMS 纳管暂时失败；资产已保存，可重新导入该行重试', 'profile_applied': False})
-                    else:
-                        librenms_results.append(out)
-                enr_by_row: dict[int, dict] = {}
-                for er in librenms_results:
-                    _rec_stage(er.get('device_id'), 'enrollment', str(er.get('status') or '') in _IMPORT_ENROLLMENT_OK_STATUSES)
-                    for cr in (er.get('rows') or [er.get('row')]):
-                        if cr is not None: enr_by_row[int(cr)] = er
-                for rr in row_results:
-                    if (er := enr_by_row.get(int(rr.get('row') or 0))):
-                        rr['librenms_enrollment'] = {k: er[k] for k in ('status', 'message', 'profile_applied')}
-            hostname_results: list[dict] = []
-            if pending_hostname_sync:
-                pending_hostname_sync = list({i['device_id']: i for i in pending_hostname_sync}.values())
-                for it, out in zip(pending_hostname_sync, _run_import_stage(pending_hostname_sync, _sync_imported_hostname_one, limit=10)):
-                    if isinstance(out, BaseException):
-                        logger.warning('Asset import hostname sync failed for device %s (%s)', it['device_id'], type(out).__name__)
-                        hostname_results.append({**it, 'status': 'failed', 'error': f'主机名同步任务异常（{type(out).__name__}）'})
-                    else:
-                        hostname_results.append(out)
-                for hr in hostname_results:
-                    _rec_stage(hr.get('device_id'), 'hostname', hr.get('status') == 'synced')
-            snmp_id_results: list[dict] = []
             if pending_snmp_identification:
                 from services.snmp_import_identification_service import identify_imported_device, sync_imported_device_chassis_serials
-                async def _ident_one(it, sem, msem):
-                    try:
-                        out = await (sync_imported_device_chassis_serials(it, sem, msem) if it.get('refresh_existing') else identify_imported_device(it, sem, msem, user=_user if isinstance(_user, dict) else None, auto_bind_platform=True))
-                    except Exception:
-                        _rec_stage(it.get('device_id'), 'identification', False); raise
-                    _rec_stage(it.get('device_id'), 'identification', _import_identity_result_ok(it, out)); return out
-                for it, out in zip(pending_snmp_identification, _run_import_stage(pending_snmp_identification, _ident_one, limit=12, use_model_sem=True)):
-                    if isinstance(out, BaseException):
-                        logger.warning('Asset import SNMP identity task failed for device %s (%s)', it['device_id'], type(out).__name__)
-                        snmp_id_results.append({**{k: it.get(k) for k in ('device_id', 'row', 'asset_tag', 'hostname', 'ip')}, 'status': 'identification_failed', 'message': 'SNMP 身份识别失败，资产已保存', 'platform_binding_status': 'skipped', 'platform_profile_id': None, 'platform_profile_name': None, 'platform_binding_message': 'SNMP 身份识别任务失败，未执行平台自动绑定'})
-                        hostname_results.append({**it, 'status': 'failed', 'hostname': '', 'error': f'主机名同步任务异常（{type(out).__name__}）'})
-                    else:
-                        if out.get('status') == 'identified' and not it.get('refresh_existing'):
-                            out['rack_sync'] = _sync_enriched_asset_rack_device(it, _user)
-                        hres = out.get('hostname_sync')
-                        if isinstance(hres, dict) and not it.get('refresh_existing'):
+            enrollments = {}
+            for it in pending_librenms_enrollment:
+                group = enrollments.setdefault(it['device_id'], {**it, 'rows': []})
+                group['rows'].append(it.get('row'))
+            hosts = {it['device_id']: it for it in pending_hostname_sync}
+            identities = {it['device_id']: it for it in pending_snmp_identification}
+            librenms_results, hostname_results, snmp_id_results = [], [], []
+
+            async def _enrich_batch():
+                # Preserve per-device dependencies without a barrier between whole stages.
+                queue = iter(dict.fromkeys([*enrollments, *hosts, *identities]))
+                probes = _aio.Semaphore(12)
+                model_probes = _aio.Semaphore(_import_model_probe_concurrency())
+                host_probes = _aio.Semaphore(10)
+                progress_lock = _aio.Lock()
+
+                async def record(did, stage, ok, detail=None):
+                    if import_job_progress is None:
+                        return
+                    async with progress_lock:
+                        try:
+                            await _aio.to_thread(import_job_progress.record, did, stage, ok, detail=detail)
+                        except Exception:
+                            logger.warning('Import job progress unavailable for %s', did, exc_info=True)
+
+                async def worker():
+                    for did in queue:
+                        if did in enrollments:
+                            it = enrollments[did]
+                            try:
+                                r = await enroll_imported_network_device(did, actor=_user)
+                                er = {**it, 'status': str(r.get('status') or 'api_failed'),
+                                      'message': str(r.get('message') or ''), 'profile_applied': bool(r.get('profile_applied'))}
+                            except Exception as exc:
+                                logger.warning('Import enrollment failed for %s (%s)', did, type(exc).__name__)
+                                er = {**it, 'status': 'api_failed', 'message': '纳管失败，已保留资产', 'profile_applied': False}
+                            librenms_results.append(er)
+                            await record(did, 'enrollment', er['status'] in _IMPORT_ENROLLMENT_OK_STATUSES)
+                        if did in hosts:
+                            it = hosts[did]
+                            try:
+                                hr = await _sync_imported_hostname_one(it, host_probes)
+                            except Exception as exc:
+                                logger.warning('Import hostname failed for %s (%s)', did, type(exc).__name__)
+                                hr = {**it, 'status': 'failed', 'error': '主机名同步失败'}
+                            hostname_results.append(hr)
+                            await record(did, 'hostname', hr['status'] == 'synced', {
+                                'row': it.get('row'), 'hostname_status': hr['status'], 'model_status': 'skipped',
+                                'hostname': hr.get('hostname') if hr['status'] == 'synced' else '',
+                            })
+                        if did not in identities:
+                            continue
+                        it = identities[did]
+                        existing = it.get('refresh_existing')
+                        try:
+                            if existing:
+                                out = await sync_imported_device_chassis_serials(it, probes, model_probes)
+                            else:
+                                out = await identify_imported_device(it, probes, model_probes,
+                                    user=_user if isinstance(_user, dict) else None, auto_bind_platform=True)
+                            if not isinstance(out, dict):
+                                raise ValueError('Missing identification result')
+                        except Exception as exc:
+                            logger.warning('Import identity failed for %s (%s)', did, type(exc).__name__)
+                            out = {**{k: it.get(k) for k in ('device_id','row','asset_tag','hostname','ip')},
+                                   'status': 'identification_failed', 'message': 'SNMP 身份识别失败，资产已保存'}
+                        if not existing:
+                            hres = out.get('hostname_sync') or {'status': 'failed', 'error': '主机名同步未完成'}
                             hostname_results.append({**it, **hres, 'previous_hostname': hres.get('previous_hostname') or it.get('hostname') or ''})
+                            if out.get('status') == 'identified':
+                                try:
+                                    out['rack_sync'] = await _aio.to_thread(_sync_enriched_asset_rack_device, it, _user)
+                                except Exception:
+                                    logger.warning('Rack sync failed for %s', did, exc_info=True)
+                                    out['rack_sync'] = {'status': 'failed'}
                         snmp_id_results.append({k: v for k, v in out.items() if k != 'hostname_sync'})
+                        detail = None if existing else _import_sync_detail(it, out)
+                        await record(did, 'identification', _import_identity_result_ok(it, out), detail)
+                await _aio.gather(*(worker() for _ in range(12)))
+
+            if enrollments or hosts or identities:
+                _aio.run(_enrich_batch())
+            for results in (librenms_results, hostname_results, snmp_id_results):
+                results.sort(key=lambda i: int(i.get('row') or 0))
+            enr_by_row = {int(rn): er for er in librenms_results for rn in er['rows'] if rn is not None}
+            for rr in row_results:
+                if er := enr_by_row.get(int(rr.get('row') or 0)):
+                    rr['librenms_enrollment'] = {k: er[k] for k in ('status', 'message', 'profile_applied')}
             host_by_dev = {i['device_id']: i for i in hostname_results}
             ident_by_dev = {i['device_id']: i for i in snmp_id_results}
             for rr in row_results:
@@ -3444,7 +3506,7 @@ def import_assets(items: list[AssetImportCreate], atomic: bool = False, detailed
                     }
             if created > 0:
                 _trigger_asset_monitoring_sync()
-            host_fails = [i for i in hostname_results if i['status'] == 'failed']
+            host_fails = [i for i in hostname_results if i['status'] != 'synced']
             enr_fails = [i for i in librenms_results if i['status'] not in (_ENROLLMENT_SUCCESS_STATUSES | {'local_snmp'})]
             enr_items = []
             for rr in row_results:
@@ -3459,7 +3521,7 @@ def import_assets(items: list[AssetImportCreate], atomic: bool = False, detailed
                     'asset_status': rs, 'status': er.get('status') or default_st,
                     'message': er.get('message') or rr.get('message') or '', 'profile_applied': bool(er.get('profile_applied')),
                 })
-            ident_cnt = sum(1 for i in snmp_id_results if i.get('detected_vendor') or i.get('status') == 'identified')
+            ident_cnt = sum(1 for i in snmp_id_results if i.get('status') == 'identified')
             return {
                 'created': created, 'skipped': skipped, 'skipped_items': skipped_items,
                 'hostname_sync': {'total': len(hostname_results), 'succeeded': len(hostname_results) - len(host_fails), 'failed': len(host_fails), 'failed_items': host_fails},

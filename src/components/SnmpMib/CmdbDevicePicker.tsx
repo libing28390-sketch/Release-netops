@@ -118,7 +118,7 @@ const CmdbDevicePicker: React.FC<CmdbDevicePickerProps> = ({open, onClose, langu
         role="dialog"
         aria-modal="true"
         aria-labelledby="cmdb-snmp-device-picker-title"
-        className="flex max-h-[82vh] w-full max-w-[720px] flex-col overflow-hidden rounded-xl border border-black/10 bg-[var(--card-bg)] shadow-2xl dark:border-white/10"
+        className="flex max-h-[92dvh] w-full max-w-[720px] flex-col overflow-hidden rounded-xl border border-black/10 bg-[var(--card-bg)] shadow-2xl dark:border-white/10"
         onMouseDown={event => event.stopPropagation()}
       >
         <header className="flex items-center justify-between gap-3 border-b border-black/8 px-4 py-3 dark:border-white/8">
@@ -197,7 +197,7 @@ const CmdbDevicePicker: React.FC<CmdbDevicePickerProps> = ({open, onClose, langu
             </div>
           )}
         </div>
-        <footer className="flex items-center justify-between gap-3 border-t border-black/6 px-4 py-2.5 text-[10px] text-black/45 dark:border-white/8 dark:text-white/45">
+        <footer className="flex items-center justify-between gap-3 border-t border-black/6 px-4 pt-2.5 pb-[calc(0.625rem+var(--safe-bottom))] text-[10px] text-black/45 dark:border-white/8 dark:text-white/45">
           <span>{hasMore ? (zh ? '匹配结果较多，请输入更具体的名称或 IP' : 'Too many matches; refine the hostname or IP') : rows.length ? (zh ? `找到 ${rows.length} 台` : `${rows.length} found`) : (zh ? '只搜索已纳管网络设备' : 'Searches managed network devices only')}</span>
           <button type="button" onClick={onClose} className="rounded-md border border-black/10 px-3 py-1.5 text-xs font-medium text-black/60 hover:bg-black/[.04] dark:border-white/10 dark:text-white/60 dark:hover:bg-white/[.06]">
             {zh ? '取消' : 'Cancel'}

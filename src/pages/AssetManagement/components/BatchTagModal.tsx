@@ -43,7 +43,7 @@ export const BatchTagModal: React.FC<BatchTagModalProps> = ({isOpen, onClose, se
     <AnimatePresence>
       {isOpen && (
         <motion.div
-          className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/45 p-2 backdrop-blur-sm sm:p-4"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
@@ -54,7 +54,7 @@ export const BatchTagModal: React.FC<BatchTagModalProps> = ({isOpen, onClose, se
             role="dialog"
             aria-modal="true"
             aria-labelledby={dialogTitleId}
-            className="nx-form-dialog-surface flex max-h-[min(720px,calc(100vh-48px))] w-full max-w-xl flex-col overflow-hidden rounded-xl border"
+            className="nx-form-dialog-surface flex max-h-[min(720px,92dvh)] w-full max-w-xl flex-col overflow-hidden rounded-xl border"
             onClick={(event) => event.stopPropagation()}
             initial={{ scale: 0.96, opacity: 0 }}
             animate={{ scale: 1, opacity: 1 }}
@@ -126,13 +126,13 @@ export const BatchTagModal: React.FC<BatchTagModalProps> = ({isOpen, onClose, se
                 ))
               )}
             </div>
-            <div className="nx-form-dialog-footer flex items-center justify-end gap-2 px-5 py-3">
-              <button type="button" onClick={onClose} className="nx-dialog-action-secondary rounded-xl border px-4 py-2 text-xs font-semibold" > {zh ? "取消" : "Cancel"} </button>
+            <div className="nx-form-dialog-footer flex flex-wrap items-center justify-end gap-2 px-4 pt-3 pb-[calc(0.75rem+var(--safe-bottom))] sm:px-5 sm:py-3">
+              <button type="button" onClick={onClose} className="nx-dialog-action-secondary min-h-10 rounded-xl border px-4 py-2 text-xs font-semibold sm:min-h-0" > {zh ? "取消" : "Cancel"} </button>
               <button
                 type="button"
                 onClick={batchTag}
                 disabled={selectedTagIds.length === 0}
-                className="nx-dialog-action-primary rounded-xl border px-5 py-2 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-40"
+                className="nx-dialog-action-primary min-h-10 rounded-xl border px-5 py-2 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-40 sm:min-h-0"
               >
                 {zh ? "应用标签" : "Apply tags"}
               </button>

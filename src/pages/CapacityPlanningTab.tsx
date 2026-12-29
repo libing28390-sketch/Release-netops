@@ -514,9 +514,9 @@ const CapacityPlanningTab: React.FC<CapacityPlanningTabProps> = ({ language, t }
           </div>
         </div>
         {/* ══════ RIGHT: Predictive Analytics ══════ */}
-        <div className="flex-1 flex flex-col gap-4 overflow-hidden min-w-0">
+        <div className="flex-1 flex flex-col gap-4 min-w-0 xl:overflow-hidden">
           {/* Summary cards */}
-          <div className="grid grid-cols-4 gap-3 flex-shrink-0">
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4 flex-shrink-0">
             {[
               {label: zh ? '风险设备' : 'At Risk', value: loading && riskItems.length === 0 ? '—' : stats.total, icon: Server, color: '#06b6d4', bg: 'rgba(6,182,212,0.08)',},
               {label: zh ? '高危' : 'Critical', value: loading && riskItems.length === 0 ? '—' : stats.critical, icon: Flame, color: '#dc2626', bg: 'rgba(239,68,68,0.08)',},
@@ -684,7 +684,7 @@ const CapacityPlanningTab: React.FC<CapacityPlanningTabProps> = ({ language, t }
                     : (zh ? '无阻塞线速转发 (Non-blocking)' : 'Non-blocking Line-rate')}
                 </span>
               </div>
-              <div className="grid grid-cols-4 gap-4 text-[11px]">
+              <div className="grid grid-cols-2 gap-4 text-[11px] lg:grid-cols-4">
                 <div className="flex flex-col gap-0.5">
                   <span style={{ color: 'var(--muted-text)' }}>{zh ? '物理接口总数' : 'Total Ports'}</span>
                   <span className="text-sm font-bold" style={{ color: 'var(--heading-text)' }}> {deviceTrendData.chassis_spec.ports_count} {zh ? '个端口' : 'Ports'} </span>
@@ -708,9 +708,9 @@ const CapacityPlanningTab: React.FC<CapacityPlanningTabProps> = ({ language, t }
           )}
           {/* Resource detail — shown when a risk is selected */}
           {selectedRisk && (
-            <div className="flex-shrink-0 rounded-2xl border px-5 py-4 flex gap-6" style={{ background: 'var(--card-bg)', borderColor: 'var(--card-border)' }}>
+            <div className="flex-shrink-0 rounded-2xl border px-4 py-4 sm:px-5 flex flex-col sm:flex-row gap-4 sm:gap-6" style={{ background: 'var(--card-bg)', borderColor: 'var(--card-border)' }}>
               {/* Score panel (Left) */}
-              <div className="flex flex-col items-center justify-center border-r pr-6 flex-shrink-0" style={{ borderColor: 'var(--card-border)' }}>
+              <div className="flex flex-col items-center justify-center border-b pb-4 sm:border-b-0 sm:border-r sm:pb-0 sm:pr-6 flex-shrink-0" style={{ borderColor: 'var(--card-border)' }}>
                 <span className="text-[10px] font-semibold uppercase tracking-wider mb-1" style={{ color: 'var(--dim-text)' }}> {zh ? '容量健康评分' : 'Capacity Score'} </span>
                 <div className="text-4xl font-extrabold mb-1 tabular-nums" style={{
                   color: activeIntf
@@ -735,7 +735,7 @@ const CapacityPlanningTab: React.FC<CapacityPlanningTabProps> = ({ language, t }
                 </span>
               </div>
               {/* Metrics Detail (Right) */}
-              <div className="flex-1 grid grid-cols-3 gap-4 text-[11px] leading-relaxed">
+              <div className="flex-1 grid grid-cols-1 sm:grid-cols-3 gap-4 text-[11px] leading-relaxed">
                 {/* Telemetry column */}
                 <div className="flex flex-col gap-1">
                   <span className="font-bold mb-0.5" style={{ color: 'var(--heading-text)' }}>{zh ? '基础性能指标' : 'Base Metrics'}</span>

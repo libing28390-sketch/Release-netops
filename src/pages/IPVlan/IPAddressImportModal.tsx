@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Download, FileSpreadsheet, Upload } from 'lucide-react';
 import { CrudModal } from '../../components/ui/CrudModal';
+import { MobileCard, MobileCardField, MobileCardList } from '../../components/ui/MobileCardList';
+import { useIsMobile } from '../../hooks/useIsMobile';
 import {
   IMPORT_FIELD_DEFS,
   MAX_IMPORT_ROWS,
@@ -62,6 +64,7 @@ export const IPAddressImportModal: React.FC<IPAddressImportModalProps> = ({
   onClose,
   onImported,
 }) => {
+  const isMobile = useIsMobile();
   const fileRef = useRef<HTMLInputElement>(null);
   const reqRef = useRef<AbortController | null>(null);
   const parseReqIdRef = useRef(0);
@@ -282,7 +285,7 @@ export const IPAddressImportModal: React.FC<IPAddressImportModalProps> = ({
               )}
             </div>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => void downloadIpImportTemplate(zh)}
@@ -379,7 +382,7 @@ export const IPAddressImportModal: React.FC<IPAddressImportModalProps> = ({
 
         {activeResult && (
           <div className="space-y-3">
-            <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-6">
               {summaryItems.map(item => (
                 <div key={item.label} className={`rounded-xl border px-2.5 py-2 text-center ${item.cls}`}>
                   <div className="text-[10px] font-semibold opacity-80">{item.label}</div>
@@ -387,7 +390,7 @@ export const IPAddressImportModal: React.FC<IPAddressImportModalProps> = ({
                 </div>
               ))}
             </div>
-            <div className="flex items-center justify-between text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <span className="font-semibold text-slate-600">
                 {commitResult
                   ? (zh ? '执行结果明细' : 'Import results')
@@ -403,44 +406,74 @@ export const IPAddressImportModal: React.FC<IPAddressImportModalProps> = ({
                 {zh ? '仅看异常 / 跳过' : 'Issues only'}
               </label>
             </div>
-            <div className="max-h-64 overflow-auto rounded-xl border border-slate-200">
-              <table className="w-full text-left text-xs">
-                <thead className="sticky top-0 bg-slate-50 text-[11px] font-bold text-slate-500">
-                  <tr>
-                    <th className="px-3 py-2">{zh ? '行号' : 'Row'}</th>
-                    <th className="px-3 py-2">IP</th>
-                    <th className="px-3 py-2">{zh ? '网段' : 'Prefix'}</th>
-                    <th className="px-3 py-2">{zh ? '状态' : 'Status'}</th>
-                    <th className="px-3 py-2">{zh ? '说明' : 'Detail'}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {visibleResults.map((row, idx) => {
-                    const badge = STATUS_BADGE[row.status] || { zh: row.status, en: row.status, cls: 'border-slate-200 bg-slate-50 text-slate-600' };
-                    return (
-                      <tr key={`${row.row_number}-${idx}`}>
-                        <td className="px-3 py-1.5 font-mono text-slate-500">{row.row_number}</td>
-                        <td className="px-3 py-1.5 font-mono font-semibold text-slate-800">{row.address || '—'}</td>
-                        <td className="px-3 py-1.5 font-mono text-[11px] text-slate-500">{row.prefix || '—'}</td>
-                        <td className="px-3 py-1.5">
-                          <span className={`inline-flex rounded-full border px-2 py-0.5 text-[10px] font-bold ${badge.cls}`}>
-                            {zh ? badge.zh : badge.en}
-                          </span>
-                        </td>
-                        <td className="px-3 py-1.5 text-[11px] text-slate-600">{row.message}</td>
-                      </tr>
-                    );
-                  })}
-                  {visibleResults.length === 0 && (
+            {isMobile ? (
+              <div className="max-h-64 overflow-y-auto pr-0.5">
+                {visibleResults.length > 0 ? (
+                  <MobileCardList>
+                    {visibleResults.map((row, idx) => {
+                      const badge = STATUS_BADGE[row.status] || { zh: row.status, en: row.status, cls: 'border-slate-200 bg-slate-50 text-slate-600' };
+                      return (
+                        <MobileCard
+                          key={`${row.row_number}-${idx}`}
+                          title={<span className="font-mono">{row.address || '—'}</span>}
+                          subtitle={`#${row.row_number}${row.prefix ? ` · ${row.prefix}` : ''}`}
+                          badge={
+                            <span className={`inline-flex rounded-full border px-2 py-0.5 text-[10px] font-bold ${badge.cls}`}>
+                              {zh ? badge.zh : badge.en}
+                            </span>
+                          }
+                        >
+                          <MobileCardField label={zh ? '说明' : 'Detail'} value={row.message || '—'} />
+                        </MobileCard>
+                      );
+                    })}
+                  </MobileCardList>
+                ) : (
+                  <div className="rounded-xl border border-slate-200 px-3 py-6 text-center text-xs text-slate-400">
+                    {zh ? '当前筛选下无记录' : 'No rows match the current filter'}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="max-h-64 overflow-auto rounded-xl border border-slate-200">
+                <table className="w-full text-left text-xs">
+                  <thead className="sticky top-0 bg-slate-50 text-[11px] font-bold text-slate-500">
                     <tr>
-                      <td colSpan={5} className="px-3 py-6 text-center text-xs text-slate-400">
-                        {zh ? '当前筛选下无记录' : 'No rows match the current filter'}
-                      </td>
+                      <th className="px-3 py-2">{zh ? '行号' : 'Row'}</th>
+                      <th className="px-3 py-2">IP</th>
+                      <th className="px-3 py-2">{zh ? '网段' : 'Prefix'}</th>
+                      <th className="px-3 py-2">{zh ? '状态' : 'Status'}</th>
+                      <th className="px-3 py-2">{zh ? '说明' : 'Detail'}</th>
                     </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {visibleResults.map((row, idx) => {
+                      const badge = STATUS_BADGE[row.status] || { zh: row.status, en: row.status, cls: 'border-slate-200 bg-slate-50 text-slate-600' };
+                      return (
+                        <tr key={`${row.row_number}-${idx}`}>
+                          <td className="px-3 py-1.5 font-mono text-slate-500">{row.row_number}</td>
+                          <td className="px-3 py-1.5 font-mono font-semibold text-slate-800">{row.address || '—'}</td>
+                          <td className="px-3 py-1.5 font-mono text-[11px] text-slate-500">{row.prefix || '—'}</td>
+                          <td className="px-3 py-1.5">
+                            <span className={`inline-flex rounded-full border px-2 py-0.5 text-[10px] font-bold ${badge.cls}`}>
+                              {zh ? badge.zh : badge.en}
+                            </span>
+                          </td>
+                          <td className="px-3 py-1.5 text-[11px] text-slate-600">{row.message}</td>
+                        </tr>
+                      );
+                    })}
+                    {visibleResults.length === 0 && (
+                      <tr>
+                        <td colSpan={5} className="px-3 py-6 text-center text-xs text-slate-400">
+                          {zh ? '当前筛选下无记录' : 'No rows match the current filter'}
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         )}
       </div>

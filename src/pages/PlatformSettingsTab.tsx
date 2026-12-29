@@ -13,6 +13,7 @@ import { ActionButton, ActionIconButton } from '../components/ui/ActionIconButto
 import { apiRequest, authHeaders } from '../api/http';
 import { VENDOR_PLATFORMS } from './AssetManagement/constants';
 import { useEscapeClose } from '../hooks/useEscapeClose';
+import { useIsMobile } from '../hooks/useIsMobile';
 
 type ConfigWorkspaceView = 'source' | 'rendered' | 'checks';
 type TemplateType = 'Jinja2' | 'YAML';
@@ -216,6 +217,8 @@ TemplateLibraryCard.displayName = 'TemplateLibraryCard';
 
 const PlatformSettingsTab: React.FC<PlatformSettingsTabProps> = ({t, language, configTemplates, selectedTemplateId, onSelectTemplateIdChange, showToast,}) => {
   const zh = language === 'zh';
+  const isMobile = useIsMobile();
+  const [mobilePane, setMobilePane] = useState<'library' | 'params' | 'preview'>('library');
   const L = useCallback((a: string, b: string) => (zh ? a : b), [zh]);
   const toastErr = useCallback((error: unknown, fallbackZh: string, fallbackEn: string) => {
     showToast(error instanceof Error ? error.message : L(fallbackZh, fallbackEn), 'error');
@@ -786,7 +789,7 @@ const PlatformSettingsTab: React.FC<PlatformSettingsTabProps> = ({t, language, c
           <button type="button" onClick={() => { resetEditorForm(); setEditingTemplateId(null); setShowCreate(true); }} className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-cyan-600 to-blue-600 px-4 py-2 text-xs font-black text-white shadow-lg shadow-cyan-200"><Plus size={14} /> {L('新建模板', 'New template')}</button>
         </>
       )} />
-      <div className="shrink-0 px-5 pt-2">
+      <div className="shrink-0 px-3 pt-2 sm:px-5">
         <div className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 shadow-sm">
           <div className="grid grid-cols-2 gap-1 lg:grid-cols-4">
             {workflowSteps.map((step, index) => {
@@ -807,9 +810,31 @@ const PlatformSettingsTab: React.FC<PlatformSettingsTabProps> = ({t, language, c
           </div>
         </div>
       </div>
-      <div className="flex min-h-0 flex-1 overflow-hidden p-5 pt-4">
-        <aside className={`relative flex min-h-0 shrink-0 flex-col overflow-hidden rounded-l-2xl border border-slate-200 bg-white shadow-sm transition-all ${leftCollapsed ? 'w-12' : ''}`} style={leftCollapsed ? undefined : { width: leftWidth }}>
-          {leftCollapsed ? (
+      {isMobile && (
+        <div className="shrink-0 px-3 pt-2">
+          <div role="tablist" aria-label={L('模板工作区视图', 'Template workspace view')} className="grid grid-cols-3 gap-1 rounded-xl border border-slate-200 bg-white p-1 shadow-sm">
+            {([
+              ['library', L('模板库', 'Library')],
+              ['params', L('参数', 'Params')],
+              ['preview', L('预览', 'Preview')],
+            ] as const).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                aria-selected={mobilePane === key}
+                onClick={() => setMobilePane(key)}
+                className={`min-h-[40px] rounded-lg text-xs font-bold transition ${mobilePane === key ? 'bg-cyan-600 text-white shadow-sm' : 'text-slate-600 hover:bg-slate-50'}`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      <div className="flex min-h-0 flex-1 overflow-hidden p-3 pt-2 sm:p-5 sm:pt-4">
+        <aside className={`${isMobile && mobilePane !== 'library' ? 'hidden ' : ''}relative flex min-h-0 shrink-0 flex-col overflow-hidden ${isMobile ? 'w-full rounded-2xl' : 'rounded-l-2xl'} border border-slate-200 bg-white shadow-sm transition-all ${!isMobile && leftCollapsed ? 'w-12' : ''}`} style={isMobile || leftCollapsed ? undefined : { width: leftWidth }}>
+          {!isMobile && leftCollapsed ? (
             <button type="button" onClick={() => setLeftCollapsed(false)} className="flex h-full flex-col items-center gap-3 py-4 text-slate-400 hover:text-cyan-700"><ChevronRight size={16} /><Layers size={16} /><span className="vertical-text text-[10px] font-bold">{L('模板库', 'Templates')}</span></button>
           ) : (
             <>
@@ -835,13 +860,13 @@ const PlatformSettingsTab: React.FC<PlatformSettingsTabProps> = ({t, language, c
                 )}
               </div>
               <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-2.5">
-                {filteredTemplates.length === 0 ? <div className="py-12 text-center"><Filter size={24} className="mx-auto text-slate-200" /><p className="mt-2 text-[10px] text-slate-400">{L('没有匹配模板', 'No matching templates')}</p></div> : filteredTemplates.map((tpl) => <TemplateLibraryCard key={tpl.id} template={tpl} selected={tpl.id === selectedTemplateId} zh={zh} onSelect={selectTemplate} onFavorite={toggleFavorite} onEdit={openTemplateEditor} onArchive={deleteTemplate} onCopy={copyTemplate} />)}
+                {filteredTemplates.length === 0 ? <div className="py-12 text-center"><Filter size={24} className="mx-auto text-slate-200" /><p className="mt-2 text-[10px] text-slate-400">{L('没有匹配模板', 'No matching templates')}</p></div> : filteredTemplates.map((tpl) => <TemplateLibraryCard key={tpl.id} template={tpl} selected={tpl.id === selectedTemplateId} zh={zh} onSelect={(id) => { selectTemplate(id); if (isMobile) setMobilePane('params'); }} onFavorite={toggleFavorite} onEdit={openTemplateEditor} onArchive={deleteTemplate} onCopy={copyTemplate} />)}
               </div>
             </>
           )}
-          {!leftCollapsed && <div onMouseDown={(e) => startResize('left', e)} className="absolute bottom-0 right-0 top-0 z-10 w-1 cursor-col-resize hover:bg-cyan-300" />}
+          {!isMobile && !leftCollapsed && <div onMouseDown={(e) => startResize('left', e)} className="absolute bottom-0 right-0 top-0 z-10 w-1 cursor-col-resize hover:bg-cyan-300" />}
         </aside>
-        <section className="relative flex min-h-0 shrink-0 flex-col overflow-hidden border-y border-slate-200 bg-white" style={{ width: parameterWidth }}>
+        <section className={`${isMobile && mobilePane !== 'params' ? 'hidden ' : ''}relative flex min-h-0 shrink-0 flex-col overflow-hidden ${isMobile ? 'w-full rounded-2xl border' : 'border-y'} border-slate-200 bg-white`} style={isMobile ? undefined : { width: parameterWidth }}>
           <div className="shrink-0 border-b border-slate-100 p-3">
             <div className="flex items-start gap-3">
               <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br text-xs font-black text-white ${VENDOR_STYLE[detail?.vendor || 'Custom']?.gradient || VENDOR_STYLE.Custom.gradient}`}>{(detail?.vendor || 'NA').slice(0, 2).toUpperCase()}</span>
@@ -872,7 +897,7 @@ const PlatformSettingsTab: React.FC<PlatformSettingsTabProps> = ({t, language, c
                 )}
               </div>
               <div className="min-h-0 flex-1 overflow-y-auto p-3">
-                <div className="mb-3 grid grid-cols-4 gap-1.5 rounded-xl bg-slate-50 p-2 text-center">
+                <div className="mb-3 grid grid-cols-2 gap-1.5 rounded-xl bg-slate-50 p-2 text-center sm:grid-cols-4">
                   {[[L('总数', 'Total'), schema.length], [L('必填', 'Required'), requiredVariables.length], [L('已填写', 'Filled'), filledParameterCount], [L('未完成', 'Missing'), Math.max(0, requiredVariables.length - completedRequired)]].map(([lbl, v]) => <div key={String(lbl)}><p className="text-sm font-black text-slate-700">{v}</p><p className="text-[9px] text-slate-400">{lbl}</p></div>)}
                 </div>
                 {(detail.compatibility || []).length > 0 && (
@@ -911,9 +936,9 @@ const PlatformSettingsTab: React.FC<PlatformSettingsTabProps> = ({t, language, c
               </div>
             </>
           ) : <div className="flex flex-1 items-center justify-center p-6 text-center text-xs text-slate-400">{L('请从左侧选择一个配置模板', 'Select a template from the left')}</div>}
-          <div onMouseDown={(e) => startResize('parameters', e)} className="absolute bottom-0 right-0 top-0 z-10 w-1 cursor-col-resize hover:bg-cyan-300" />
+          {!isMobile && <div onMouseDown={(e) => startResize('parameters', e)} className="absolute bottom-0 right-0 top-0 z-10 w-1 cursor-col-resize hover:bg-cyan-300" />}
         </section>
-        <section className={`${fullscreen ? 'fixed inset-4 z-50 rounded-2xl shadow-2xl' : 'min-w-[520px] flex-1 rounded-r-2xl'} flex min-h-0 min-w-0 flex-col overflow-hidden border border-slate-200 bg-white shadow-sm`}>
+        <section className={`${isMobile && mobilePane !== 'preview' ? 'hidden ' : ''}${fullscreen ? 'fixed inset-0 z-50 rounded-none shadow-2xl sm:inset-4 sm:rounded-2xl' : `${isMobile ? 'w-full rounded-2xl' : 'lg:min-w-[520px] rounded-r-2xl'} flex-1`} flex min-h-0 min-w-0 flex-col overflow-hidden border border-slate-200 bg-white shadow-sm`}>
           <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-slate-100 px-3 py-2">
             <div className="flex rounded-lg bg-slate-100 p-1">
               {PREVIEW_TABS.map((tab) => (
@@ -1002,15 +1027,15 @@ const PlatformSettingsTab: React.FC<PlatformSettingsTabProps> = ({t, language, c
         </section>
       </div>
       {showCreate && (
-        <div className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/35 p-4 backdrop-blur-sm">
-          <div className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-white/40 bg-white shadow-2xl">
-            <div className="flex shrink-0 items-center gap-3 border-b border-slate-100 p-5">
-              <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-cyan-50 text-cyan-700">{editingTemplateId ? <Pencil size={17} /> : <Plus size={18} />}</span>
-              <div className="flex-1"><h3 className="text-sm font-black text-slate-800">{editingTemplateId ? L('编辑自定义模板', 'Edit custom template') : L('新建自定义模板', 'New custom template')}</h3><p className="text-[10px] text-slate-400">{L('保存后自动解析字段、生成示例上下文并执行 Jinja2 语法校验；内置模板不可直接修改。', 'Saving infers fields, builds the example context, and validates Jinja2 syntax; built-in templates stay read-only.')}</p></div>
-              <button type="button" onClick={() => setShowCreate(false)} className="rounded-lg p-2 text-slate-400 hover:bg-slate-100"><X size={15} /></button>
+        <div className="fixed inset-0 z-[80] flex items-end justify-center bg-slate-950/35 p-0 backdrop-blur-sm sm:items-center sm:p-4">
+          <div className="flex max-h-[92dvh] w-full max-w-full flex-col overflow-hidden rounded-t-2xl border border-white/40 bg-white shadow-2xl sm:max-w-5xl sm:rounded-2xl">
+            <div className="flex shrink-0 items-center gap-3 border-b border-slate-100 p-4 sm:p-5">
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-cyan-50 text-cyan-700">{editingTemplateId ? <Pencil size={17} /> : <Plus size={18} />}</span>
+              <div className="min-w-0 flex-1"><h3 className="text-sm font-black text-slate-800">{editingTemplateId ? L('编辑自定义模板', 'Edit custom template') : L('新建自定义模板', 'New custom template')}</h3><p className="text-[10px] text-slate-400">{L('保存后自动解析字段、生成示例上下文并执行 Jinja2 语法校验；内置模板不可直接修改。', 'Saving infers fields, builds the example context, and validates Jinja2 syntax; built-in templates stay read-only.')}</p></div>
+              <button type="button" onClick={() => setShowCreate(false)} className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg p-2 text-slate-400 hover:bg-slate-100 sm:min-h-0 sm:min-w-0"><X size={15} /></button>
             </div>
-            <div className="min-h-0 overflow-y-auto p-5">
-              <div className="grid grid-cols-2 gap-3">
+            <div className="min-h-0 overflow-y-auto p-4 sm:p-5">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <EditorField label={`${L('模板名称', 'Name')} *`} span2><input value={createForm.name} onChange={(e) => patchForm({ name: e.target.value })} className={fieldClass} autoFocus /></EditorField>
                 <EditorField label={L('厂商', 'Vendor')}><select value={createForm.vendor} onChange={(e) => patchForm({ vendor: e.target.value, platform: CONFIG_VENDOR_PLATFORM_OPTIONS[e.target.value]?.[0]?.value || 'custom' })} className={fieldClass}>{CONFIG_VENDOR_OPTIONS.map((v) => <option key={v}>{v}</option>)}</select></EditorField>
                 <EditorField label={L('平台/系统', 'Platform')}><select value={createForm.platform} onChange={(e) => patchForm({ platform: e.target.value })} className={fieldClass}>{(CONFIG_VENDOR_PLATFORM_OPTIONS[createForm.vendor] || CONFIG_VENDOR_PLATFORM_OPTIONS.Custom).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}</select></EditorField>
@@ -1040,23 +1065,25 @@ const PlatformSettingsTab: React.FC<PlatformSettingsTabProps> = ({t, language, c
                   <p className="mt-1 text-[9px] leading-4 text-slate-400">{L('只保留源代码实际使用的字段；标签、类型、必填和示例会覆盖自动推断。', 'Only source-used fields are kept; label, type, required, and example override inference.')}</p>
       <div className="mt-2 max-h-72 space-y-2 overflow-y-auto">
                     {!createForm.variable_schema.length ? <p className="rounded-lg border border-dashed border-slate-200 px-3 py-5 text-center text-[10px] text-slate-400">{L('保存时将根据 Jinja2 源码自动生成字段', 'Fields will be inferred from Jinja2 source when saved')}</p> : createForm.variable_schema.map((item, idx) => (
-                      <div key={`${item.name}-${idx}`} className="grid grid-cols-12 gap-1.5 rounded-lg border border-slate-200 bg-white p-2">
-                        <input value={item.name} onChange={(e) => updateEditorVariable(idx, { name: e.target.value })} className="col-span-3 rounded-lg border border-slate-200 px-2 py-1.5 text-[10px]" placeholder="name" />
-                        <input value={item.label || ''} onChange={(e) => updateEditorVariable(idx, { label: e.target.value })} className="col-span-3 rounded-lg border border-slate-200 px-2 py-1.5 text-[10px]" placeholder={L('显示名称', 'Label')} />
-                        <select value={item.type || 'string'} onChange={(e) => updateEditorVariable(idx, { type: e.target.value })} className="col-span-3 rounded-lg border border-slate-200 px-2 py-1.5 text-[10px]"><option value="string">{L('文本', 'Text')}</option><option value="integer">{L('整数', 'Integer')}</option><option value="ipv4_address">IPv4</option><option value="ipv4_netmask">{L('子网掩码', 'Netmask')}</option><option value="vlan_id">VLAN ID</option><option value="interface">{L('接口', 'Interface')}</option><option value="password">{L('敏感值', 'Secret')}</option></select>
-                        <label className="col-span-2 flex items-center justify-center gap-1 rounded-lg border border-slate-200 px-1 text-[9px] text-slate-500"><input type="checkbox" checked={Boolean(item.required)} onChange={(e) => updateEditorVariable(idx, { required: e.target.checked })} />{L('必填', 'Req.')}</label>
-                        <button type="button" onClick={() => patchForm({ variable_schema: createForm.variable_schema.filter((_, i) => i !== idx) })} className="col-span-1 rounded-lg border border-rose-100 text-rose-500 hover:bg-rose-50"><Trash2 size={11} className="mx-auto" /></button>
-                        <input value={item.example_value == null ? '' : String(item.example_value)} onChange={(e) => updateEditorVariable(idx, { example_value: e.target.value })} className="col-span-4 rounded-lg border border-slate-200 px-2 py-1.5 text-[10px]" placeholder={L('示例值', 'Example')} />
-                        <input value={item.description || ''} onChange={(e) => updateEditorVariable(idx, { description: e.target.value })} className="col-span-8 rounded-lg border border-slate-200 px-2 py-1.5 text-[10px]" placeholder={L('字段说明和格式要求', 'Description and format requirements')} />
+                      <div key={`${item.name}-${idx}`} className="grid grid-cols-2 gap-1.5 rounded-lg border border-slate-200 bg-white p-2 sm:grid-cols-12">
+                        <input value={item.name} onChange={(e) => updateEditorVariable(idx, { name: e.target.value })} className="rounded-lg border border-slate-200 px-2 py-1.5 text-[10px] sm:col-span-3" placeholder="name" />
+                        <input value={item.label || ''} onChange={(e) => updateEditorVariable(idx, { label: e.target.value })} className="rounded-lg border border-slate-200 px-2 py-1.5 text-[10px] sm:col-span-3" placeholder={L('显示名称', 'Label')} />
+                        <select value={item.type || 'string'} onChange={(e) => updateEditorVariable(idx, { type: e.target.value })} className="rounded-lg border border-slate-200 px-2 py-1.5 text-[10px] sm:col-span-3"><option value="string">{L('文本', 'Text')}</option><option value="integer">{L('整数', 'Integer')}</option><option value="ipv4_address">IPv4</option><option value="ipv4_netmask">{L('子网掩码', 'Netmask')}</option><option value="vlan_id">VLAN ID</option><option value="interface">{L('接口', 'Interface')}</option><option value="password">{L('敏感值', 'Secret')}</option></select>
+                        <div className="flex items-center gap-1 sm:col-span-3">
+                          <label className="flex flex-1 items-center justify-center gap-1 rounded-lg border border-slate-200 px-1 py-1.5 text-[9px] text-slate-500"><input type="checkbox" checked={Boolean(item.required)} onChange={(e) => updateEditorVariable(idx, { required: e.target.checked })} />{L('必填', 'Req.')}</label>
+                          <button type="button" onClick={() => patchForm({ variable_schema: createForm.variable_schema.filter((_, i) => i !== idx) })} className="flex min-h-[32px] min-w-[32px] items-center justify-center rounded-lg border border-rose-100 text-rose-500 hover:bg-rose-50"><Trash2 size={11} className="mx-auto" /></button>
+                        </div>
+                        <input value={item.example_value == null ? '' : String(item.example_value)} onChange={(e) => updateEditorVariable(idx, { example_value: e.target.value })} className="col-span-2 rounded-lg border border-slate-200 px-2 py-1.5 text-[10px] sm:col-span-4" placeholder={L('示例值', 'Example')} />
+                        <input value={item.description || ''} onChange={(e) => updateEditorVariable(idx, { description: e.target.value })} className="col-span-2 rounded-lg border border-slate-200 px-2 py-1.5 text-[10px] sm:col-span-8" placeholder={L('字段说明和格式要求', 'Description and format requirements')} />
                       </div>
                     ))}
                   </div>
                 </div>
               </div>
             </div>
-            <div className="flex shrink-0 justify-end gap-2 border-t border-slate-100 bg-white p-4">
-              <button type="button" onClick={() => setShowCreate(false)} className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-slate-600">{L('取消', 'Cancel')}</button>
-              <button type="button" disabled={!createForm.name.trim() || !createForm.content.trim() || creatingTemplate} onClick={() => void saveTemplateEditor()} className="inline-flex items-center gap-2 rounded-xl bg-cyan-600 px-4 py-2 text-xs font-black text-white disabled:opacity-40">{creatingTemplate ? <Loader2 size={13} className="animate-spin" /> : <Check size={13} />}{editingTemplateId ? L('保存模板', 'Save template') : L('创建草稿', 'Create draft')}</button>
+            <div className="flex shrink-0 flex-wrap justify-end gap-2 border-t border-slate-100 bg-white px-4 pt-4 pb-[calc(1rem+var(--safe-bottom))] sm:pb-4">
+              <button type="button" onClick={() => setShowCreate(false)} className="min-h-[40px] rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-slate-600 sm:min-h-0">{L('取消', 'Cancel')}</button>
+              <button type="button" disabled={!createForm.name.trim() || !createForm.content.trim() || creatingTemplate} onClick={() => void saveTemplateEditor()} className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-cyan-600 px-4 py-2 text-xs font-black text-white disabled:opacity-40 sm:min-h-0">{creatingTemplate ? <Loader2 size={13} className="animate-spin" /> : <Check size={13} />}{editingTemplateId ? L('保存模板', 'Save template') : L('创建草稿', 'Create draft')}</button>
             </div>
           </div>
         </div>
@@ -1066,7 +1093,7 @@ const PlatformSettingsTab: React.FC<PlatformSettingsTabProps> = ({t, language, c
 };
 
 const EditorField: React.FC<{ label: string; span2?: boolean; children: React.ReactNode }> = ({ label, span2, children }) => (
-  <label className={`${span2 ? 'col-span-2 ' : ''}space-y-1.5`}><span className="text-[10px] font-bold text-slate-500">{label}</span>{children}</label>
+  <label className={`${span2 ? 'sm:col-span-2 ' : ''}space-y-1.5`}><span className="text-[10px] font-bold text-slate-500">{label}</span>{children}</label>
 );
 const EmptyState: React.FC<{ icon: React.ComponentType<{ size?: number }>; title: string }> = ({ icon: Icon, title }) => (
   <div className="flex h-full min-h-64 flex-col items-center justify-center text-center"><span className="flex h-14 w-14 items-center justify-center rounded-2xl bg-white/5 text-slate-600"><Icon size={24} /></span><p className="mt-3 text-xs font-bold text-slate-500">{title}</p></div>

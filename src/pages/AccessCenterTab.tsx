@@ -17,6 +17,8 @@ import { buildAccessCenterExportData } from './AccessCenterTab/exportData';
 import { listAccessEndpointSummariesBatch, type AccessEndpointSummary } from '../api/pamAccessEndpoints';
 import type { RemoteDesktopAccessLevel } from '../api/pamRemoteDesktop';
 import RemoteDesktopAccessModal from '../components/access/RemoteDesktopAccessModal';
+import { MobileCard, MobileCardField, MobileCardList } from '../components/ui/MobileCardList';
+import { useIsMobile } from '../hooks/useIsMobile';
 
 interface Device {
   id: string;
@@ -117,9 +119,10 @@ function buildAccessTree(devices: Device[], isZh: boolean): AccessTreeNode {
     id: 'root', label: isZh ? '全部资产' : 'All assets', kind: 'root',
     count: devices.length, children: [], deviceIds: devices.map((d) => d.id),
   };
+  const nodes = new Map<string, AccessTreeNode>();
   const findOrCreate = (parent: AccessTreeNode, id: string, label: string, kind: AccessTreeKind) => {
-    let node = parent.children.find((item) => item.id === id);
-    if (!node) { node = { id, label, kind, count: 0, children: [], deviceIds: [] }; parent.children.push(node); }
+    let node = nodes.get(id);
+    if (!node) { node = { id, label, kind, count: 0, children: [], deviceIds: [] }; nodes.set(id, node); parent.children.push(node); }
     return node;
   };
   devices.forEach((device) => {
@@ -134,7 +137,7 @@ function buildAccessTree(devices: Device[], isZh: boolean): AccessTreeNode {
   return root;
 }
 
-const ACTION_BTN_BASE = 'inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2 text-[10px] font-semibold text-slate-700';
+const ACTION_BTN_BASE = 'inline-flex min-h-[40px] sm:min-h-0 sm:h-8 items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2.5 sm:px-2 text-xs sm:text-[10px] font-semibold text-slate-700';
 const ACTION_TONE = {
   emerald: 'hover:border-emerald-500 hover:bg-emerald-50 hover:text-emerald-700',
   cyan: 'hover:border-cyan-500 hover:bg-cyan-50 hover:text-cyan-800',
@@ -158,6 +161,9 @@ const EntryActionButton: React.FC<ActionBtnProps> = ({ icon: Icon, label, ariaLa
 
 interface AccessCenterTabProps {
   devices: Device[];
+  username?: string;
+  devicesError?: string | null;
+  onRetryDevices?: () => void;
   assetsTotal: number | null;
   assetsTotalError: string | null;
   language: string;
@@ -166,19 +172,45 @@ interface AccessCenterTabProps {
   onToggleFavorite?: (device: Device) => void;
 }
 
+function WorkspaceSearch({ isZh, initialValue, onApply }: {
+  isZh: boolean; initialValue: string; onApply: (query: string) => void;
+}) {
+  const [draft, setDraft] = useState(initialValue);
+  useEffect(() => {
+    if (draft === initialValue) return;
+    const timer = window.setTimeout(() => onApply(draft), draft ? 180 : 0);
+    return () => window.clearTimeout(timer);
+  }, [draft, initialValue, onApply]);
+  return (
+    <div className="group relative w-full min-w-0 sm:w-72 lg:w-80">
+      <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ui-fg-subtle)] transition-colors group-focus-within:text-[var(--ui-accent)]" aria-hidden="true" />
+      <input type="search" autoComplete="off" value={draft} onChange={e => setDraft(e.target.value)}
+        placeholder={isZh ? '搜索名称、IP、角色或站点…' : 'Search name, IP, role, or site…'}
+        aria-label={isZh ? '搜索名称、IP、角色或站点' : 'Search name, IP, role, or site'}
+        className="h-10 w-full rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] pl-9 pr-3 text-sm font-medium text-[var(--ui-fg)] outline-none transition focus:border-[var(--ui-accent)] focus:ring-2 focus:ring-[var(--ui-accent)]/15" />
+    </div>
+  );
+}
+
 const CONNECTION_COL_WIDTH = 224;
 
 export default function AccessCenterTab({
-  devices, assetsTotal, assetsTotalError, language, showToast, favoriteDeviceIds = [], onToggleFavorite,
+  devices, username, devicesError, onRetryDevices, assetsTotal, assetsTotalError, language, showToast, favoriteDeviceIds = [], onToggleFavorite,
 }: AccessCenterTabProps) {
   const isZh = language === 'zh';
-  const [searchQuery, setSearchQuery] = useState('');
+  const isMobile = useIsMobile();
+  const [searchQuery, setSearchQuery] = useState(() => new URLSearchParams(window.location.search).get('q') || '');
   const [activeCategory, setActiveCategory] = useState<AccessCategory>('ALL');
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
+  const applySearch = React.useCallback((value: string) => {
+    setSearchQuery(value);
+    setCurrentPage(1);
+  }, []);
   const [selectedTreeKey, setSelectedTreeKey] = useState('root');
   const [expandedTreeKeys, setExpandedTreeKeys] = useState<Set<string>>(new Set(['root']));
   const [accessTreeCollapsed, setAccessTreeCollapsed] = useState(false);
+  const [mobileTreeOpen, setMobileTreeOpen] = useState(false);
   const [showMFAModal, setShowMFAModal] = useState(false);
   const [fixedPassword, setFixedPassword] = useState('');
   const [showFixedPassword, setShowFixedPassword] = useState(false);
@@ -198,7 +230,8 @@ export default function AccessCenterTab({
   const [accessEndpointsError, setAccessEndpointsError] = useState<{ status: number | null; message: string } | null>(null);
   const [accessEndpointsRetry, setAccessEndpointsRetry] = useState(0);
   const [remoteDesktopTarget, setRemoteDesktopTarget] = useState<{ device: Device; protocol: RemoteDesktopProtocol; profile: RemoteDesktopProfile; accessLevel: RemoteDesktopAccessLevel; allowNormal: boolean; allowPrivileged: boolean } | null>(null);
-  const [currentUsername, setCurrentUsername] = useState('');
+  const [sessionUsername, setSessionUsername] = useState('');
+  const currentUsername = username || sessionUsername;
   const [autoLoginInProgress, setAutoLoginInProgress] = useState(() => {
     try { return new URLSearchParams(window.location.search).get('auto') === 'normal'; } catch { return false; }
   });
@@ -208,10 +241,6 @@ export default function AccessCenterTab({
   const autoLoginDeviceRef = useRef<string | null>(null);
   const autoLoginModeRef = useRef(autoLoginInProgress);
 
-  // Read ?q= URL param on mount to pre-fill search (deep-link from NPA hop popover)
-  useEffect(() => {
-    try { const q = new URLSearchParams(window.location.search).get('q'); if (q) setSearchQuery(q); } catch { /* ignore */ }
-  }, []);
   useEffect(() => {
     if (webAccessTarget) setWebAccessRequestId(createClientRequestId('pam-web'));
   }, [webAccessTarget, webAccessProfileId, webAccessLevel, webAccessReason]);
@@ -228,11 +257,12 @@ export default function AccessCenterTab({
       setAccessEndpointsByAssetId({}); setAccessEndpointsError(null); setAccessEndpointsLoading(false);
       return () => controller.abort();
     }
+    setAccessEndpointsByAssetId({});
     setAccessEndpointsLoading(true); setAccessEndpointsError(null);
     listAccessEndpointSummariesBatch(assetIds, controller.signal)
       .then((endpoints) => {
         if (!active) return;
-        const grouped: Record<string, AccessEndpointSummary[]> = {};
+        const grouped: Record<string, AccessEndpointSummary[]> = Object.create(null);
         endpoints.forEach((ep) => { const id = String(ep.asset_id || '').trim(); if (id) (grouped[id] ||= []).push(ep); });
         setAccessEndpointsByAssetId(grouped);
       })
@@ -251,36 +281,51 @@ export default function AccessCenterTab({
   }, [isZh, accessAssetIdsKey, accessEndpointsRetry]);
 
   useEffect(() => {
+    if (username) return;
+    const controller = new AbortController();
     const token = localStorage.getItem('netops_token');
-    fetch('/api/session', { headers: token ? { Authorization: `Bearer ${token}` } : {} })
+    fetch('/api/session', { signal: controller.signal, headers: token ? { Authorization: `Bearer ${token}` } : {} })
       .then((res) => (res.ok ? res.json() : null))
-      .then((data) => { if (data) setCurrentUsername(data.user?.username || ''); })
-      .catch((err) => console.error('Failed to fetch current user', err));
-  }, []);
+      .then((data) => { if (!controller.signal.aborted && data) setSessionUsername(data.user?.username || ''); })
+      .catch((err) => { if (!controller.signal.aborted) console.error('Failed to fetch current user', err); });
+    return () => controller.abort();
+  }, [username]);
 
   const getAccessEndpoints = (dev: Device, protocol?: string) => {
-    const endpoints = accessEndpointsByAssetId[String(dev.asset_id || '').trim()] || [];
+    const id = String(dev.asset_id || '').trim();
+    const endpoints = Object.hasOwn(accessEndpointsByAssetId, id) ? accessEndpointsByAssetId[id] : [];
     return protocol ? endpoints.filter((ep) => ep.protocol.toLowerCase() === protocol) : endpoints;
   };
-  const hasActiveProtocol = (dev: Device, protocols: string[]) =>
-    getAccessEndpoints(dev).some((ep) => protocols.includes(ep.protocol.toLowerCase()) && ep.enabled && endpointUsesExpectedMode(ep) && (protocols[0] !== 'rdp' && protocols[0] !== 'vnc' || ep.profile_id));
-  const hasTerminal = (dev: Device) => hasActiveProtocol(dev, ['ssh']);
-  const hasRdp = (dev: Device) => hasActiveProtocol(dev, ['rdp']);
-  const hasVnc = (dev: Device) => hasActiveProtocol(dev, ['vnc']);
-  const hasHttpWebAccess = (dev: Device) => hasActiveProtocol(dev, ['http', 'https']);
-
+  const capabilities = useMemo(() => {
+    const index = new Map<string, Set<string>>();
+    for (const [id, endpoints] of Object.entries(accessEndpointsByAssetId)) {
+      const protocols = new Set<string>();
+      for (const ep of endpoints) {
+        const protocol = ep.protocol.toLowerCase();
+        if (!ep.enabled || !endpointUsesExpectedMode(ep)) continue;
+        if ((protocol === 'rdp' || protocol === 'vnc') && !ep.profile_id) continue;
+        protocols.add(protocol);
+      }
+      index.set(id, protocols);
+    }
+    return index;
+  }, [accessEndpointsByAssetId]);
+  const searchable = useMemo(() => devices.map(device => ({
+    device,
+    fields: [device.hostname, device.ip_address, device.role, device.device_category, device.site_name, device.site]
+      .map(v => String(v || '').toLowerCase()).join('\u0000'),
+  })), [devices]);
   const baseFilteredDevices = useMemo(() => {
-    const query = (searchQuery || '').toLowerCase();
-    return (Array.isArray(devices) ? devices : []).filter((d) => {
-      const matchesCategory = activeCategory === 'ALL'
-        || (activeCategory === 'WEB' ? hasHttpWebAccess(d)
-          : activeCategory === 'SSH' ? hasTerminal(d)
-            : activeCategory === 'RDP' ? hasRdp(d)
-              : activeCategory === 'VNC' ? hasVnc(d) : false);
-      return matchesCategory && [d?.hostname, d?.ip_address, d?.role, d?.device_category, d?.site_name, d?.site]
-        .some((v) => String(v || '').toLowerCase().includes(query));
-    });
-  }, [devices, searchQuery, activeCategory, accessEndpointsByAssetId]);
+    const query = searchQuery.trim().toLowerCase();
+    if (!query && activeCategory === 'ALL') return devices;
+    const protocol = activeCategory.toLowerCase();
+    return searchable.filter(({ device, fields }) => {
+      if (query && !fields.includes(query)) return false;
+      if (activeCategory === 'ALL') return true;
+      const flags = capabilities.get(device.asset_id?.trim() || '');
+      return activeCategory === 'WEB' ? flags?.has('http') || flags?.has('https') : flags?.has(protocol);
+    }).map(row => row.device);
+  }, [devices, searchable, searchQuery, activeCategory, capabilities]);
 
   const accessTree = useMemo(() => buildAccessTree(baseFilteredDevices, isZh), [baseFilteredDevices, isZh]);
   const accessTreeIndex = useMemo(() => {
@@ -295,12 +340,14 @@ export default function AccessCenterTab({
     const ids = new Set(node.deviceIds);
     return baseFilteredDevices.filter((d) => ids.has(d.id));
   }, [accessTreeIndex, baseFilteredDevices, selectedTreeKey]);
-  const accessExportData = useMemo(
-    () => buildAccessCenterExportData(
-      filteredDevices.map((d) => ({ ...d, rdp_access_enabled: hasRdp(d), vnc_access_enabled: hasVnc(d) })),
-      activeCategory, isZh,
-    ),
-    [filteredDevices, activeCategory, isZh, accessEndpointsByAssetId],
+  const accessExportData = () => buildAccessCenterExportData(
+    filteredDevices.map(d => {
+      const flags = capabilities.get(d.asset_id?.trim() || '');
+      return {
+        ...d, ssh_access_enabled: flags?.has('ssh'), rdp_access_enabled: flags?.has('rdp'),
+        vnc_access_enabled: flags?.has('vnc'), web_http_enabled: flags?.has('http'), web_https_enabled: flags?.has('https'),
+      };
+    }), activeCategory, isZh,
   );
   const selectedTreeLabel = accessTreeIndex.get(selectedTreeKey)?.label || accessTree.label;
   const totalCount = filteredDevices.length;
@@ -308,12 +355,23 @@ export default function AccessCenterTab({
     () => filteredDevices.slice((currentPage - 1) * pageSize, currentPage * pageSize),
     [filteredDevices, currentPage, pageSize],
   );
-  const nodeStats = {
-    total: filteredDevices.length,
-    online: filteredDevices.filter((d) => (d.availability_status || d.status) === 'online').length,
-    terminal: filteredDevices.filter((d) => hasTerminal(d) || hasRdp(d) || hasVnc(d)).length,
-    web: filteredDevices.filter(hasHttpWebAccess).length,
-  };
+  const nodeStats = useMemo(() => {
+    let online = 0, terminal = 0, web = 0;
+    for (const device of filteredDevices) {
+      if ((device.availability_status || device.status) === 'online') online++;
+      const flags = capabilities.get(device.asset_id?.trim() || '');
+      if (flags?.has('ssh') || flags?.has('rdp') || flags?.has('vnc')) terminal++;
+      if (flags?.has('http') || flags?.has('https')) web++;
+    }
+    return { total: filteredDevices.length, online, terminal, web };
+  }, [filteredDevices, capabilities]);
+  const entriesUnavailable = accessEndpointsLoading || !!accessEndpointsError || !!devicesError;
+  const filteredUnavailable = !!devicesError || (activeCategory !== 'ALL' && entriesUnavailable);
+  const favorites = useMemo(() => new Set(favoriteDeviceIds), [favoriteDeviceIds]);
+  useEffect(() => {
+    const lastPage = Math.max(1, Math.ceil(totalCount / pageSize));
+    setCurrentPage(page => Math.min(page, lastPage));
+  }, [totalCount, pageSize]);
   useEffect(() => {
     if (selectedTreeKey !== 'root' && !accessTreeIndex.has(selectedTreeKey)) { setSelectedTreeKey('root'); setCurrentPage(1); }
   }, [accessTreeIndex, selectedTreeKey]);
@@ -680,6 +738,92 @@ export default function AccessCenterTab({
     );
   };
 
+  const renderAccessMobileCards = () => {
+    const availability = (dev: Device) => {
+      const value = dev.availability_status || (dev.status === 'online' || dev.status === 'offline' ? dev.status : 'unknown');
+      return value === 'online' ? { label: isZh ? '在线' : 'Online', className: 'bg-emerald-50 text-emerald-700' }
+        : value === 'offline' ? { label: isZh ? '离线' : 'Offline', className: 'bg-rose-50 text-rose-700' }
+          : { label: isZh ? '未知' : 'Unknown', className: 'bg-slate-100 text-slate-600' };
+    };
+    if (filteredUnavailable) {
+      return (
+        <div className="p-6 text-center text-sm text-slate-500">
+          {devicesError || accessEndpointsError ? (isZh ? '当前筛选结果不可用' : 'Filtered results unavailable') : (isZh ? '正在加载接入入口…' : 'Loading access entries…')}
+        </div>
+      );
+    }
+    if (!currentData.length) {
+      return (
+        <div className="p-6 text-center text-sm text-slate-400">
+          {isZh ? '当前筛选下没有匹配设备' : 'No devices match these filters'}
+        </div>
+      );
+    }
+    return (
+      <MobileCardList className="p-3">
+        {currentData.map((dev) => {
+          const state = availability(dev);
+          const roleOrType = accessRoleLabel(dev, isZh);
+          const isFav = favorites.has(dev.id);
+          const endpoints = getAccessEndpoints(dev);
+          const windowsServiceEndpoint = (dev.platform || '').toLowerCase().includes('windows')
+            ? endpoints.find((ep) => ep.protocol.toLowerCase() === 'rdp' && endpointCanConnect(ep))
+            : undefined;
+          return (
+            <MobileCard
+              key={dev.id}
+              title={
+                <div className="flex items-center gap-2">
+                  <span className="min-w-0 flex-1 break-words">{dev.hostname || dev.ip_address || '—'}</span>
+                  <button
+                    type="button"
+                    onClick={() => onToggleFavorite?.(dev)}
+                    aria-label={isFav ? (isZh ? `取消收藏 ${dev.hostname}` : `Remove ${dev.hostname} from favorites`) : (isZh ? `收藏 ${dev.hostname}` : `Add ${dev.hostname} to favorites`)}
+                    className={`flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center rounded-lg ${isFav ? 'text-amber-500' : 'text-slate-300'}`}
+                  >
+                    <Star size={16} fill={isFav ? 'currentColor' : 'none'} />
+                  </button>
+                </div>
+              }
+              subtitle={dev.ip_address || '—'}
+              badge={<span className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold ${state.className}`}>{state.label}</span>}
+            >
+              <MobileCardField label={isZh ? '角色 / 类型' : 'Role / type'} value={roleOrType} />
+              <MobileCardField label={isZh ? '站点' : 'Site'} value={dev.site_name || dev.site || (isZh ? '未分配站点' : 'Unassigned site')} />
+              <div className="mt-2 space-y-2 border-t border-slate-100 pt-2">
+                {!endpoints.length ? (
+                  <p className="text-xs text-slate-400">
+                    {accessEndpointsLoading
+                      ? (isZh ? '加载入口…' : 'Loading entries…')
+                      : accessEndpointsError
+                        ? (isZh ? '入口状态不可用' : 'Entry state unavailable')
+                        : (isZh ? '未配置接入方式' : 'No configured access method')}
+                  </p>
+                ) : endpoints.map((endpoint) => {
+                  const protocol = endpoint.protocol.toLowerCase();
+                  const name = isZh && endpoint.source_type === 'legacy_ssh' ? '主通道' : endpoint.name;
+                  const host = endpoint.host.includes(':') ? `[${endpoint.host}]` : endpoint.host;
+                  const label = `${protocol.toUpperCase()} · ${name} · ${host}:${endpoint.port}${endpoint.path || ''}`;
+                  const canConnect = endpointCanConnect(endpoint);
+                  return (
+                    <div key={endpoint.id} className="rounded-lg border border-slate-100 bg-slate-50/70 p-2">
+                      <div className="break-all text-[11px] font-medium text-slate-700">{label}</div>
+                      <div className="mt-1.5 flex flex-wrap gap-1.5">
+                        {canConnect ? renderEndpointActions(dev, endpoint, endpoint === windowsServiceEndpoint) : (
+                          <span className="text-[11px] text-slate-500">{!endpoint.enabled ? (isZh ? '已停用' : 'Disabled') : (isZh ? '不可连接' : 'Unavailable')}</span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </MobileCard>
+          );
+        })}
+      </MobileCardList>
+    );
+  };
+
   const renderAccessTable = () => {
     const availability = (dev: Device) => {
       const value = dev.availability_status || (dev.status === 'online' || dev.status === 'offline' ? dev.status : 'unknown');
@@ -690,7 +834,7 @@ export default function AccessCenterTab({
     const thCls = 'sticky top-0 z-10 bg-slate-50/95 px-3 py-3 text-left text-[11px] font-semibold text-slate-500';
     return (
       <DataTable className="w-full text-left" style={{ minWidth: 860, tableLayout: 'fixed' }}
-        exportConfig={{ filename: 'access-center', language: isZh ? 'zh' : 'en', disabled: filteredDevices.length === 0, exportData: accessExportData }}>
+        exportConfig={{ filename: 'access-center', language: isZh ? 'zh' : 'en', disabled: entriesUnavailable || filteredDevices.length === 0, exportData: accessExportData }}>
         <colgroup><col style={{ width: '22%' }} /><col style={{ width: '13%' }} /><col style={{ width: '11%' }} /><col style={{ width: '9%' }} /><col /><col style={{ width: CONNECTION_COL_WIDTH }} /></colgroup>
         <thead>
           <tr className="border-b border-slate-200 bg-slate-50/80">
@@ -703,10 +847,14 @@ export default function AccessCenterTab({
           </tr>
         </thead>
         <tbody className="divide-y divide-slate-100">
-          {currentData.length ? currentData.map((dev) => {
+          {filteredUnavailable ? (
+            <tr><td colSpan={6} className="py-12 text-center text-sm text-slate-500">
+              {devicesError || accessEndpointsError ? (isZh ? '当前筛选结果不可用' : 'Filtered results unavailable') : (isZh ? '正在加载接入入口…' : 'Loading access entries…')}
+            </td></tr>
+          ) : currentData.length ? currentData.map((dev) => {
             const state = availability(dev);
             const roleOrType = accessRoleLabel(dev, isZh);
-            const isFav = favoriteDeviceIds.includes(dev.id);
+            const isFav = favorites.has(dev.id);
             return (
               <tr key={dev.id} className="group hover:bg-slate-50">
                 <td className="px-3 py-2.5">
@@ -736,6 +884,11 @@ export default function AccessCenterTab({
     );
   };
 
+  const treeContent = useMemo(
+    () => accessTreeCollapsed ? null : renderTreeNode(accessTree),
+    [accessTreeCollapsed, accessTree, expandedTreeKeys, selectedTreeKey],
+  );
+
   if (autoLoginInProgress) {
     return (
       <div className="flex h-full min-h-[320px] items-center justify-center bg-slate-950 text-white">
@@ -750,15 +903,15 @@ export default function AccessCenterTab({
 
   const statCards = [
     {
-      label: isZh ? 'CMDB 资产' : 'CMDB assets', value: assetsTotal ?? '—', icon: Server, tone: 'blue',
+      label: isZh ? 'CMDB 资产' : 'CMDB assets', value: assetsTotalError ? '—' : assetsTotal ?? '—', icon: Server, tone: 'blue',
       note: assetsTotalError ? (isZh ? '统计暂不可用，自动重试中' : 'Summary unavailable; retrying')
         : assetsTotal === null ? (isZh ? '正在读取资产管理汇总' : 'Loading Asset Management summary')
           : (isZh ? '网络设备 + 服务器' : 'Network devices + servers'),
     },
-    { label: isZh ? '工作台设备' : 'Workspace devices', value: nodeStats.total, note: selectedTreeLabel, icon: Database, tone: 'cyan' },
-    { label: isZh ? '设备在线' : 'Device online', value: nodeStats.online, note: isZh ? '不代表协议登录成功' : 'Does not confirm login', icon: Activity, tone: 'emerald' },
-    { label: isZh ? '终端入口' : 'Terminal entries', value: nodeStats.terminal, note: 'SSH / RDP / VNC', icon: Terminal, tone: 'violet' },
-    { label: isZh ? 'Web 入口' : 'Web entries', value: nodeStats.web, note: 'HTTP / HTTPS', icon: Wifi, tone: 'amber' },
+    { label: isZh ? '工作台设备' : 'Workspace devices', value: filteredUnavailable ? '—' : nodeStats.total, note: selectedTreeLabel, icon: Database, tone: 'cyan' },
+    { label: isZh ? '设备在线' : 'Device online', value: filteredUnavailable ? '—' : nodeStats.online, note: isZh ? '不代表协议登录成功' : 'Does not confirm login', icon: Activity, tone: 'emerald' },
+    { label: isZh ? '终端入口' : 'Terminal entries', value: entriesUnavailable ? '—' : nodeStats.terminal, note: 'SSH / RDP / VNC', icon: Terminal, tone: 'violet' },
+    { label: isZh ? 'Web 入口' : 'Web entries', value: entriesUnavailable ? '—' : nodeStats.web, note: 'HTTP / HTTPS', icon: Wifi, tone: 'amber' },
   ];
 
   return (
@@ -769,17 +922,11 @@ export default function AccessCenterTab({
         subtitle={isZh ? '资产统一入口 · 安全受控访问' : 'Unified asset gateway · Controlled secure access'}
         extras={
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-            <div className="group relative w-full min-w-0 sm:w-72 lg:w-80">
-              <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ui-fg-subtle)] transition-colors group-focus-within:text-[var(--ui-accent)]" aria-hidden="true" />
-              <input type="search" autoComplete="off" value={searchQuery} onChange={(e) => { setSearchQuery(e.target.value); setCurrentPage(1); }}
-                placeholder={isZh ? '搜索名称、IP、角色或站点…' : 'Search name, IP, role, or site…'}
-                aria-label={isZh ? '搜索名称、IP、角色或站点' : 'Search name, IP, role, or site'}
-                className="h-10 w-full rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] pl-9 pr-3 text-sm font-medium text-[var(--ui-fg)] outline-none transition focus:border-[var(--ui-accent)] focus:ring-2 focus:ring-[var(--ui-accent)]/15" />
-            </div>
-            <div role="group" aria-label={isZh ? '按接入方式筛选' : 'Filter by access method'} className="grid w-full grid-cols-5 gap-1 rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface-muted)] p-1 sm:w-auto">
+            <WorkspaceSearch isZh={isZh} initialValue={searchQuery} onApply={applySearch} />
+            <div role="group" aria-label={isZh ? '按接入方式筛选' : 'Filter by access method'} className="flex w-full overflow-x-auto gap-1 rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface-muted)] p-1 sm:grid sm:w-auto sm:grid-cols-5 sm:overflow-visible">
               {(['ALL', 'SSH', 'RDP', 'VNC', 'WEB'] as AccessCategory[]).map((category) => (
                 <button key={category} type="button" onClick={() => { setActiveCategory(category); setCurrentPage(1); }} aria-pressed={activeCategory === category}
-                  className={`min-h-9 min-w-0 rounded-lg border px-2 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-accent)] ${activeCategory === category ? 'border-[var(--ui-accent)] bg-[var(--ui-accent)] text-white shadow-sm' : 'border-transparent bg-transparent text-[var(--ui-fg-muted)] hover:border-[var(--ui-border-strong)] hover:bg-[var(--ui-surface)] hover:text-[var(--ui-fg)]'}`}>
+                  className={`min-h-[40px] sm:min-h-9 shrink-0 min-w-[52px] sm:min-w-0 rounded-lg border px-3 sm:px-2 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-accent)] ${activeCategory === category ? 'border-[var(--ui-accent)] bg-[var(--ui-accent)] text-white shadow-sm' : 'border-transparent bg-transparent text-[var(--ui-fg-muted)] hover:border-[var(--ui-border-strong)] hover:bg-[var(--ui-surface)] hover:text-[var(--ui-fg)]'}`}>
                   {category}
                 </button>
               ))}
@@ -788,6 +935,12 @@ export default function AccessCenterTab({
         }
       />
       <div className="min-h-0 flex-1 overflow-auto p-3 custom-scrollbar">
+        {devicesError && (
+          <div role="alert" className="mb-3 flex items-center gap-3 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">
+            <span>{isZh ? '设备列表加载失败' : 'Device list failed to load'} · {devicesError}</span>
+            {onRetryDevices && <button type="button" onClick={onRetryDevices} className="underline">{isZh ? '重试' : 'Retry'}</button>}
+          </div>
+        )}
         {(accessEndpointsLoading || accessEndpointsError) && (
           <div role={accessEndpointsError ? 'alert' : 'status'} aria-live={accessEndpointsError ? 'assertive' : 'polite'}
             className={`mb-4 flex flex-wrap items-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs ${accessEndpointsError ? 'border-amber-200 bg-amber-50 text-amber-800' : 'border-cyan-100 bg-cyan-50/60 text-cyan-800'}`}>
@@ -798,15 +951,15 @@ export default function AccessCenterTab({
             )}
           </div>
         )}
-        <div className="mb-3 flex flex-wrap gap-2">
+        <div className="mb-3 grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
           {statCards.map(({ label, value, note, icon: StatIcon, tone }) => (
-            <div key={label} className="flex min-w-[155px] flex-1 items-center gap-2.5 rounded-xl border border-slate-200/80 bg-white px-3 py-2 shadow-sm">
+            <div key={label} className="flex min-w-0 sm:min-w-[155px] flex-1 items-center gap-2.5 rounded-xl border border-slate-200/80 bg-white px-3 py-2 shadow-sm">
               <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border ${STAT_TONES[tone]}`}><StatIcon size={15} /></span>
               <div className="min-w-0">
                 <div className="truncate text-[10px] font-semibold text-slate-500">{label}</div>
                 <div className="mt-0.5 flex items-baseline gap-2">
                   <span className="text-lg font-bold tabular-nums text-slate-800">{value}</span>
-                  <span className="truncate text-[10px] text-slate-400">{note}</span>
+                  <span className="hidden sm:inline truncate text-[10px] text-slate-400">{note}</span>
                 </div>
               </div>
             </div>
@@ -817,26 +970,49 @@ export default function AccessCenterTab({
         </p>
         <div className={`grid min-h-0 grid-cols-1 gap-3 ${accessTreeCollapsed ? 'xl:grid-cols-[48px_minmax(0,1fr)]' : 'xl:grid-cols-[245px_minmax(0,1fr)]'}`}>
           <aside className={`relative rounded-2xl border border-slate-200 bg-white shadow-sm ${accessTreeCollapsed ? 'p-2' : 'p-3'}`}>
-            <div className={`mb-3 border-b border-slate-100 px-2 pb-3 ${accessTreeCollapsed ? 'hidden' : ''}`}>
-              <div className="flex items-center gap-2.5">
-                <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-cyan-50 to-violet-50 text-cyan-600"><FolderTree size={16} /></span>
-                <div className="min-w-0">
-                  <div className="text-sm font-bold text-slate-800">{isZh ? '节点分类' : 'Node groups'}</div>
-                  <div className="mt-0.5 truncate text-[11px] text-slate-400">{isZh ? '按站点、类型和角色定位' : 'Find by site, type, or role'}</div>
+            {isMobile ? (
+              <div>
+                <button
+                  type="button"
+                  aria-expanded={mobileTreeOpen}
+                  onClick={() => setMobileTreeOpen((v) => !v)}
+                  className="flex min-h-[40px] w-full items-center justify-between gap-2 text-left"
+                >
+                  <span className="flex min-w-0 items-center gap-2">
+                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-cyan-50 to-violet-50 text-cyan-600"><FolderTree size={16} /></span>
+                    <span className="min-w-0 truncate text-sm font-bold text-slate-800">{selectedTreeLabel}</span>
+                  </span>
+                  <span className="flex shrink-0 items-center gap-1.5 text-xs font-semibold text-cyan-700">
+                    <span className="font-mono">{filteredUnavailable ? '—' : baseFilteredDevices.length}</span>
+                    {mobileTreeOpen ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+                  </span>
+                </button>
+                {mobileTreeOpen && <div className="mt-2 border-t border-slate-100 pt-2">{renderTreeNode(accessTree)}</div>}
+              </div>
+            ) : (
+              <>
+                <div className={`mb-3 border-b border-slate-100 px-2 pb-3 ${accessTreeCollapsed ? 'hidden' : ''}`}>
+                  <div className="flex items-center gap-2.5">
+                    <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-cyan-50 to-violet-50 text-cyan-600"><FolderTree size={16} /></span>
+                    <div className="min-w-0">
+                      <div className="text-sm font-bold text-slate-800">{isZh ? '节点分类' : 'Node groups'}</div>
+                      <div className="mt-0.5 truncate text-[11px] text-slate-400">{isZh ? '按站点、类型和角色定位' : 'Find by site, type, or role'}</div>
+                    </div>
+                  </div>
+                  <div className="mt-3 flex items-center justify-between rounded-xl bg-slate-50 px-2.5 py-2 text-[10px] font-semibold text-slate-500">
+                    <span>{isZh ? '已筛选节点' : 'Filtered nodes'}</span>
+                    <span className="font-mono font-bold text-cyan-700">{filteredUnavailable ? '—' : baseFilteredDevices.length}</span>
+                  </div>
                 </div>
-              </div>
-              <div className="mt-3 flex items-center justify-between rounded-xl bg-slate-50 px-2.5 py-2 text-[10px] font-semibold text-slate-500">
-                <span>{isZh ? '已筛选节点' : 'Filtered nodes'}</span>
-                <span className="font-mono font-bold text-cyan-700">{baseFilteredDevices.length}</span>
-              </div>
-            </div>
-            <button type="button" onClick={() => setAccessTreeCollapsed((c) => !c)}
-              title={accessTreeCollapsed ? (isZh ? '展开资产分类树' : 'Expand asset tree') : (isZh ? '折叠资产分类树' : 'Collapse asset tree')}
-              aria-label={accessTreeCollapsed ? (isZh ? '展开资产分类树' : 'Expand asset tree') : (isZh ? '折叠资产分类树' : 'Collapse asset tree')}
-              className={`rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-cyan-50 hover:text-cyan-700 ${accessTreeCollapsed ? 'mx-auto block' : 'absolute right-3 top-3'}`}>
-              {accessTreeCollapsed ? <FolderTree size={15} /> : <ChevronRight size={15} className="rotate-180" />}
-            </button>
-            <div className={accessTreeCollapsed ? 'hidden' : ''}>{renderTreeNode(accessTree)}</div>
+                <button type="button" onClick={() => setAccessTreeCollapsed((c) => !c)}
+                  title={accessTreeCollapsed ? (isZh ? '展开资产分类树' : 'Expand asset tree') : (isZh ? '折叠资产分类树' : 'Collapse asset tree')}
+                  aria-label={accessTreeCollapsed ? (isZh ? '展开资产分类树' : 'Expand asset tree') : (isZh ? '折叠资产分类树' : 'Collapse asset tree')}
+                  className={`rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-cyan-50 hover:text-cyan-700 ${accessTreeCollapsed ? 'mx-auto block' : 'absolute right-3 top-3'}`}>
+                  {accessTreeCollapsed ? <FolderTree size={15} /> : <ChevronRight size={15} className="rotate-180" />}
+                </button>
+                <div className={accessTreeCollapsed ? 'hidden' : ''}>{treeContent}</div>
+              </>
+            )}
           </aside>
           <div className="min-w-0 overflow-visible rounded-2xl border border-slate-200 bg-white shadow-sm">
             <div className="flex flex-wrap items-center gap-2 border-b border-slate-100 bg-gradient-to-r from-white to-cyan-50/30 px-3 py-2 text-xs text-slate-500">
@@ -845,9 +1021,9 @@ export default function AccessCenterTab({
                 <div className="text-[10px] font-bold uppercase tracking-[0.12em] text-slate-400">{isZh ? '节点清单' : 'Node inventory'}</div>
                 <div className="mt-0.5 flex items-center gap-1.5"><span>{isZh ? '当前分类' : 'Current branch'}:</span><span className="font-semibold text-cyan-700">{selectedTreeLabel}</span></div>
               </div>
-              <span className="ml-auto tabular-nums">{totalCount} {isZh ? '台设备' : 'devices'}</span>
+              <span className="ml-auto tabular-nums">{filteredUnavailable ? '—' : totalCount} {isZh ? '台设备' : 'devices'}</span>
             </div>
-            <div className="min-h-0 overflow-visible">{renderAccessTable()}</div>
+            <div className="min-h-0 overflow-visible">{isMobile ? renderAccessMobileCards() : renderAccessTable()}</div>
           </div>
         </div>
       </div>

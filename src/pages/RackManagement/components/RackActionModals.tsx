@@ -295,7 +295,7 @@ export const RackActionModals: React.FC<RackActionModalsProps> = ({
               <div><span className="font-semibold">{zh ? '原位置：' : 'From: '}</span>{pendingRelocation.sourcePath}</div>
               <div><span className="font-semibold text-emerald-600">{zh ? '目标位置：' : 'To: '}</span>{pendingRelocation.targetPath}</div>
             </div>
-            <div className="grid grid-cols-3 gap-2 text-center">
+            <div className="grid grid-cols-1 gap-2 text-center sm:grid-cols-3">
               <div className="rounded-lg border p-2" style={{ borderColor: 'var(--card-border)' }}><div className="text-base font-bold">{pendingRelocation.subspaceCount}</div><div className="text-[10px]">{zh ? '联动子空间' : 'Sub-spaces'}</div></div>
               <div className="rounded-lg border p-2" style={{ borderColor: 'var(--card-border)' }}><div className="text-base font-bold text-cyan-600">{pendingRelocation.rackCount}</div><div className="text-[10px]">{zh ? '受影响机柜' : 'Racks'}</div></div>
               <div className="rounded-lg border p-2" style={{ borderColor: 'var(--card-border)' }}><div className="text-base font-bold">{pendingRelocation.deviceCount}</div><div className="text-[10px]">{zh ? '机柜内设备' : 'Devices'}</div></div>
@@ -340,7 +340,7 @@ export const RackActionModals: React.FC<RackActionModalsProps> = ({
             <summary className="cursor-pointer select-none text-[11px] font-semibold" style={{ color: 'var(--muted-text)' }}>
               {zh ? `高级规格（${rackForm.width_mm || 600}×${rackForm.depth_mm || 1000}mm · ${rackForm.allow_front_rear_mount ? '正反面' : '单面'} · 上架策略）` : `Advanced Specs (${rackForm.width_mm || 600}×${rackForm.depth_mm || 1000}mm)`}
             </summary>
-            <div className="mt-3 grid grid-cols-3 gap-2.5 text-xs">
+            <div className="mt-3 grid grid-cols-1 gap-2.5 text-xs sm:grid-cols-3">
               <label className="block"><span className="text-[10px] font-semibold">{zh ? '宽度 (mm)' : 'Width (mm)'}</span><input aria-label="rack width mm" type="number" min={0} value={rackForm.width_mm ?? ''} onChange={e => onChangeRackForm({ ...rackForm, width_mm: Number(e.target.value) || 0 })} className="mt-0.5 w-full rounded border px-2 py-1" /></label>
               <label className="block"><span className="text-[10px] font-semibold">{zh ? '深度 (mm)' : 'Depth (mm)'}</span><input aria-label="rack depth mm" type="number" min={0} value={rackForm.depth_mm ?? ''} onChange={e => onChangeRackForm({ ...rackForm, depth_mm: Number(e.target.value) || 0 })} className="mt-0.5 w-full rounded border px-2 py-1" /></label>
               <label className="block"><span className="text-[10px] font-semibold">{zh ? '最大承重 (kg)' : 'Max Weight (kg)'}</span><input aria-label="rack max weight kg" type="number" min={0} value={rackForm.max_weight_kg ?? ''} onChange={e => onChangeRackForm({ ...rackForm, max_weight_kg: Number(e.target.value) || 0 })} className="mt-0.5 w-full rounded border px-2 py-1" /></label>

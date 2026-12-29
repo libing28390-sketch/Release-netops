@@ -79,7 +79,7 @@ export const RackWorkspaceHeader: React.FC<RackWorkspaceHeaderProps> = React.mem
     <div className="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-1.5" style={{ borderColor: 'var(--card-border)', background: 'var(--app-hover-bg)' }}>
       <div className={`flex min-w-0 items-center gap-1 text-xs ${isRackView ? 'flex-nowrap overflow-hidden' : 'flex-wrap'}`}>
         {treeCollapsed && (
-          <button type="button" onClick={onExpandTree} title={zh ? '展开物理资源树' : 'Expand tree'} className="mr-1 inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium hover:border-cyan-500/50 hover:text-cyan-600" style={{ borderColor: 'var(--card-border)', background: 'var(--card-bg)', color: 'var(--body-text)' }}>
+          <button type="button" onClick={onExpandTree} title={zh ? '展开物理资源树' : 'Expand tree'} className="mr-1 inline-flex min-h-[44px] shrink-0 whitespace-nowrap items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-medium hover:border-cyan-500/50 hover:text-cyan-600 md:min-h-0 md:px-2" style={{ borderColor: 'var(--card-border)', background: 'var(--card-bg)', color: 'var(--body-text)' }}>
             <PanelLeftOpen size={12} /> {zh ? '目录树' : 'Tree'}
           </button>
         )}

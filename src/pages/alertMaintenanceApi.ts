@@ -10,8 +10,8 @@ export type CreateAlertMaintenanceWindowPayload = MaintenanceFormState & {create
 
 const MAINTENANCE_WINDOWS_ENDPOINT = '/api/alerts/maintenance-windows';
 
-export const listAlertMaintenanceWindows = (params: URLSearchParams) =>
-  apiRequest<AlertMaintenanceListResponse>(`${MAINTENANCE_WINDOWS_ENDPOINT}?${params.toString()}`);
+export const listAlertMaintenanceWindows = (params: URLSearchParams, signal?: AbortSignal) =>
+  apiRequest<AlertMaintenanceListResponse>(`${MAINTENANCE_WINDOWS_ENDPOINT}?${params.toString()}`, { signal });
 
 export const listAlertMaintenanceSuppressedAlerts = (windowId: string, limit = 50) =>
   apiRequest<AlertMaintenanceSuppressedAlertsResponse>(

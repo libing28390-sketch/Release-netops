@@ -1,5 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { getTopologyExportPixelRatio, prepareTopologySvgExport } from './topologyExport';
+import {
+  downloadTopologySvgBlob,
+  getTopologyExportCanvasSize,
+  getTopologyExportPixelRatio,
+  prepareTopologySvgExport,
+  renderTopologySvgToPngDataUrl,
+  TOPOLOGY_EXPORT_BLOB_REVOKE_DELAY_MS,
+} from './topologyExport';
 
 const svgNamespace = 'http://www.w3.org/2000/svg';
 const identity = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
@@ -111,6 +118,122 @@ describe('getTopologyExportPixelRatio', () => {
     expect(width * ratio).toBeLessThanOrEqual(32_767);
     expect(height * ratio).toBeLessThanOrEqual(32_767);
     expect(width * height * ratio ** 2).toBeLessThanOrEqual(16_000_000);
+  });
+});
+
+describe('topology export canvas, legend, and Blob URL lifecycle', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('replaces transparent canvas background with white and appends legend only on cloned SVG', async () => {
+    const svg = document.createElementNS(svgNamespace, 'svg');
+    svg.setAttribute('width', '800');
+    svg.setAttribute('height', '600');
+    const background = document.createElementNS(svgNamespace, 'rect');
+    background.setAttribute('class', 'topology-canvas-background');
+    background.setAttribute('fill', 'transparent');
+    svg.appendChild(background);
+    const world = document.createElementNS(svgNamespace, 'g');
+    world.setAttribute('class', 'topology-world');
+    Object.defineProperty(world, 'getCTM', { value: () => identity });
+    const content = document.createElementNS(svgNamespace, 'g');
+    Object.defineProperty(content, 'getBBox', { value: () => ({ x: 0, y: 0, width: 300, height: 200 }) });
+    Object.defineProperty(content, 'getCTM', { value: () => identity });
+    world.appendChild(content);
+    svg.appendChild(world);
+
+    const result = await prepareTopologySvgExport(svg, {
+      legend: { title: 'Bandwidth', tiers: [{ label: '1G', color: '#22c55e' }] },
+    });
+    expect(result).not.toBeNull();
+    expect(background.getAttribute('fill')).toBe('transparent');
+    expect(svg.querySelector('.topology-export-overlay')).toBeNull();
+    const exportedSvg = new DOMParser().parseFromString(result!.source, 'image/svg+xml');
+    expect(exportedSvg.querySelector('.topology-canvas-background')?.getAttribute('fill')).toBe('#ffffff');
+    expect(exportedSvg.querySelector('.topology-export-overlay')).not.toBeNull();
+  });
+
+  it('bounds 10k-node and ultra-wide canvas export dimensions safely below 32767px and 16M pixels', () => {
+    const huge = getTopologyExportCanvasSize(50_000, 40_000);
+    expect(huge.width).toBeLessThanOrEqual(32_767);
+    expect(huge.height).toBeLessThanOrEqual(32_767);
+    expect(huge.width * huge.height).toBeLessThanOrEqual(16_000_000);
+
+    const ultraWide = getTopologyExportCanvasSize(100_000, 500);
+    expect(ultraWide.width).toBeLessThanOrEqual(32_767);
+    expect(ultraWide.height).toBeGreaterThanOrEqual(1);
+    expect(ultraWide.width * ultraWide.height).toBeLessThanOrEqual(16_000_000);
+  });
+
+  it('defers Blob URL revocation instead of immediate 0ms revoke even if click throws', () => {
+    vi.useFakeTimers();
+    const createUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-svg');
+    const revokeUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+    downloadTopologySvgBlob('<svg/>', 'topo.svg');
+    expect(createUrl).toHaveBeenCalledTimes(1);
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(0);
+    expect(revokeUrl).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(TOPOLOGY_EXPORT_BLOB_REVOKE_DELAY_MS);
+    expect(revokeUrl).toHaveBeenCalledWith('blob:mock-svg');
+
+    revokeUrl.mockClear();
+    clickSpy.mockImplementation(() => { throw new Error('download blocked'); });
+    expect(() => downloadTopologySvgBlob('<svg/>', 'topo.svg')).toThrow('download blocked');
+    vi.advanceTimersByTime(TOPOLOGY_EXPORT_BLOB_REVOKE_DELAY_MS);
+    expect(revokeUrl).toHaveBeenCalledWith('blob:mock-svg');
+  });
+
+  it('zeroes temporary canvas dimensions and revokes Blob URL in finally on both success and failure', async () => {
+    const createUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-png-svg');
+    const revokeUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const createdCanvases: HTMLCanvasElement[] = [];
+    const origCreateElement = document.createElement.bind(document);
+    let failDraw = false;
+    vi.spyOn(document, 'createElement').mockImplementation(((tagName: string) => {
+      const el = origCreateElement(tagName);
+      if (tagName.toLowerCase() === 'canvas') {
+        const canvas = el as HTMLCanvasElement;
+        createdCanvases.push(canvas);
+        vi.spyOn(canvas, 'getContext').mockReturnValue({
+          fillStyle: '',
+          fillRect: vi.fn(),
+          drawImage: vi.fn(() => {
+            if (failDraw) throw new Error('canvas_draw_failed');
+          }),
+        } as unknown as CanvasRenderingContext2D);
+        vi.spyOn(canvas, 'toDataURL').mockReturnValue('data:image/png;base64,AAAA');
+      }
+      return el;
+    }) as typeof document.createElement);
+
+    class MockImage {
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      set src(_value: string) {
+        queueMicrotask(() => this.onload?.());
+      }
+    }
+    vi.stubGlobal('Image', MockImage);
+
+    const dataUrl = await renderTopologySvgToPngDataUrl('<svg/>', 50_000, 40_000);
+    expect(dataUrl).toBe('data:image/png;base64,AAAA');
+    expect(createUrl).toHaveBeenCalledTimes(1);
+    expect(revokeUrl).toHaveBeenCalledWith('blob:mock-png-svg');
+    expect(createdCanvases[0].width).toBe(0);
+    expect(createdCanvases[0].height).toBe(0);
+
+    failDraw = true;
+    revokeUrl.mockClear();
+    await expect(renderTopologySvgToPngDataUrl('<svg/>', 2000, 1000)).rejects.toThrow('canvas_draw_failed');
+    expect(revokeUrl).toHaveBeenCalledWith('blob:mock-png-svg');
+    expect(createdCanvases[1].width).toBe(0);
+    expect(createdCanvases[1].height).toBe(0);
   });
 });
 

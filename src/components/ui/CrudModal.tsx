@@ -100,7 +100,7 @@ export const CrudModal: React.FC<CrudModalProps> = ({
   return (
     <div
       className={`fixed inset-0 z-[100] flex bg-slate-950/55 backdrop-blur-[2px] ${
-        isDrawer ? 'items-stretch justify-end' : 'items-center justify-center p-3 sm:p-4'
+        isDrawer ? 'items-stretch justify-end' : 'items-center justify-center p-2 sm:p-4'
       }`}
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) requestClose();
@@ -122,7 +122,7 @@ export const CrudModal: React.FC<CrudModalProps> = ({
             onClose={requestClose}
             closeDisabled={submitting}
             language={language}
-            widthClassName={SIZE_CLASSES[size]}
+            widthClassName={`${SIZE_CLASSES[size]}${isDrawer ? '' : ' !max-h-[min(92dvh,900px)]'}`}
             bodyClassName={bodyClassName}
             actions={actions}
           >

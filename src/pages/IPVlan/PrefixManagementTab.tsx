@@ -8,6 +8,8 @@ import { ActionButton, ActionIconGroup } from '../../components/ui/ActionIconBut
 import { CrudModal } from '../../components/ui/CrudModal';
 import { TableActionCell, TableActionHeader } from '../../components/ui/TableActionColumn';
 import { TableExportMenu } from '../../components/ui/TableExportMenu';
+import { MobileCard, MobileCardField, MobileCardList } from '../../components/ui/MobileCardList';
+import { useIsMobile } from '../../hooks/useIsMobile';
 import { authHeaders } from '../../api/http';
 import { cachedIpamFetchJson, invalidateIpamReferenceCache } from './ipamReferenceCache';
 import { useEscapeClose } from '../../hooks/useEscapeClose';
@@ -384,6 +386,7 @@ const PrefixManagementTab: React.FC<PrefixManagementTabProps> = ({ language, t, 
   const gatewayBindingSourceRef = useRef<GatewayBindingSource>('none');
   const gatewayCandidateRequestId = useRef(0);
   const navigate = useNavigate();
+  const isMobile = useIsMobile();
   const zh = language === 'zh';
   const normalizedRole = (currentUserRole || '').trim().toLowerCase();
   const canWrite = !currentUserRole || normalizedRole === 'administrator' || normalizedRole === 'admin' || normalizedRole === 'operator';
@@ -1647,7 +1650,7 @@ const PrefixManagementTab: React.FC<PrefixManagementTabProps> = ({ language, t, 
                 <button type="button" disabled={!canUseTreeView} title={!canUseTreeView ? (zh ? '层次树不支持搜索、站点、状态或分类筛选；请先清除这些条件。' : 'Hierarchy view does not support search, site, status, or classification filters. Clear them first.') : undefined} onClick={() => setViewMode('tree')} className={`flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-bold transition-all ${viewMode === 'tree' ? 'bg-white text-gray-800 shadow-xs' : 'text-gray-500 hover:text-gray-700'} ${!canUseTreeView ? 'cursor-not-allowed opacity-40' : ''}`}><GitBranch size={13} />{zh ? '层次树视图' : 'Hierarchy Tree'}</button>
               )}
             </div>
-            <div className="relative min-w-[200px] flex-1 md:max-w-xs">
+            <div className="relative min-w-0 w-full flex-1 sm:min-w-[200px] md:max-w-xs">
               <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
               <input type="search" value={search} onChange={(e) => { setSearch(e.target.value); if (viewMode === 'tree') setViewMode('table'); }} placeholder={zh ? '搜索前缀、网段、名称...' : 'Search prefixes, subnets...'} className="w-full pl-9 pr-3 py-1.5 text-xs rounded-lg border border-black/10 bg-white outline-none focus:border-cyan-400 font-medium" />
             </div>
@@ -1724,23 +1727,102 @@ const PrefixManagementTab: React.FC<PrefixManagementTabProps> = ({ language, t, 
           </div>
         </div>
       )}
-      <div className="flex-1 min-h-0 min-w-0 w-full bg-white rounded-2xl border border-black/5 shadow-xs overflow-hidden flex flex-col">
+      <div className={`flex-1 min-h-0 min-w-0 w-full overflow-hidden flex flex-col ${isMobile ? 'gap-2.5' : 'bg-white rounded-2xl border border-black/5 shadow-xs'}`}>
         <div ref={tableScrollContainerRef} className="min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain">
           {loading ? (
-            <div className="h-full flex items-center justify-center text-xs text-gray-400 font-semibold">{zh ? '加载中...' : 'Loading prefixes data...'}</div>
+            <div className="h-full min-h-[160px] flex items-center justify-center rounded-2xl bg-white text-xs text-gray-400 font-semibold">{zh ? '加载中...' : 'Loading prefixes data...'}</div>
           ) : viewMode === 'tree' ? (
             treeLoading ? (
-              <div role="status" className="h-full flex items-center justify-center text-xs text-gray-400 font-semibold">{zh ? '正在加载层次树…' : 'Loading hierarchy tree…'}</div>
+              <div role="status" className="h-full min-h-[160px] flex items-center justify-center rounded-2xl bg-white text-xs text-gray-400 font-semibold">{zh ? '正在加载层次树…' : 'Loading hierarchy tree…'}</div>
             ) : treeError ? (
-              <div role="alert" className="h-full flex flex-col items-center justify-center gap-2 px-4 text-center text-xs font-semibold text-rose-700">
+              <div role="alert" className="h-full min-h-[160px] flex flex-col items-center justify-center gap-2 rounded-2xl bg-white px-4 text-center text-xs font-semibold text-rose-700">
                 <span>{treeError}</span>
                 <button type="button" onClick={() => setTreeRetryNonce((n) => n + 1)} className="rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-rose-700 hover:bg-rose-50">{zh ? '重试' : 'Retry'}</button>
               </div>
+            ) : isMobile ? (
+              flattenedTreeRows.length === 0 ? (
+                <div className="rounded-xl border border-black/5 bg-white py-12 text-center text-xs text-gray-400 font-medium">{zh ? '无层次树数据' : 'No subnet structure tree available'}</div>
+              ) : (
+                <MobileCardList>
+                  {flattenedTreeRows.map(({ node, depth }) => {
+                    const nt = NETWORK_TYPES[node.network_type] || NETWORK_TYPES.unclassified;
+                    const utilPct = Math.min(100, Math.max(0, Number(node.utilization || 0)));
+                    const utilBarCls = utilPct >= 85 ? 'bg-rose-500' : utilPct >= 65 ? 'bg-amber-500' : 'bg-cyan-500';
+                    const matchedSpace = node.address_space_id && (!node.address_space_kind || !node.address_space_name) ? addressSpacesById.get(node.address_space_id) : undefined;
+                    const displayNode = matchedSpace ? { ...node, address_space_kind: node.address_space_kind || matchedSpace.kind, address_space_name: node.address_space_name || matchedSpace.name, vrf_name: node.vrf_name || matchedSpace.vrf_name } : node;
+                    return (
+                      <MobileCard
+                        key={node.id}
+                        title={
+                          <button type="button" onClick={() => navigate(`/ipam/ips?prefix_id=${encodeURIComponent(node.id)}&view=all`)} className="break-all font-mono text-left text-cyan-700 hover:underline">
+                            {depth > 0 ? `${'· '.repeat(Math.min(depth, 4))}` : ''}{node.prefix}
+                          </button>
+                        }
+                        subtitle={node.name && node.name.trim() !== node.prefix ? node.name : undefined}
+                        badge={<span className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${nt.color}`}>{zh ? nt.labelZh : nt.label}</span>}
+                        actions={<PrefixRowActions prefix={node} zh={zh} canWrite={canWrite} onEdit={() => openForm(node)} onResolveOwnership={() => openScopeModal(node, 'resolve')} onMoveOwnership={() => openScopeModal(node, 'move')} onManagePools={() => setPoolManagerPrefix(node)} onDelete={() => setShowDeleteConfirm(node.id)} />}
+                      >
+                        <MobileCardField label={zh ? '归属' : 'Ownership'} value={prefixAddressSpaceLabel(displayNode, zh)} />
+                        {node.vlan_id && <MobileCardField label="VLAN" value={`VLAN ${node.vlan_id}`} />}
+                        <MobileCardField label={zh ? '状态' : 'Status'} value={prefixStatusLabel(node.status, zh)} />
+                        <MobileCardField label={zh ? '容量' : 'Capacity'} value={<span className="tabular-nums">{node.used_ips ?? 0} / {node.total_ips ?? 0} ({node.utilization ?? 0}%)</span>} />
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-gray-100"><div className={`h-full rounded-full ${utilBarCls}`} style={{ width: `${utilPct > 0 ? Math.max(4, utilPct) : 0}%` }} /></div>
+                      </MobileCard>
+                    );
+                  })}
+                </MobileCardList>
+              )
             ) : (
               <table ref={treeTableRef} className="nx-data-table w-full min-w-[980px] text-left">
                 {tableHeaders(true)}
                 <tbody>{renderVirtualizedBody(8, zh ? '无层次树数据' : 'No subnet structure tree available', (idx) => { const row = flattenedTreeRows[idx]; return row ? renderTreeRow(row.node, row.depth) : null; })}</tbody>
               </table>
+            )
+          ) : isMobile ? (
+            flatDisplayRows.length === 0 ? (
+              <div className="rounded-xl border border-black/5 bg-white py-12 text-center text-xs text-gray-400 font-medium">{zh ? '无前缀网段数据' : 'No prefixes data registered'}</div>
+            ) : (
+              <MobileCardList>
+                {flatDisplayRows.map((item) => {
+                  if (item.kind === 'site') {
+                    return (
+                      <button key={`site-${item.siteKey}`} type="button" onClick={() => setCollapsedSites((c) => ({ ...c, [item.siteKey]: !c[item.siteKey] }))} className="flex w-full items-center justify-between rounded-xl border border-cyan-100 bg-cyan-50/70 px-3.5 py-2 text-left">
+                        <span className="inline-flex items-center gap-1.5 text-xs font-bold text-cyan-800">{item.collapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}{item.siteLabel}</span>
+                        <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-semibold text-cyan-700">{zh ? '本页网段' : 'Prefixes'}</span>
+                      </button>
+                    );
+                  }
+                  const { node } = item;
+                  const nt = NETWORK_TYPES[node.network_type] || NETWORK_TYPES.unclassified;
+                  const isSelected = selectedIds.has(node.id);
+                  const utilPct = Math.min(100, Math.max(0, Number(node.utilization || 0)));
+                  const utilBarCls = utilPct >= 85 ? 'bg-rose-500' : utilPct >= 65 ? 'bg-amber-500' : 'bg-cyan-500';
+                  const matchedSpace = node.address_space_id && (!node.address_space_kind || !node.address_space_name) ? addressSpacesById.get(node.address_space_id) : undefined;
+                  const displayNode = matchedSpace ? { ...node, address_space_kind: node.address_space_kind || matchedSpace.kind, address_space_name: node.address_space_name || matchedSpace.name, vrf_name: node.vrf_name || matchedSpace.vrf_name } : node;
+                  return (
+                    <MobileCard
+                      key={node.id}
+                      className={isSelected ? 'ring-2 ring-cyan-500/40' : undefined}
+                      title={
+                        <div className="flex items-center gap-2">
+                          {canWrite && <input type="checkbox" checked={isSelected} onChange={() => toggleSelectRow(node.id)} className="h-4 w-4 rounded border-gray-300 text-cyan-600" aria-label={node.prefix} />}
+                          <button type="button" onClick={() => navigate(`/ipam/ips?prefix_id=${encodeURIComponent(node.id)}&view=all`)} className="break-all font-mono text-left text-cyan-700 hover:underline">{node.prefix}</button>
+                        </div>
+                      }
+                      subtitle={node.name && node.name.trim() !== node.prefix ? node.name : undefined}
+                      badge={<span className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${nt.color}`}>{zh ? nt.labelZh : nt.label}</span>}
+                      actions={<PrefixRowActions prefix={node} zh={zh} canWrite={canWrite} onEdit={() => openForm(node)} onResolveOwnership={() => openScopeModal(node, 'resolve')} onMoveOwnership={() => openScopeModal(node, 'move')} onManagePools={() => setPoolManagerPrefix(node)} onDelete={() => setShowDeleteConfirm(node.id)} />}
+                    >
+                      <MobileCardField label={zh ? '归属' : 'Ownership'} value={prefixAddressSpaceLabel(displayNode, zh)} />
+                      {node.vlan_id && <MobileCardField label="VLAN" value={`VLAN ${node.vlan_id}`} />}
+                      {(node.gateway || node.gateway_device_name) && <MobileCardField label={zh ? '网关 / 设备' : 'Gateway'} value={[node.gateway, node.gateway_device_name].filter(Boolean).join(' · ')} />}
+                      <MobileCardField label={zh ? '状态' : 'Status'} value={prefixStatusLabel(node.status, zh)} />
+                      <MobileCardField label={zh ? '容量' : 'Capacity'} value={<span className="tabular-nums">{node.used_ips ?? 0} / {node.total_ips ?? 0} ({node.utilization ?? 0}%)</span>} />
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-gray-100"><div className={`h-full rounded-full ${utilBarCls}`} style={{ width: `${utilPct > 0 ? Math.max(4, utilPct) : 0}%` }} /></div>
+                    </MobileCard>
+                  );
+                })}
+              </MobileCardList>
             )
           ) : (
             <table ref={prefixTableRef} className="nx-data-table w-full min-w-[1040px] text-left">
@@ -1750,7 +1832,7 @@ const PrefixManagementTab: React.FC<PrefixManagementTabProps> = ({ language, t, 
           )}
         </div>
         {viewMode === 'table' && (
-          <div className="shrink-0 border-t border-gray-100 px-3 py-2 sm:px-5">
+          <div className={`shrink-0 px-3 py-2 sm:px-5 ${isMobile ? 'rounded-xl border border-black/5 bg-white' : 'border-t border-gray-100'}`}>
             <Pagination currentPage={page} totalItems={totalPrefixes} itemsPerPage={pageSize} onPageChange={setPage} onItemsPerPageChange={(s) => { setPageSize(s); setPage(1); }} language={language} alwaysVisible />
           </div>
         )}

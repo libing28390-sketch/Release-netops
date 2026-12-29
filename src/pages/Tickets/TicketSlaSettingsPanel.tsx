@@ -153,7 +153,7 @@ const TicketSlaSettingsPanel: React.FC<TicketSlaSettingsPanelProps> = ({ open, o
       closeDisabled={saving}
       language={language}
       widthClassName="max-w-5xl"
-      className="!max-h-[94vh]"
+      className="!max-h-[92dvh] max-w-full !pb-[var(--safe-bottom)]"
       actions={<>
         <ActionButton onClick={onClose} disabled={saving}>{zh ? '关闭' : 'Close'}</ActionButton>
         <ActionButton type="submit" form={isPolicyTab ? 'ticket-sla-policy-form' : 'ticket-work-calendar-form'} variant="primary" disabled={loading || saving || (isPolicyTab ? (!policyName.trim() || !policyCalendarId) : (!calendarName.trim() || !calendarTimezone.trim()))} icon={saving ? LoaderCircle : undefined} iconClassName={saving ? 'animate-spin' : undefined}>{isPolicyTab ? (policyId ? (zh ? '发布新版本' : 'Publish version') : (zh ? '创建策略' : 'Create target')) : (calendarId ? (zh ? '发布新版本' : 'Publish version') : (zh ? '创建日历' : 'Create calendar'))}</ActionButton>

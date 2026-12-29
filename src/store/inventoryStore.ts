@@ -119,7 +119,7 @@ interface InventoryState {
   inventoryRows: Device[];
   inventoryTotal: number;
   inventoryStatusCounts: Record<string, number>;
-  inventoryHealthCounts: {healthy: number; warning: number; staging_maintenance: number;} | null;
+  inventoryHealthCounts: {all_count?: number; offline?: number; healthy: number; warning: number; staging_maintenance: number;} | null;
   inventoryLoading: boolean;
   inventoryError: string | null;
   inventoryRefreshTick: number;
@@ -152,8 +152,8 @@ interface InventoryState {
   setIsDeletingSelected: (v: boolean) => void;
   setShowDeleteModal: (v: boolean) => void;
   // Fetch logic — no external normalizer needed
-  fetchInventory: () => Promise<void>;
-  fetchAssetsTotal: (signal?: AbortSignal) => Promise<void>;
+  fetchInventory: (filters?: { quickFilter: string; tagFilterIds: string[] }) => Promise<void>;
+  fetchAssetsTotal: (signal?: AbortSignal, pendingSummary?: Promise<unknown>) => Promise<void>;
 }
 
 export const useInventoryStore = create<InventoryState>((set, get) => ({
@@ -210,7 +210,7 @@ export const useInventoryStore = create<InventoryState>((set, get) => ({
   setDeviceToDelete: (id) => set({ deviceToDelete: id }),
   setIsDeletingSelected: (v) => set({ isDeletingSelected: v }),
   setShowDeleteModal: (v) => set({ showDeleteModal: v }),
-  fetchInventory: async () => {
+  fetchInventory: async (filters) => {
     activeInventoryAbortController?.abort();
     const controller = new AbortController();
     activeInventoryAbortController = controller;
@@ -231,6 +231,9 @@ export const useInventoryStore = create<InventoryState>((set, get) => ({
         sort_direction: state.inventorySortConfig?.direction || 'asc',
         asset_type: 'network_device',
       });
+      if (state.inventoryLifecycleFilter !== 'all') params.set('lifecycle_status', state.inventoryLifecycleFilter);
+      if (filters?.quickFilter && filters.quickFilter !== 'all') params.set('quick_filter', filters.quickFilter);
+      if (filters?.tagFilterIds.length) params.set('tag_ids', filters.tagFilterIds.join(','));
       const resp = await fetch(`/api/devices?${params.toString()}`, { headers: authHeaders(), signal: controller.signal });
       if (requestId !== latestInventoryRequestId || controller.signal.aborted) return;
       if (!resp.ok) {
@@ -270,6 +273,8 @@ export const useInventoryStore = create<InventoryState>((set, get) => ({
             Number.isFinite(Number(data.health_counts.warning)) &&
             Number.isFinite(Number(data.health_counts.staging_maintenance))
               ? {
+                  all_count: data.health_counts.all_count,
+                  offline: data.health_counts.offline,
                   healthy: Math.max(0, Number(data.health_counts.healthy)),
                   warning: Math.max(0, Number(data.health_counts.warning)),
                   staging_maintenance: Math.max(0, Number(data.health_counts.staging_maintenance)),
@@ -295,13 +300,14 @@ export const useInventoryStore = create<InventoryState>((set, get) => ({
       }
     }
   },
-  fetchAssetsTotal: async (signal) => {
+  fetchAssetsTotal: async (signal, pendingSummary) => {
     const requestId = ++latestAssetSummaryRequestId;
     set({ assetsTotalError: null });
     try {
-      const resp = await fetch('/api/assets/summary', { headers: authHeaders(), signal });
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      const summary = await resp.json();
+      const summary = await (pendingSummary ?? fetch('/api/assets/summary', { headers: authHeaders(), signal }).then(resp => {
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        return resp.json();
+      }));
       const assetsTotal = getManagedAssetDeviceTotal(summary);
       if (assetsTotal === null) throw new Error('Invalid asset summary response');
       const assetsOnlineTotal = getManagedAssetDeviceOnlineTotal(summary);

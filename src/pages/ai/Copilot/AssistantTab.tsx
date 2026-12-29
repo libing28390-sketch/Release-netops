@@ -26,6 +26,7 @@ import { formatCopilotDuration, upsertCopilotProcessStep } from './progress';
 import { formatAssistantStreamError } from './assistantError';
 import { formatMessageDateTime } from './messageTime';
 import { ActionButton, ActionIconButton, ActionIconGroup } from '../../../components/ui/ActionIconButton';
+import { useIsMobile } from '../../../hooks/useIsMobile';
 
 interface CopilotSelectionSnapshot { range: Range; messageRoot: Element; }
 interface CitationSource {
@@ -106,7 +107,7 @@ const AssistantProcessPanel: React.FC<{ steps: AssistantProcessStep[]; expanded:
         )}
       </div>
       {expanded && steps.length > 0 && (
-        <div className="max-w-2xl rounded-xl border border-gray-200/80 dark:border-gray-700 bg-gray-50/80 dark:bg-gray-800/50 p-2.5 space-y-1.5 select-text">
+        <div className="max-w-full sm:max-w-2xl min-w-0 rounded-xl border border-gray-200/80 dark:border-gray-700 bg-gray-50/80 dark:bg-gray-800/50 p-2.5 space-y-1.5 select-text">
           {steps.map((step) => (
             <div key={step.id} className="rounded-lg border border-gray-200/80 dark:border-gray-700/80 bg-white/80 dark:bg-gray-900/60 px-3 py-2.5 text-xs">
               <div className="flex items-start gap-2.5">
@@ -141,7 +142,9 @@ export const AssistantTab: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [sessionLoadingId, setSessionLoadingId] = useState<string | null>(null);
   const [sessionError, setSessionError] = useState<string | null>(null);
+  const isMobile = useIsMobile();
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === 'true');
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [showArchived, setShowArchived] = useState(() => localStorage.getItem(ARCHIVED_VIEW_KEY) === 'true');
   const [isInspectorOpen, setIsInspectorOpen] = useState(false);
   const [activeInspectorMsg, setActiveInspectorMsg] = useState<ChatMessage | null>(null);
@@ -247,6 +250,7 @@ export const AssistantTab: React.FC = () => {
 
   useEffect(() => { localStorage.setItem(SIDEBAR_COLLAPSED_KEY, String(sidebarCollapsed)); }, [sidebarCollapsed]);
   useEffect(() => { localStorage.setItem(ARCHIVED_VIEW_KEY, String(showArchived)); }, [showArchived]);
+  useEffect(() => { if (!isMobile) setMobileSidebarOpen(false); }, [isMobile]);
 
   useEffect(() => {
     let cancelled = false;
@@ -469,22 +473,46 @@ export const AssistantTab: React.FC = () => {
   const lastAssistantId = [...messages].reverse().find((i) => i.role === 'assistant')?.id;
 
   return (
-    <div className="flex h-full min-h-0 min-w-0 flex-1 bg-white dark:bg-gray-900 rounded-2xl border border-gray-200/80 dark:border-gray-800 overflow-hidden shadow-xs font-sans">
-      <CopilotSidebar sessions={sessions} activeSessionId={activeSessionId} collapsed={sidebarCollapsed} showArchived={showArchived} onToggleCollapsed={() => setSidebarCollapsed((v) => !v)} onToggleArchived={() => setShowArchived((v) => !v)} onSelectSession={(id) => { setSessionError(null); setActiveSessionId(id); void loadSessionMessages(id); }} onNewSession={() => { void createAndSelectSession(); }} onRenameSession={handleRenameSession} onArchiveSession={handleArchiveSession} onDeleteSession={handleDeleteSession} />
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-white dark:bg-gray-900 relative">
-        <CopilotHeader sessionTitle={activeSession?.title || '新对话'} selectedModel={selectedModel} models={availableModels} onClearChat={handleClearMessages} canExport={messages.length > 0} onExportMarkdown={() => exportSession('md')} onExportJson={() => exportSession('json')} />
-        {sessionError && <div className="mx-4 mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-700 flex items-center justify-between gap-3"><span>{sessionError}</span><button type="button" onClick={() => setSessionError(null)} className="text-amber-600 hover:text-amber-900">关闭</button></div>}
-        <div ref={messagesContainerRef} onScroll={() => { const c = messagesContainerRef.current; if (c) shouldStickToBottomRef.current = c.scrollHeight - c.scrollTop - c.clientHeight <= 120; }} className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+    <div className="flex h-full min-h-0 min-w-0 w-full max-w-full flex-1 bg-white dark:bg-gray-900 rounded-none sm:rounded-2xl border-0 sm:border border-gray-200/80 dark:border-gray-800 overflow-hidden shadow-xs font-sans">
+      <CopilotSidebar
+        sessions={sessions}
+        activeSessionId={activeSessionId}
+        collapsed={sidebarCollapsed}
+        isMobile={isMobile}
+        mobileOpen={mobileSidebarOpen}
+        onCloseMobile={() => setMobileSidebarOpen(false)}
+        showArchived={showArchived}
+        onToggleCollapsed={() => setSidebarCollapsed((v) => !v)}
+        onToggleArchived={() => setShowArchived((v) => !v)}
+        onSelectSession={(id) => { setSessionError(null); setActiveSessionId(id); void loadSessionMessages(id); }}
+        onNewSession={() => { void createAndSelectSession(); }}
+        onRenameSession={handleRenameSession}
+        onArchiveSession={handleArchiveSession}
+        onDeleteSession={handleDeleteSession}
+      />
+      <div className="flex min-h-0 min-w-0 max-w-full flex-1 flex-col bg-white dark:bg-gray-900 relative">
+        <CopilotHeader
+          sessionTitle={activeSession?.title || '新对话'}
+          selectedModel={selectedModel}
+          models={availableModels}
+          onClearChat={handleClearMessages}
+          canExport={messages.length > 0}
+          onExportMarkdown={() => exportSession('md')}
+          onExportJson={() => exportSession('json')}
+          onOpenSidebar={isMobile ? () => setMobileSidebarOpen(true) : undefined}
+        />
+        {sessionError && <div className="mx-3 sm:mx-4 mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-700 flex items-center justify-between gap-3"><span className="min-w-0 break-words">{sessionError}</span><button type="button" onClick={() => setSessionError(null)} className="shrink-0 text-amber-600 hover:text-amber-900">关闭</button></div>}
+        <div ref={messagesContainerRef} onScroll={() => { const c = messagesContainerRef.current; if (c) shouldStickToBottomRef.current = c.scrollHeight - c.scrollTop - c.clientHeight <= 120; }} className="flex min-h-0 min-w-0 max-w-full flex-1 flex-col overflow-y-auto overflow-x-hidden">
           {!messages.length && !pendingClarification ? <CopilotEmptyState onSelectPrompt={handleSend} /> : (
-            <div className="max-w-[820px] mx-auto w-full px-4 py-8 space-y-8">
+            <div className="max-w-[820px] mx-auto w-full min-w-0 px-3 sm:px-4 py-5 sm:py-8 space-y-6 sm:space-y-8">
               {messages.map((m) => {
                 const msgTime = formatMessageDateTime(m.created_at);
                 if (m.role === 'user') {
                   return (
-                    <div key={m.id} data-copilot-message-id={m.id} className="flex flex-col items-end gap-1 select-text">
+                    <div key={m.id} data-copilot-message-id={m.id} className="flex min-w-0 flex-col items-end gap-1 select-text">
                       {msgTime && <time dateTime={m.created_at} data-copilot-message-time="true" className="text-[11px] leading-4 text-gray-400 dark:text-gray-500">{msgTime}</time>}
-                      <div className="max-w-[78%] cursor-text rounded-[20px] rounded-tr-none bg-[#f4f4f5] px-4 py-3 font-sans text-sm leading-relaxed text-gray-900 selection:bg-indigo-200 selection:text-gray-900 dark:bg-gray-800 dark:text-gray-100 dark:selection:bg-indigo-700/70 dark:selection:text-white" data-copilot-message-content="true" style={{ userSelect: 'text', WebkitUserSelect: 'text' }} onMouseDownCapture={handleMessageMouseDown}>
-                        <p className="whitespace-pre-wrap">{m.content}</p>
+                      <div className="max-w-[88%] sm:max-w-[78%] min-w-0 break-words cursor-text rounded-[20px] rounded-tr-none bg-[#f4f4f5] px-4 py-3 font-sans text-sm leading-relaxed text-gray-900 selection:bg-indigo-200 selection:text-gray-900 dark:bg-gray-800 dark:text-gray-100 dark:selection:bg-indigo-700/70 dark:selection:text-white" data-copilot-message-content="true" style={{ userSelect: 'text', WebkitUserSelect: 'text' }} onMouseDownCapture={handleMessageMouseDown}>
+                        <p className="whitespace-pre-wrap break-words">{m.content}</p>
                       </div>
                       <ActionIconGroup className="text-gray-400 select-none" label="用户消息操作">
                         <ActionIconButton icon={copiedId === m.id ? Check : Copy} label="复制问题" size="xs" variant={copiedId === m.id ? 'success' : 'accent'} onClick={() => void handleCopyMessage(m.id, m.content)} className="dark:text-gray-400 dark:hover:text-white" />
@@ -507,7 +535,7 @@ export const AssistantTab: React.FC = () => {
                 const steps = m.processing_steps || [];
 
                 return (
-                  <div key={m.id} data-copilot-message-id={m.id} className="space-y-3 select-text">
+                  <div key={m.id} data-copilot-message-id={m.id} className="min-w-0 max-w-full space-y-3 select-text">
                     <div className="flex flex-wrap items-start justify-between gap-2 select-none">
                       <div className="flex flex-wrap items-center gap-2">
                         <div className="w-6 h-6 rounded-full bg-indigo-600 flex items-center justify-center text-white shadow-xs"><Sparkles className="w-3.5 h-3.5" /></div>
@@ -516,7 +544,7 @@ export const AssistantTab: React.FC = () => {
                         {msgTime && <time dateTime={m.created_at} data-copilot-message-time="true" className="text-[11px] leading-4 text-gray-400 dark:text-gray-500">{msgTime}</time>}
                       </div>
                     </div>
-                    <div className="cursor-text pl-1 text-gray-800 select-text selection:bg-indigo-200 selection:text-gray-900 dark:text-gray-100 dark:selection:bg-indigo-700/70 dark:selection:text-white" data-copilot-message-content="true" style={{ userSelect: 'text', WebkitUserSelect: 'text' }}>
+                    <div className="min-w-0 max-w-full overflow-x-hidden break-words [&_pre]:max-w-full [&_pre]:overflow-x-auto [&_p_code]:break-all [&_li_code]:break-all cursor-text pl-1 text-gray-800 select-text selection:bg-indigo-200 selection:text-gray-900 dark:text-gray-100 dark:selection:bg-indigo-700/70 dark:selection:text-white" data-copilot-message-content="true" style={{ userSelect: 'text', WebkitUserSelect: 'text' }}>
                       {isStreaming ? (m.content ? <StreamingText content={m.content} className="whitespace-pre-wrap break-words leading-relaxed select-text" /> : <div className="flex items-center gap-2 text-xs text-indigo-500 select-none" data-copilot-stage="true"><span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-indigo-500 border-t-transparent" /><span>正在{currentStepLabel(steps)}…</span></div>) : <MemoMarkdown content={m.content || (loading ? '...' : '')} />}
                     </div>
                     {noMatchNotice && <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs text-amber-800 dark:border-amber-800/60 dark:bg-amber-950/20 dark:text-amber-200" role="note" aria-label={copilotCopy.noMatchAria} data-copilot-no-match="true"><AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" /><span>{noMatchNotice}</span></div>}
@@ -548,12 +576,12 @@ export const AssistantTab: React.FC = () => {
                           <span className="text-[10px] opacity-70 ml-0.5">{expandedSourcesId === m.id ? '▲ 收起' : '▼ 展开'}</span>
                         </button>
                         {expandedSourcesId === m.id && (
-                          <div className="mt-2 p-3 bg-gray-50 dark:bg-gray-800/60 rounded-xl border border-gray-200/70 dark:border-gray-700 text-xs space-y-1.5 max-w-md shadow-xs transition-all">
+                          <div className="mt-2 p-3 bg-gray-50 dark:bg-gray-800/60 rounded-xl border border-gray-200/70 dark:border-gray-700 text-xs space-y-1.5 max-w-full sm:max-w-md min-w-0 break-words shadow-xs transition-all">
                             <div className="font-semibold text-gray-800 dark:text-gray-200 mb-1 flex items-center justify-between"><span>参考来源清单</span>{uniqueSources.some((s) => s.url) && <span className="text-[10px] text-gray-400 font-normal">点击链接打开来源</span>}</div>
                             {uniqueSources.map((src, i) => (
                               <div key={src.citation_id || i} className="rounded-lg p-2 hover:bg-gray-100 dark:hover:bg-gray-700/50 text-gray-700 dark:text-gray-300 space-y-1.5">
-                                <div className="flex items-center justify-between gap-2">
-                                  {src.url ? <a href={src.url} target="_blank" rel="noreferrer" className="font-medium truncate text-indigo-700 dark:text-indigo-300 hover:underline inline-flex items-center gap-1"><span className="truncate">{src.document}</span><ExternalLink className="w-3 h-3 shrink-0" /></a> : <span className="font-medium truncate">{src.document}</span>}
+                                <div className="flex min-w-0 items-center justify-between gap-2">
+                                  {src.url ? <a href={src.url} target="_blank" rel="noreferrer" className="min-w-0 font-medium truncate text-indigo-700 dark:text-indigo-300 hover:underline inline-flex items-center gap-1"><span className="truncate">{src.document}</span><ExternalLink className="w-3 h-3 shrink-0" /></a> : <span className="min-w-0 font-medium truncate">{src.document}</span>}
                                   <span className="text-[11px] text-gray-400 font-mono flex-shrink-0 ml-2">{src.section || '未标注章节'}</span>
                                 </div>
                                 <div className="flex flex-wrap gap-1 text-[10px] text-gray-500">
@@ -576,7 +604,7 @@ export const AssistantTab: React.FC = () => {
                       </div>
                     )}
                     {!isStreaming && (
-                      <div className="flex items-center gap-3 pt-1 text-gray-400 select-none text-xs">
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 pt-1 text-gray-400 select-none text-xs">
                         {selectedText?.messageId === m.id && (
                           <ActionButton type="button" icon={copiedId === `${m.id}:selection` ? Check : Copy} variant={copiedId === `${m.id}:selection` ? 'success' : copyFailedId === `${m.id}:selection` ? 'danger' : 'default'} size="sm" onPointerDown={(e) => e.preventDefault()} onClick={() => { const live = window.getSelection()?.toString() || '', saved = selectionBeforeContextMenuRef.current?.range.toString() || '', cached = selectedTextRef.current?.messageId === m.id ? selectedTextRef.current.text : ''; void handleCopyMessage(`${m.id}:selection`, live.trim() ? live : cached.trim() ? cached : saved.trim() ? saved : selectedText.text); }} className="!h-7 !px-2 !text-[11px]">
                             {copyFailedId === `${m.id}:selection` ? '复制失败' : copiedId === `${m.id}:selection` ? '已复制' : '复制选中'}
@@ -586,7 +614,7 @@ export const AssistantTab: React.FC = () => {
                         <button onClick={() => void handleFeedback(m, 'positive')} disabled={feedbackMessageId === m.id} className={`hover:text-emerald-600 p-1 transition ${m.feedback === 'positive' ? 'text-emerald-600' : ''}`} title="好评（记录到反馈）"><ThumbsUp className="w-3.5 h-3.5" /></button>
                         <button onClick={() => setFeedbackReasonMessageId(m.id)} disabled={feedbackMessageId === m.id} className={`hover:text-red-500 p-1 transition ${m.feedback === 'negative' ? 'text-red-500' : ''}`} title="差评（记录改进原因）"><ThumbsDown className="w-3.5 h-3.5" /></button>
                         {(typeof m.input_tokens === 'number' || typeof m.output_tokens === 'number' || typeof m.cached_tokens === 'number') && (
-                          <span className="ml-2 text-[11px] text-gray-400 dark:text-gray-500 tabular-nums select-none" data-testid="message-token-usage">输入 {m.input_tokens ?? 0} · 输出 {m.output_tokens ?? 0} · 缓存 {m.cached_tokens ?? 0}</span>
+                          <span className="ml-0 sm:ml-2 text-[11px] text-gray-400 dark:text-gray-500 tabular-nums select-none" data-testid="message-token-usage">输入 {m.input_tokens ?? 0} · 输出 {m.output_tokens ?? 0} · 缓存 {m.cached_tokens ?? 0}</span>
                         )}
                       </div>
                     )}
@@ -609,7 +637,7 @@ export const AssistantTab: React.FC = () => {
           )}
         </div>
         {diagnosticPlan && (
-          <div className="mx-auto mb-2 w-full max-w-[820px] rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs dark:border-amber-900/60 dark:bg-amber-950/20">
+          <div className="mx-3 sm:mx-auto mb-2 w-[calc(100%-1.5rem)] sm:w-full max-w-[820px] min-w-0 rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs dark:border-amber-900/60 dark:bg-amber-950/20">
             <div className="flex flex-wrap items-center justify-between gap-2"><span className="font-semibold text-amber-800 dark:text-amber-300">只读诊断计划 · {diagnosticPlan.playbook || 'network'}</span><span className="text-amber-700 dark:text-amber-400">默认不连接设备、不执行写操作</span></div>
             <div className="mt-2 flex flex-wrap gap-2">{(diagnosticPlan.steps || []).map((st: any) => <label key={`${st.step_no}-${st.purpose}`} className="inline-flex items-center gap-1.5 rounded border border-amber-200 bg-white/70 px-2 py-1 dark:border-amber-900/60 dark:bg-gray-900/40"><input type="checkbox" checked={authorizedDiagnosticSteps.includes(st.step_no)} onChange={(e) => setAuthorizedDiagnosticSteps((c) => e.target.checked ? [...new Set([...c, st.step_no])] : c.filter((x) => x !== st.step_no))} />{st.purpose}{st.command ? ` · ${st.command}` : ''}</label>)}</div>
             <div className="mt-2 flex flex-wrap items-center gap-2"><button type="button" onClick={() => void handleRunDiagnosticPlan()} className="rounded-lg bg-amber-600 px-2.5 py-1.5 font-semibold text-white hover:bg-amber-700">执行已授权只读检查</button><button type="button" onClick={() => setDiagnosticPlan(null)} className="rounded-lg border border-amber-200 px-2.5 py-1.5 text-amber-800 dark:border-amber-900/60 dark:text-amber-300">关闭计划</button>{diagnosticNotice && <span className="text-amber-700 dark:text-amber-300">{diagnosticNotice}</span>}</div>

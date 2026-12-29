@@ -145,7 +145,10 @@ export const WanCircuitsPage: React.FC = () => {
     setOptionsError('');
     const response = await fetch('/api/monitoring/wan-options?mode=sites', { headers: authHeaders(), signal });
     if (!response.ok) throw await responseError(response, zh ? '线路选项加载失败' : 'Circuit options failed to load');
-    setOptions(await response.json() as WanCircuitOptions);
+    const body = await response.json() as WanCircuitOptions;
+    if (signal.aborted) return;
+    if (!Array.isArray(body?.sites)) throw new Error(zh ? '站点选项响应格式无效' : 'Invalid site options response');
+    setOptions(body);
     setOptionsLoading(false);
   }, [zh]);
   const loadCandidateOptions = useCallback(async (query: WanCircuitOptionQuery, signal?: AbortSignal) => {
@@ -198,7 +201,12 @@ export const WanCircuitsPage: React.FC = () => {
     if (!response.ok) throw await responseError(response, zh ? '专线列表加载失败' : 'Circuit list failed to load');
     const body = await response.json() as WanCircuitListResponse;
     if (signal.aborted) return;
-    setItems(Array.isArray(body.items) ? body.items : []); setTotal(Number(body.total || 0)); setSummary(body.summary || {});
+    if (!Array.isArray(body?.items) || !Number.isSafeInteger(body.total) || body.total < 0) {
+      throw new Error(zh ? '专线列表响应格式无效' : 'Invalid circuit list response');
+    }
+    const lastPage = Math.max(1, Math.ceil(body.total / pageSize));
+    if (page > lastPage) { setPage(lastPage); return; }
+    setItems(body.items); setTotal(body.total); setSummary(body.summary || {});
     setListError(''); setForbidden(false);
     setListLoading(false);
   }, [appliedKeyword, businessPurpose, evidenceFilterValues, page, pageSize, provider, serviceType, siteId, zh]);
@@ -214,7 +222,7 @@ export const WanCircuitsPage: React.FC = () => {
       } catch (error) {
         if (controller.signal.aborted) return;
         setListLoading(false);
-        if (isForbidden(error)) setForbidden(true);
+        if (isForbidden(error)) { setItems([]); setSummary({}); setTotal(0); setForbidden(true); }
         else setListError(error instanceof Error ? error.message : (zh ? '专线列表加载失败' : 'Circuit list failed to load'));
       } finally {
         loading = false;
@@ -432,7 +440,7 @@ export const WanCircuitsPage: React.FC = () => {
           : forbidden ? <ForbiddenState message={zh ? '当前账号没有访问专线中心的权限。' : 'Your account is not allowed to access WAN circuits.'} /> : <>
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">{displayedSummary.map(([label, value]) => <div key={String(label)} className="rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface)] p-3 shadow-sm"><div className="text-[11px] text-[var(--muted-text)]">{label}</div><div className="mt-1 text-xl font-bold text-[var(--heading-text)]">{value ?? '--'}</div></div>)}</div>
           <form onSubmit={applySearch} className={`${sectionToolbarClass} flex-wrap`}>
-            <label className="flex min-w-[220px] flex-1 items-center gap-2 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-3 py-2"><Search size={15} className="text-[var(--muted-text)]" aria-hidden="true" /><input type="search" value={keyword} onChange={(event) => setKeyword(event.target.value)} placeholder={zh ? '搜索线路、编号或运营商' : 'Search circuit, number or provider'} className="min-w-0 flex-1 bg-transparent text-xs text-[var(--ui-fg)] outline-none" /></label>
+            <label className="flex min-w-0 sm:min-w-[220px] flex-1 items-center gap-2 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-3 py-2"><Search size={15} className="text-[var(--muted-text)]" aria-hidden="true" /><input type="search" value={keyword} onChange={(event) => setKeyword(event.target.value)} placeholder={zh ? '搜索线路、编号或运营商' : 'Search circuit, number or provider'} className="min-w-0 flex-1 bg-transparent text-xs text-[var(--ui-fg)] outline-none" /></label>
             <select value={siteId} onChange={(event) => { setSiteId(event.target.value); setPage(1); }} disabled={optionsLoading || Boolean(optionsError)} className="rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-3 py-2 text-xs text-[var(--ui-fg)]" aria-label={zh ? '站点筛选' : 'Filter by site'}>
               <option value="">{optionsError ? (zh ? '站点不可用' : 'Sites unavailable') : zh ? '全部站点' : 'All sites'}</option>
               {options.sites.map((site) => <option key={site.id} value={site.id}>{site.site_name}</option>)}
@@ -445,7 +453,7 @@ export const WanCircuitsPage: React.FC = () => {
               <option value="">{zh ? '全部业务用途' : 'All business purposes'}</option>
               {businessPurposeFilters.map((value) => <option key={value} value={value}>{businessPurposeLabel(value, zh)}</option>)}
             </select>
-            <input type="search" value={provider} onChange={(event) => { setProvider(event.target.value); setPage(1); }} placeholder={zh ? '运营商全称' : 'Exact provider name'} aria-label={zh ? '运营商筛选' : 'Filter by provider'} className="w-36 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-3 py-2 text-xs text-[var(--ui-fg)]" />
+            <input type="search" value={provider} onChange={(event) => { setProvider(event.target.value); setPage(1); }} placeholder={zh ? '运营商全称' : 'Exact provider name'} aria-label={zh ? '运营商筛选' : 'Filter by provider'} className="w-full sm:w-36 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-3 py-2 text-xs text-[var(--ui-fg)]" />
             {evidenceFilters.map(({ key, label, options: values }) => <select key={key} value={evidenceFilterValues[key]} onChange={(event) => { setEvidenceFilterValues({ ...evidenceFilterValues, [key]: event.target.value }); setPage(1); }} aria-label={label[zh ? 0 : 1]} className="max-w-full rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-3 py-2 text-xs text-[var(--ui-fg)]">
               <option value="">{label[zh ? 0 : 1]}{zh ? ' · 全部' : ' · All'}</option>
               {values.map(([value, labelZh, labelEn]) => <option key={value} value={value}>{zh ? labelZh : labelEn}</option>)}
@@ -456,9 +464,9 @@ export const WanCircuitsPage: React.FC = () => {
           <div className="min-w-0 space-y-2">
             {listLoading ? <LoadingState label={zh ? '加载专线列表…' : 'Loading circuits…'} /> : listError ? <ErrorState title={zh ? '专线列表加载失败' : 'Circuit list failed to load'} message={listError} onAction={triggerReload} actionLabel={zh ? '重试' : 'Retry'} /> : items.length === 0 ? <EmptyState title={zh ? '暂无专线' : 'No circuits'} message={zh ? '请注册线路或调整筛选条件。' : 'Register a circuit or adjust the filters.'} /> : <><WanCircuitTable items={items} selectedId={selectedId} language={language} canEdit={canEditWan} onSelect={selectCircuit} onEdit={openEdit} onDelete={openDelete} /><Pagination currentPage={page} totalItems={total} onPageChange={setPage} itemsPerPage={pageSize} onItemsPerPageChange={(size) => { setPageSize(Math.min(100, Math.max(10, size))); setPage(1); }} language={language} alwaysVisible itemLabel={zh ? '条线路' : 'circuits'} /></>}
           </div>
-          {selectedId && <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-3 backdrop-blur-[2px] sm:p-6" onMouseDown={(event) => { if (event.target === event.currentTarget) closeCircuitDetail(); }}>
-            <div ref={detailDialogRef} role="dialog" aria-modal="true" aria-labelledby="wan-circuit-detail-title" tabIndex={-1} className="flex max-h-[90dvh] w-full max-w-7xl flex-col overflow-hidden rounded-2xl border border-[var(--ui-border)] bg-[var(--ui-surface)] shadow-2xl outline-none">
-              <div className="flex shrink-0 items-center justify-between border-b border-[var(--ui-border)] px-5 py-3">
+          {selectedId && <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-2 backdrop-blur-[2px] sm:p-6" onMouseDown={(event) => { if (event.target === event.currentTarget) closeCircuitDetail(); }}>
+            <div ref={detailDialogRef} role="dialog" aria-modal="true" aria-labelledby="wan-circuit-detail-title" tabIndex={-1} className="flex max-h-[92dvh] w-full max-w-7xl flex-col overflow-hidden rounded-2xl border border-[var(--ui-border)] bg-[var(--ui-surface)] pb-[var(--safe-bottom)] shadow-2xl outline-none">
+              <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--ui-border)] px-4 py-3 sm:px-5">
                 <h2 id="wan-circuit-detail-title" className="text-base font-semibold text-[var(--heading-text)]">{zh ? '线路详情' : 'Circuit details'}</h2>
                 <div className="flex flex-wrap justify-end gap-2">
                   {canEditWan && detail?.id === selectedId && !detail.archived_at && <>

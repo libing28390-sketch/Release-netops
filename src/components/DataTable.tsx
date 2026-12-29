@@ -12,6 +12,8 @@ interface DataTableProps extends React.TableHTMLAttributes<HTMLTableElement> {
   density?: DataTableDensity;
   /** Preserve custom table styles when a page opts into the shared export menu. */
   unstyled?: boolean;
+  /** Freeze the first column during horizontal scrolling (useful for wide reports on mobile). */
+  stickyFirstColumn?: boolean;
   exportConfig?: {
     filename: string;
     language?: 'zh' | 'en';
@@ -20,6 +22,9 @@ interface DataTableProps extends React.TableHTMLAttributes<HTMLTableElement> {
     exportData?: TableExportDataSource;
   };
 }
+
+const STICKY_FIRST_COL_CLASS =
+  'nx-mobile-sticky-col-table [&_th:first-child]:sticky [&_th:first-child]:left-0 [&_th:first-child]:z-10 [&_td:first-child]:sticky [&_td:first-child]:left-0 [&_td:first-child]:z-[1] [&_th:first-child]:bg-[var(--card-bg)] [&_td:first-child]:bg-[var(--card-bg)] [&_th:first-child]:shadow-[2px_0_6px_-2px_rgba(0,0,0,0.08)] [&_td:first-child]:shadow-[2px_0_6px_-2px_rgba(0,0,0,0.08)]';
 
 /** Shared table primitives for list pages. Business-specific cells remain in the page. */
 export const DataTableFrame: React.FC<DataTableFrameProps> = ({ children, className = '', density = 'comfortable' }) => (
@@ -75,25 +80,27 @@ function appendExportToLastHeaderCell(children: React.ReactNode, exportMenu: Rea
 }
 
 /** Shared table cells stay on one line by default; add `nx-data-table-cell--wrap` only where wrapping is intentional. */
-export const DataTable: React.FC<DataTableProps> = ({ children, className = '', density, exportConfig, unstyled = false, ...props }) => {
+export const DataTable: React.FC<DataTableProps> = ({ children, className = '', density, exportConfig, unstyled = false, stickyFirstColumn = false, ...props }) => {
   const tableRef = useRef<HTMLTableElement>(null);
   const table = (
     <table
       {...props}
       ref={tableRef}
-      className={`${unstyled ? '' : 'nx-data-table'} ${density === 'compact' ? 'nx-data-table--compact' : ''} ${className}`.trim()}
+      className={`${unstyled ? '' : 'nx-data-table'} ${density === 'compact' ? 'nx-data-table--compact' : ''} ${stickyFirstColumn ? STICKY_FIRST_COL_CLASS : ''} ${className}`.trim()}
     >
       {children}
     </table>
   );
-  if (!exportConfig) return table;
+  if (!exportConfig) {
+    return stickyFirstColumn ? <div className="w-full max-w-full overflow-x-auto">{table}</div> : table;
+  }
   const exportMenu = (
     <TableExportMenu tableRef={tableRef} filename={exportConfig.filename} language={exportConfig.language} disabled={exportConfig.disabled} exportData={exportConfig.exportData} />
   );
   const hasActionHeader = containsActionHeader(children);
   const tableChildren = hasActionHeader ? children : appendExportToLastHeaderCell(children, exportMenu);
   return (
-    <div className="nx-exportable-data-table w-full overflow-x-auto">
+    <div className="nx-exportable-data-table w-full max-w-full overflow-x-auto">
       {hasActionHeader ? (
         <TableExportContext.Provider value={exportMenu}> {React.cloneElement(table, undefined, tableChildren)} </TableExportContext.Provider>
       ) : React.cloneElement(table, undefined, tableChildren)}

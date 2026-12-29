@@ -559,7 +559,7 @@ const HomePage: React.FC<HomePageProps> = ({language, navigate, userRole, curren
       { label: zh ? '授权管理' : 'License Management', path: '/management/license', icon: ShieldCheck },
     ];
     return (
-      <div className="mx-auto w-full max-w-[1600px] space-y-4 px-4 py-4 sm:px-6 sm:py-5">
+      <div className="mx-auto w-full max-w-[1600px] min-w-0 space-y-4 px-3.5 py-4 sm:px-6 sm:py-5">
         <header className="flex flex-col gap-3 border-b border-[var(--card-border)] pb-4 sm:flex-row sm:items-end sm:justify-between">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
@@ -586,7 +586,7 @@ const HomePage: React.FC<HomePageProps> = ({language, navigate, userRole, curren
         <section aria-label={zh ? '资产与空间指标' : 'Asset and space metrics'} className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
           {pilotCards.map((card) => {
             const Icon = card.icon;
-            const classes = 'min-h-[122px] rounded-xl border border-[var(--card-border)] bg-[var(--card-bg)] p-3.5 text-left shadow-sm';
+            const classes = 'min-h-[122px] min-w-0 rounded-xl border border-[var(--card-border)] bg-[var(--card-bg)] p-3.5 text-left shadow-sm';
             const inner = (
               <>
                 <div className="flex items-center justify-between gap-2">
@@ -609,7 +609,7 @@ const HomePage: React.FC<HomePageProps> = ({language, navigate, userRole, curren
           })}
         </section>
         <section className="grid grid-cols-1 gap-3 lg:grid-cols-2" aria-label={zh ? '常用入口' : 'Quick actions'}>
-          <div className="rounded-xl border border-[var(--card-border)] bg-[var(--card-bg)] p-4">
+          <div className="min-w-0 rounded-xl border border-[var(--card-border)] bg-[var(--card-bg)] p-3.5 sm:p-4">
             <h2 className="mb-3 text-sm font-bold text-[var(--heading-text)]">{zh ? '常用快捷入口' : 'Quick Actions'}</h2>
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
               {pilotQuickActions.map((action) => {
@@ -619,7 +619,7 @@ const HomePage: React.FC<HomePageProps> = ({language, navigate, userRole, curren
                     key={action.path}
                     type="button"
                     onClick={() => navigate(action.path)}
-                    className="flex min-h-11 items-center gap-2 rounded-lg border border-[var(--card-border)] px-2.5 text-left text-xs font-medium text-[var(--heading-text)] transition hover:border-blue-300 hover:bg-[var(--ui-surface-muted)]"
+                    className="flex min-h-11 min-w-0 items-center gap-2 rounded-lg border border-[var(--card-border)] px-2.5 text-left text-xs font-medium text-[var(--heading-text)] transition hover:border-blue-300 hover:bg-[var(--ui-surface-muted)]"
                   >
                     <Icon size={15} className="shrink-0 text-[var(--accent-color)]" aria-hidden="true" />
                     <span className="truncate">{action.label}</span>
@@ -628,7 +628,7 @@ const HomePage: React.FC<HomePageProps> = ({language, navigate, userRole, curren
               })}
             </div>
           </div>
-          <div className="rounded-xl border border-[var(--card-border)] bg-[var(--card-bg)] p-4">
+          <div className="min-w-0 rounded-xl border border-[var(--card-border)] bg-[var(--card-bg)] p-3.5 sm:p-4">
             <h2 className="mb-3 text-sm font-bold text-[var(--heading-text)]">{zh ? '已授权功能' : 'Authorized Modules'}</h2>
             <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
               {visibleApps.map((entry) => {
@@ -638,7 +638,7 @@ const HomePage: React.FC<HomePageProps> = ({language, navigate, userRole, curren
                     key={entry.id}
                     type="button"
                     onClick={() => navigate(entry.path)}
-                    className="group flex min-h-8 items-center justify-between gap-2 rounded-md px-2 text-left text-xs text-[var(--heading-text)] transition hover:bg-[var(--ui-surface-muted)]"
+                    className="group flex min-h-11 sm:min-h-8 min-w-0 items-center justify-between gap-2 rounded-md px-2 text-left text-xs text-[var(--heading-text)] transition hover:bg-[var(--ui-surface-muted)]"
                   >
                     <span className="flex min-w-0 items-center gap-2">
                       <Icon size={13} className="shrink-0 text-[var(--dim-text)]" aria-hidden="true" />
@@ -655,21 +655,21 @@ const HomePage: React.FC<HomePageProps> = ({language, navigate, userRole, curren
     );
   }
   return (
-    <div className="mx-auto w-full max-w-[1600px] space-y-4 px-4 py-4 sm:px-6 sm:py-5">
+    <div className="mx-auto w-full max-w-[1600px] min-w-0 space-y-4 px-3.5 py-4 sm:px-6 sm:py-5">
       <header className="flex flex-col gap-3 border-b border-[var(--card-border)] pb-4 sm:flex-row sm:items-end sm:justify-between">
         <div className="min-w-0">
           <h1 className="text-xl font-bold tracking-tight text-[var(--heading-text)] sm:text-2xl"> {zh ? '网络运行总览' : 'Network Operations Overview'} </h1>
           <p className="mt-1 text-xs text-[var(--muted-text)]"> {zh ? '快速掌握运行状态，处理日常运维任务' : 'Review service status and handle daily operations'} </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 sm:justify-end">
-          <label className="flex h-9 items-center gap-2 rounded-lg border border-[var(--card-border)] bg-[var(--card-bg)] px-3 text-xs text-[var(--muted-text)]">
-            <Layers3 size={14} aria-hidden="true" />
-            <span>{zh ? '站点' : 'Site'}</span>
+          <label className="flex min-h-11 sm:min-h-0 sm:h-9 max-w-full min-w-0 items-center gap-2 rounded-lg border border-[var(--card-border)] bg-[var(--card-bg)] px-3 text-xs text-[var(--muted-text)]">
+            <Layers3 size={14} className="shrink-0" aria-hidden="true" />
+            <span className="shrink-0">{zh ? '站点' : 'Site'}</span>
             <select
               aria-label={zh ? '站点范围' : 'Site scope'}
               value={selectedSiteId}
               onChange={(event) => setSelectedSiteId(event.target.value)}
-              className="max-w-[180px] bg-transparent font-medium text-[var(--heading-text)] outline-none"
+              className="min-w-0 max-w-[180px] flex-1 bg-transparent font-medium text-[var(--heading-text)] outline-none"
             >
               <option value="all">{zh ? '全部授权站点' : 'All authorized sites'}</option>
               {sites.map((site) => ( <option key={site.site_id} value={site.site_id}>{site.site_name}</option> ))}
@@ -699,7 +699,7 @@ const HomePage: React.FC<HomePageProps> = ({language, navigate, userRole, curren
               <div className="mt-2 text-[10px] text-[var(--dim-text)]">{card.updated}</div>
             </>
           );
-          const classes = 'min-h-[122px] rounded-xl border border-[var(--card-border)] bg-[var(--card-bg)] p-3.5 text-left shadow-sm';
+          const classes = 'min-h-[122px] min-w-0 rounded-xl border border-[var(--card-border)] bg-[var(--card-bg)] p-3.5 text-left shadow-sm';
           return card.path ? (
             <button key={card.id} type="button" onClick={() => navigate(card.path)} className={classes + ' w-full transition hover:border-blue-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500'}>
               {content}
@@ -710,8 +710,8 @@ const HomePage: React.FC<HomePageProps> = ({language, navigate, userRole, curren
         })}
       </section>
       <section className="grid grid-cols-1 gap-3 lg:grid-cols-2" aria-label={zh ? '待处理与快捷入口' : 'Todos and quick actions'}>
-        <div className="rounded-xl border border-[var(--card-border)] bg-[var(--card-bg)] p-4">
-          <div className="mb-2 flex items-center justify-between gap-3">
+        <div className="min-w-0 rounded-xl border border-[var(--card-border)] bg-[var(--card-bg)] p-3.5 sm:p-4">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-bold text-[var(--heading-text)]">{zh ? '待处理事项' : 'Needs Attention'}</h2>
             <span className="text-[10px] text-[var(--dim-text)]"> {selectedSiteId === 'all' ? (zh ? '站点级 + 授权工单范围' : 'Site + authorized order scopes') : selectedSiteName} </span>
           </div>
@@ -723,14 +723,14 @@ const HomePage: React.FC<HomePageProps> = ({language, navigate, userRole, curren
                   <p className="mt-1 text-xs text-[var(--muted-text)]">{item.description}</p>
                   {item.detail && <p className="mt-1 text-[10px] text-[var(--dim-text)]">{item.detail}</p>}
                 </div>
-                <div className="flex shrink-0 flex-wrap gap-1.5">
+                <div className="flex min-w-0 flex-wrap gap-1.5 sm:shrink-0">
                   {item.actions.map((action) => (
                     <button
                       key={action.label}
                       type="button"
                       disabled={action.disabled}
                       onClick={() => navigate(action.path)}
-                      className="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--card-border)] px-2 text-[10px] font-semibold text-[var(--accent-color)] transition hover:bg-[var(--ui-surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:cursor-not-allowed disabled:text-[var(--dim-text)]"
+                      className="inline-flex min-h-11 sm:min-h-0 sm:h-7 items-center gap-1 rounded-md border border-[var(--card-border)] px-3 sm:px-2 text-[11px] sm:text-[10px] font-semibold text-[var(--accent-color)] transition hover:bg-[var(--ui-surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:cursor-not-allowed disabled:text-[var(--dim-text)]"
                     >
                       {action.label}<ArrowUpRight size={11} aria-hidden="true" />
                     </button>
@@ -740,7 +740,7 @@ const HomePage: React.FC<HomePageProps> = ({language, navigate, userRole, curren
             ))}
           </ul>
         </div>
-        <div className="rounded-xl border border-[var(--card-border)] bg-[var(--card-bg)] p-4">
+        <div className="min-w-0 rounded-xl border border-[var(--card-border)] bg-[var(--card-bg)] p-3.5 sm:p-4">
           <h2 className="mb-3 text-sm font-bold text-[var(--heading-text)]">{zh ? '常用快捷入口' : 'Quick Actions'}</h2>
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
             {quickActions.map((action) => {
@@ -750,7 +750,7 @@ const HomePage: React.FC<HomePageProps> = ({language, navigate, userRole, curren
                   key={action.label}
                   type="button"
                   onClick={() => navigate(action.path)}
-                  className="flex min-h-11 items-center gap-2 rounded-lg border border-[var(--card-border)] px-2.5 text-left text-xs font-medium text-[var(--heading-text)] transition hover:border-blue-300 hover:bg-[var(--ui-surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                  className="flex min-h-11 min-w-0 items-center gap-2 rounded-lg border border-[var(--card-border)] px-2.5 text-left text-xs font-medium text-[var(--heading-text)] transition hover:border-blue-300 hover:bg-[var(--ui-surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
                 >
                   <Icon size={15} className="shrink-0 text-[var(--accent-color)]" aria-hidden="true" />
                   <span className="truncate">{action.label}</span>
@@ -772,7 +772,7 @@ const HomePage: React.FC<HomePageProps> = ({language, navigate, userRole, curren
               });
             if (entries.length === 0) return null;
             return (
-              <div key={group.id} className="rounded-xl border border-[var(--card-border)] bg-[var(--card-bg)] p-3.5">
+              <div key={group.id} className="min-w-0 rounded-xl border border-[var(--card-border)] bg-[var(--card-bg)] p-3.5">
                 <h3 className="mb-2 text-xs font-bold text-[var(--muted-text)]">{group.label}</h3>
                 <div className="grid grid-cols-1 gap-1">
                   {entries.map((entry) => {
@@ -782,7 +782,7 @@ const HomePage: React.FC<HomePageProps> = ({language, navigate, userRole, curren
                         key={entry.id}
                         type="button"
                         onClick={() => navigate(entry.path)}
-                        className="group flex min-h-8 items-center justify-between gap-2 rounded-md px-2 text-left text-xs text-[var(--heading-text)] transition hover:bg-[var(--ui-surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                        className="group flex min-h-11 sm:min-h-8 min-w-0 items-center justify-between gap-2 rounded-md px-2 text-left text-xs text-[var(--heading-text)] transition hover:bg-[var(--ui-surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
                       >
                         <span className="flex min-w-0 items-center gap-2">
                           <Icon size={13} className="shrink-0 text-[var(--dim-text)]" aria-hidden="true" />

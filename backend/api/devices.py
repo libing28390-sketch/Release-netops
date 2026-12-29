@@ -552,6 +552,17 @@ _DEVICE_LIGHT_COLS = (
     "d.ssh_algorithm_profile, d.platform_profile_id, d.platform_source, d.platform_locked"
 )
 _DEVICE_SORTABLE = {'hostname': "COALESCE(NULLIF(pa.hostname, ''), d.hostname)", 'model': 'd.model', 'platform': 'd.platform', 'site': "COALESCE(NULLIF(s.site_name, ''), NULLIF(s.site_code, ''), d.site)", 'connection_method': 'd.connection_method', 'status': 'd.status', 'ip_address': 'd.ip_address', 'role': 'd.role'}
+_INVENTORY_LIFECYCLE = "COALESCE(NULLIF(BTRIM(pa.lifecycle_status), ''), NULLIF(BTRIM(d.lifecycle_status), ''), 'staging')"
+_INVENTORY_HEALTH = "(SELECT health_status FROM device_health_samples WHERE device_id = d.id ORDER BY ts DESC LIMIT 1)"
+_INVENTORY_ALERT = "EXISTS (SELECT 1 FROM alert_events ae WHERE ae.device_id = d.id AND ae.resolved_at IS NULL AND COALESCE(ae.workflow_status, 'open') <> 'suppressed')"
+_INVENTORY_QUICK = {
+    'offline': "d.status = 'offline'",
+    'staging_maintenance': f"({_INVENTORY_LIFECYCLE} IN ('staging','maintenance') OR d.status = 'pending')",
+    'healthy': f"(d.status = 'online' AND {_INVENTORY_HEALTH} = 'healthy' AND NOT {_INVENTORY_ALERT})",
+    'warning': f"({_INVENTORY_HEALTH} IN ('warning','critical') OR {_INVENTORY_ALERT})",
+}
+
+
 @router.get("/devices")
 def read_devices(
     search: Optional[str] = Query(default=None), platform: Optional[str] = Query(default=None),
@@ -563,6 +574,7 @@ def read_devices(
     sort_direction: Optional[str] = Query(default='asc'), page: Optional[int] = Query(default=None, ge=1),
     page_size: Optional[int] = Query(default=None, ge=1, le=1000), include_facets: bool = Query(default=False),
     asset_type: Optional[str] = Query(default='all'), user=require_role("Viewer"),
+    lifecycle_status: str = 'all', tag_ids: str = '', quick_filter: str = 'all', include_counts: bool = True,
 ):
     with _db() as conn:
         base_clauses, base_params = [], []
@@ -577,6 +589,15 @@ def read_devices(
             base_clauses.append(f"{_ASSET_TYPE_EXPR} = ?"); base_params.append(asset_type)
         if search and search.strip():
             base_clauses.append("(COALESCE(NULLIF(pa.hostname, ''), d.hostname) ILIKE ? OR d.ip_address ILIKE ? OR d.sn ILIKE ? OR pa.asset_tag ILIKE ? OR pa.management_ip ILIKE ? OR pa.business_ip ILIKE ? OR pa.site_id ILIKE ? OR pa.vendor ILIKE ? OR pa.model ILIKE ?)"); base_params.extend([f"%{search.strip()}%"] * 9)
+        if quick_filter != 'all' and quick_filter not in _INVENTORY_QUICK:
+            raise HTTPException(status_code=422, detail='Invalid inventory filter')
+        if lifecycle_status and lifecycle_status != 'all':
+            base_clauses.append(f"{_INVENTORY_LIFECYCLE} = ?")
+            base_params.append(lifecycle_status)
+        tags = [tag.strip() for tag in tag_ids.split(',') if tag.strip()]
+        if tags:
+            base_clauses.append("EXISTS (SELECT 1 FROM tag_assignments ta WHERE ta.resource_type='device' AND ta.resource_id=d.id AND ta.tag_id=ANY(?))")
+            base_params.append(tags)
         clauses, params = list(base_clauses), list(base_params)
         if platform and platform != 'all':
             clauses.append('d.platform = ?'); params.append(platform)
@@ -615,21 +636,23 @@ def read_devices(
                 if strip_total: it.pop('_total_count', None)
                 out.append(it)
             return annotate_devices_with_health(conn, _annotate_devices_with_tags(conn, _annotate_devices_with_platform_binding(conn, out)))
+        counts_where = where_sql
+        if quick_filter != 'all':
+            where_sql = mk_where([*clauses, _INVENTORY_QUICK[quick_filter]])
         if page is None or page_size is None:
             return _shape_rows(conn.execute(f'SELECT {select_clause} {_DEVICE_FROM_CLAUSE} {where_sql} ORDER BY {order_col} {order_dir}, d.id ASC LIMIT 200', tuple(params)).fetchall())
-        status_counts = {r['status']: r['cnt'] for r in conn.execute(f'SELECT d.status, COUNT(DISTINCT d.id) AS cnt {_DEVICE_FROM_CLAUSE} {sc_where} GROUP BY d.status', tuple(sc_params)).fetchall()}
+        status_counts = {r['status']: r['cnt'] for r in conn.execute(f'SELECT d.status, COUNT(DISTINCT d.id) AS cnt {_DEVICE_FROM_CLAUSE} {sc_where} GROUP BY d.status', tuple(sc_params)).fetchall()} if include_counts else {}
         health_counts = None
-        if asset_type == 'network_device':
+        if include_counts and asset_type == 'network_device':
             hrow = conn.execute(
-                f"WITH filtered_inventory AS (SELECT DISTINCT d.id, d.status, COALESCE(NULLIF(pa.lifecycle_status, ''), NULLIF(d.lifecycle_status, ''), 'staging') AS lifecycle_status {_DEVICE_FROM_CLAUSE} {where_sql}), "
-                "current_alerts AS (SELECT device_id, COUNT(*) AS open_alert_count FROM alert_events WHERE resolved_at IS NULL AND COALESCE(workflow_status, 'open') <> 'suppressed' GROUP BY device_id) "
-                "SELECT COUNT(*) FILTER (WHERE inventory.status = 'online' AND COALESCE(lh.health_status, 'unknown') NOT IN ('warning', 'critical') AND COALESCE(ca.open_alert_count, 0) = 0) AS healthy, "
-                "COUNT(*) FILTER (WHERE COALESCE(lh.health_status, 'unknown') IN ('warning', 'critical') OR COALESCE(ca.open_alert_count, 0) > 0) AS warning, "
-                "COUNT(*) FILTER (WHERE inventory.lifecycle_status IN ('staging', 'maintenance') OR inventory.status = 'pending') AS staging_maintenance "
-                "FROM filtered_inventory inventory LEFT JOIN LATERAL (SELECT health_status FROM device_health_samples WHERE device_id = inventory.id ORDER BY ts DESC LIMIT 1) lh ON TRUE LEFT JOIN current_alerts ca ON ca.device_id = inventory.id",
+                f"SELECT COUNT(*) AS all_count, COUNT(*) FILTER (WHERE d.status='offline') AS offline, "
+                f"COUNT(*) FILTER (WHERE {_INVENTORY_QUICK['healthy']}) AS healthy, "
+                f"COUNT(*) FILTER (WHERE {_INVENTORY_QUICK['warning']}) AS warning, "
+                f"COUNT(*) FILTER (WHERE {_INVENTORY_QUICK['staging_maintenance']}) AS staging_maintenance "
+                f"{_DEVICE_FROM_CLAUSE} {counts_where}",
                 tuple(params),
             ).fetchone()
-            health_counts = {k: int(hrow[k] or 0) for k in ('healthy', 'warning', 'staging_maintenance')}
+            health_counts = {k: int(hrow[k] or 0) for k in ('healthy', 'warning', 'staging_maintenance', 'all_count', 'offline')}
         offset = (page - 1) * page_size
         devices = conn.execute(f'SELECT {select_clause}, COUNT(*) OVER() AS _total_count {_DEVICE_FROM_CLAUSE} {where_sql} ORDER BY {order_col} {order_dir}, d.id ASC LIMIT ? OFFSET ?', tuple([*params, page_size, offset])).fetchall()
         total = int(devices[0]['_total_count'] or 0) if devices else (int((conn.execute(f'SELECT COUNT(*) AS count {_DEVICE_FROM_CLAUSE} {where_sql}', tuple(params)).fetchone() or {'count': 0})['count']) if offset > 0 else 0)

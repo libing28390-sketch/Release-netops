@@ -31,6 +31,7 @@ describe('useInventory all-light mode', () => {
     const requestedUrls = mockPagedFetch();
     const { result } = await loadHook('all-light');
     expect(requestedUrls).toHaveLength(2);
+    expect(requestedUrls.every(url => url.searchParams.get('include_counts') === 'false')).toBe(true);
     expect(requestedUrls.map(url => url.searchParams.get('page'))).toEqual(['1', '2']);
     expect(requestedUrls.every(url => url.searchParams.get('page_size') === '200')).toBe(true);
     expect(requestedUrls.every(url => url.searchParams.get('mode') === 'light')).toBe(true);

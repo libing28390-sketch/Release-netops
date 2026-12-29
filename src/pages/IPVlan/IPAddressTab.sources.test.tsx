@@ -69,3 +69,18 @@ it.each(['', '&view=all'])('shows collected terminals and read-only candidates f
   expect(await screen.findByText('当前筛选范围暂无已登记的 IP 记录')).toBeTruthy();
   expect(queries.at(-1)?.has('include_pending')).toBe(false);
 });
+
+it('clears observed rows when switching to registered-only fails', async () => {
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), 'http://localhost');
+    if (url.pathname !== '/api/ipam/addresses') return response([]);
+    if (url.searchParams.get('registered_only') === 'true') return new Response(null, { status: 503 });
+    const observed = { id: 'discovered-1', source: 'discovered', is_discovered: true, address: '192.0.2.11', hostname: 'observed-only', status: 'active', device_type: 'host' };
+    return response({ total: 1, sites: [], items: [observed] });
+  });
+  render(<MemoryRouter initialEntries={['/ipam/ips?view=sources']}><IPAddressTab language="zh" t={key => key} /></MemoryRouter>);
+  await screen.findByText('observed-only');
+  fireEvent.click(screen.getByText('仅已登记'));
+  await screen.findByText(/加载 IP 地址库存失败/);
+  expect(screen.queryByText('observed-only')).toBeNull();
+});

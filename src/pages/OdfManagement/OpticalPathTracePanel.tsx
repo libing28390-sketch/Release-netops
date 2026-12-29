@@ -497,8 +497,8 @@ export const OpticalPathTracePanel: React.FC<OpticalPathTracePanelProps> = ({ si
             <summary className="cursor-pointer select-none text-[11px] font-semibold text-cyan-600 dark:text-cyan-400">
               + {zh ? '新增光缆（自动生成 1..N 纤芯）' : 'New Fiber Cable (auto-generates cores)'}
             </summary>
-            <form onSubmit={handleCreateCable} className="mt-2.5 grid grid-cols-2 gap-2 text-xs">
-              <select value={cableSiteId} onChange={e => setCableSiteId(e.target.value)} className="col-span-2 rounded border px-2 py-1 text-xs" style={ODF_STYLES.input}>
+            <form onSubmit={handleCreateCable} className="mt-2.5 grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
+              <select value={cableSiteId} onChange={e => setCableSiteId(e.target.value)} className="rounded border px-2 py-1 text-xs sm:col-span-2" style={ODF_STYLES.input}>
                 {sites.map(s => <option key={s.id} value={s.id}>{s.site_name || s.site_code}</option>)}
               </select>
               <input value={cableCode} onChange={e => setCableCode(e.target.value)} placeholder={zh ? '编号 (CAB-01)' : 'Code'} className="rounded border px-2 py-1 text-xs" style={ODF_STYLES.input} />
@@ -560,7 +560,7 @@ export const OpticalPathTracePanel: React.FC<OpticalPathTracePanelProps> = ({ si
                 <span className="truncate">{selectedCable.name} · {zh ? `纤芯矩阵 (${cores.length} 芯)` : `Cores (${cores.length})`}</span>
                 <span className="shrink-0 text-[10px] font-normal" style={ODF_STYLES.muted}>{zh ? '绿:在用 灰:空闲' : 'Green:Used Gray:Free'}</span>
               </div>
-              <div className="grid grid-cols-6 gap-1">
+              <div className="grid grid-cols-3 gap-1 sm:grid-cols-6">
                 {pagedCores.map(core => (
                   <div
                     key={core.id}
@@ -715,7 +715,7 @@ export const OpticalPathTracePanel: React.FC<OpticalPathTracePanelProps> = ({ si
               <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
                 <form onSubmit={handleCreateEndpoint} className="space-y-2 rounded-lg border p-3 text-xs" style={ODF_STYLES.border}>
                   <div className="font-semibold" style={ODF_STYLES.heading}>{zh ? '1. 登记物理光端点' : '1. Register Optical Endpoint'}</div>
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                     <select value={endpointKind} onChange={e => setEndpointKind(e.target.value)} className="rounded border px-2 py-1.5 text-xs" style={ODF_STYLES.input}>
                       <option value="odf_port">{zh ? 'ODF 端子' : 'ODF Port'}</option>
                       <option value="enclosure_port">{zh ? '光交/接头盒端子' : 'Enclosure Port'}</option>

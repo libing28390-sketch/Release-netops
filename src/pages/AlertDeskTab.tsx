@@ -133,8 +133,33 @@ const SEVERITY_STYLES: Record<string, { pill: string; dot: string; bar: string; 
   },
 };
 
-const AlertDeskTab: React.FC<AlertDeskTabProps> = ({language, currentUsername, showToast, onOpenMaintenanceForAlert, onNavigateToDevice, onNavigateToTopology,}) => {
+function AlertSearch({ language, apply }: { language: string; apply: (value: string) => void }) {
+  const [draft, setDraft] = useState('');
+  const applied = useRef('');
+  useEffect(() => {
+    if (draft === applied.current) return;
+    const timer = window.setTimeout(() => {
+      applied.current = draft;
+      apply(draft);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [draft, apply]);
+  return (
+    <ListSearchInput
+      language={language}
+      className="w-full min-w-0"
+      aria-label={language === 'zh' ? '搜索告警标题、设备、接口或 IP' : 'Search alert title, device, interface, or IP'}
+      value={draft}
+      onChange={e => setDraft(e.target.value)}
+      placeholder={language === 'zh' ? '搜索标题、设备、接口、IP' : 'Search title, device, interface, IP'}
+      onClear={() => setDraft('')}
+    />
+  );
+}
+
+const AlertDeskTab: React.FC<AlertDeskTabProps> = ({language, currentUsername, currentRole, showToast, onOpenMaintenanceForAlert, onNavigateToDevice, onNavigateToTopology,}) => {
   const L = <T,>(zh: T, en: T): T => (language === 'zh' ? zh : en);
+  const canManage = currentRole === 'Administrator' || currentRole === 'Operator';
   const isMobile = useIsMobile();
   const [searchParams, setSearchParams] = useSearchParams();
   const requestedStatus = searchParams.get('status') || '';
@@ -149,13 +174,15 @@ const AlertDeskTab: React.FC<AlertDeskTabProps> = ({language, currentUsername, s
   const [statusFilter, setStatusFilter] = useState(() => (STATUS_FILTERS.has(requestedStatus) ? requestedStatus : 'open'));
   const [siteIdFilter, setSiteIdFilter] = useState(() => requestedSiteId || 'all');
   const [severityFilter, setSeverityFilter] = useState(() => (SEVERITY_FILTERS.has(requestedSeverity) ? requestedSeverity : 'all'));
-  const [search, setSearch] = useState('');
   const [appliedSearch, setAppliedSearch] = useState('');
   const alertsRequestSequence = useRef(0);
   const alertsRequestController = useRef<AbortController | null>(null);
   const [selectedAlertId, setSelectedAlertId] = useState<string | null>(null);
+  const selectedAlertRef = useRef(selectedAlertId);
+  selectedAlertRef.current = selectedAlertId;
   const [selectedDetail, setSelectedDetail] = useState<AlertDetailResponse | null>(null);
   const [activity, setActivity] = useState<AlertActivityItem[]>([]);
+  const [activityError, setActivityError] = useState(false);
   const [activityLoading, setActivityLoading] = useState(false);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<AlertRequestError | null>(null);
@@ -175,13 +202,17 @@ const AlertDeskTab: React.FC<AlertDeskTabProps> = ({language, currentUsername, s
   useEffect(() => saveAlertDeskColumnVisibility(alertColumns), [alertColumns]);
   useEffect(() => {
     setSiteIdFilter(requestedSiteId || 'all');
-    if (STATUS_FILTERS.has(requestedStatus)) setStatusFilter(requestedStatus);
+    setStatusFilter(STATUS_FILTERS.has(requestedStatus) ? requestedStatus : 'open');
+    setSeverityFilter(SEVERITY_FILTERS.has(requestedSeverity) ? requestedSeverity : 'all');
     setPage(1);
-  }, [requestedSiteId, requestedStatus]);
-  useEffect(() => { const timer = window.setTimeout(() => setAppliedSearch(search), 250); return () => window.clearTimeout(timer); }, [search]);
+  }, [requestedSiteId, requestedStatus, requestedSeverity]);
+  const applySearch = React.useCallback((value: string) => {
+    setPage(1);
+    setAppliedSearch(value);
+  }, []);
   useEffect(() => () => { alertsRequestSequence.current += 1; alertsRequestController.current?.abort(); }, []);
   const exportAllAlerts = async (): Promise<TableExportData> => {
-    const params = new URLSearchParams({ status: statusFilter, severity: severityFilter, site: 'all', site_id: siteIdFilter, assignee: 'all', search: appliedSearch, });
+    const params = new URLSearchParams({ status: statusFilter, severity: severityFilter, site: 'all', site_id: siteIdFilter, assignee: 'all', include_filters: 'false', search: appliedSearch, });
     const [items, sites] = await Promise.all([ fetchAllPaginatedItems<AlertRecord>('/api/alerts', params, 100), listSites().catch(() => []), ]);
     const exportData = buildAlertDeskExportData(items, language, {
       severity: (v) => severityLabel(v, language),
@@ -194,23 +225,25 @@ const AlertDeskTab: React.FC<AlertDeskTabProps> = ({language, currentUsername, s
     const idx = visibleAlertColumns.map((c) => c.index);
     return { headers: idx.map((i) => exportData.headers[i]), rows: exportData.rows.map((r) => idx.map((i) => r[i])) };
   };
-  const loadAlerts = async () => {
+  const loadAlerts = async (background = false) => {
+    if (background && alertsRequestController.current) return;
     alertsRequestController.current?.abort();
     const controller = new AbortController();
     alertsRequestController.current = controller;
     const reqSeq = ++alertsRequestSequence.current;
-    setLoading(true);
+    if (!background) setLoading(true);
     setListError(null);
     let reqErr: AlertRequestError = 'load';
     try {
       if (!localStorage.getItem('netops_token')) {
         if (reqSeq !== alertsRequestSequence.current) return;
         setRows([]); setTotal(0); setStatusCounts({}); setSelectedIds(new Set()); setListError('permission');
+        setSelectedAlertId(null); setSelectedDetail(null); selectedAlertRef.current = null;
         return;
       }
       const params = new URLSearchParams({
         page: String(page), page_size: String(pageSize), status: statusFilter, severity: severityFilter,
-        site: 'all', site_id: siteIdFilter, assignee: 'all', search: appliedSearch,
+        site: 'all', site_id: siteIdFilter, assignee: 'all', include_filters: 'false', search: appliedSearch,
       });
       const resp = await fetch(`/api/alerts?${params.toString()}`, { headers: authHeaders(), signal: controller.signal });
       if (!resp.ok) {
@@ -219,18 +252,26 @@ const AlertDeskTab: React.FC<AlertDeskTabProps> = ({language, currentUsername, s
       }
       const data: AlertListResponse = await resp.json();
       if (reqSeq !== alertsRequestSequence.current) return;
-      const items = data.items || [];
+      if (!Array.isArray(data.items)) throw new Error('Invalid alert list');
+      const items = data.items;
+      if (page > 1 && !items.length && data.total <= (page - 1) * pageSize) {
+        setPage(Math.max(1, Math.ceil(data.total / pageSize)));
+        return;
+      }
       setRows(items);
       setTotal(data.total && data.total > 0 ? data.total : items.length);
-      if (data.status_counts) setStatusCounts(data.status_counts);
-      setSelectedIds(new Set());
-      if (selectedAlertId && !items.some((item) => item.id === selectedAlertId)) {
+      setStatusCounts(data.status_counts || {});
+      setSelectedIds(prev => background ? new Set([...prev].filter(id => items.some(item => item.id === id))) : new Set());
+      if (selectedAlertRef.current && !items.some((item) => item.id === selectedAlertRef.current)) {
+        selectedAlertRef.current = null;
         setSelectedAlertId(null);
         setSelectedDetail(null);
       }
     } catch (error) {
       if (controller.signal.aborted || reqSeq !== alertsRequestSequence.current) return;
       console.error(error);
+      setRows([]); setTotal(0); setStatusCounts({}); setSelectedIds(new Set());
+      setSelectedAlertId(null); setSelectedDetail(null); selectedAlertRef.current = null;
       setListError(reqErr);
       showToast(L('加载告警列表失败', 'Failed to load alerts'), 'error');
     } finally {
@@ -270,17 +311,21 @@ const AlertDeskTab: React.FC<AlertDeskTabProps> = ({language, currentUsername, s
   useEffect(() => {
     if (!selectedAlertId) return;
     void loadDetail(selectedAlertId);
+    const controller = new AbortController();
+    setActivity([]);
+    setActivityError(false);
     setActivityLoading(true);
-    fetch(`/api/alerts/${encodeURIComponent(selectedAlertId)}/activity?limit=100`, { headers: authHeaders() })
+    fetch(`/api/alerts/${encodeURIComponent(selectedAlertId)}/activity?limit=100`, { headers: authHeaders(), signal: controller.signal })
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
-      .then((p: { items?: AlertActivityItem[] }) => setActivity(Array.isArray(p.items) ? p.items : []))
-      .catch(() => setActivity([]))
-      .finally(() => setActivityLoading(false));
+      .then((p: { items?: AlertActivityItem[] }) => { if (!controller.signal.aborted) setActivity(Array.isArray(p.items) ? p.items : []); })
+      .catch(() => { if (!controller.signal.aborted) setActivityError(true); })
+      .finally(() => { if (!controller.signal.aborted) setActivityLoading(false); });
+    return () => { controller.abort(); detailRequestSequence.current += 1; };
   }, [selectedAlertId]);
   // Visibility-aware auto-refresh polling (pauses when document.hidden === true)
   useEffect(() => {
     if (!autoRefresh) return;
-    const timer = window.setInterval(() => { if (typeof document !== 'undefined' && document.hidden) return; void loadAlerts(); }, 30000);
+    const timer = window.setInterval(() => { if (typeof document !== 'undefined' && document.hidden) return; void loadAlerts(true); }, 30000);
     return () => window.clearInterval(timer);
   }, [autoRefresh, page, pageSize, appliedSearch, severityFilter, statusFilter, siteIdFilter]);
   const closeDetail = () => {
@@ -294,6 +339,7 @@ const AlertDeskTab: React.FC<AlertDeskTabProps> = ({language, currentUsername, s
     body: Record<string, unknown>,
     opts: {loadingKey?: 'ack' | 'assign' | 'note' | 'resolve'; onSuccessMsg: (data: any) => string; errMsg: string; after?: () => Promise<void> | void;},
   ) => {
+    if (!canManage || actionLoading) return;
     if (opts.loadingKey) setActionLoading(opts.loadingKey);
     try {
       const resp = await fetch(url, { method: 'POST', headers: authHeaders(true), body: JSON.stringify(body) });
@@ -307,7 +353,7 @@ const AlertDeskTab: React.FC<AlertDeskTabProps> = ({language, currentUsername, s
       if (opts.loadingKey) setActionLoading(null);
     }
   };
-  const refreshAll = async () => { await loadAlerts(); if (selectedAlertId) await loadDetail(selectedAlertId); };
+  const refreshAll = async () => { await loadAlerts(); if (selectedAlertId && selectedAlertRef.current === selectedAlertId) await loadDetail(selectedAlertId); };
   const selectedItem = selectedDetail?.item || null;
   const sevStyle = SEVERITY_STYLES[selectedItem?.severity || 'default'] || SEVERITY_STYLES.default;
   const toggleSelect = (id: string) => setSelectedIds((prev) => { const next = new Set(prev); if (next.has(id)) next.delete(id); else next.add(id); return next; });
@@ -352,7 +398,7 @@ const AlertDeskTab: React.FC<AlertDeskTabProps> = ({language, currentUsername, s
       case 'duration': {
         const dur = row.duration_seconds ?? 0;
         const cls = !row.resolved_at && dur > 86400 ? 'font-semibold text-red-600' : !row.resolved_at && dur > 14400 ? 'font-medium text-amber-600' : !row.resolved_at && dur > 3600 ? 'text-amber-500' : 'text-black/40';
-        return <span className={`inline-flex items-center gap-1 whitespace-nowrap ${cls}`}>{!row.resolved_at && dur > 3600 && <Clock size={11} />}{formatDuration(row.duration_seconds, language)}</span>;
+        return <span className={`inline-flex items-center gap-1 whitespace-nowrap ${cls}`}>{canManage && !row.resolved_at && dur > 3600 && <Clock size={11} />}{formatDuration(row.duration_seconds, language)}</span>;
       }
       default: return '--';
     }
@@ -377,19 +423,11 @@ const AlertDeskTab: React.FC<AlertDeskTabProps> = ({language, currentUsername, s
             </button>
           }
         />
-        <div className="flex-1 flex flex-col overflow-hidden px-6 py-5 min-h-0">
+        <div className="flex-1 flex flex-col overflow-hidden px-3 py-3 sm:px-6 sm:py-5 min-h-0">
           <div className={`${alertPanelClass} flex-1 min-h-0 flex flex-col overflow-hidden`}>
             <ListToolbar className="min-w-0 flex-col items-stretch gap-3 border-b border-black/5 px-4 py-3 sm:px-5 lg:flex-row lg:items-center">
               <div className="grid min-w-0 flex-1 gap-2 lg:grid-cols-[minmax(220px,1fr)_auto]">
-                <ListSearchInput
-                  language={language}
-                  className="w-full min-w-0"
-                  aria-label={L('搜索告警标题、设备、接口或 IP', 'Search alert title, device, interface, or IP')}
-                  value={search}
-                  onChange={(e) => { setPage(1); setSearch(e.target.value); }}
-                  placeholder={L('搜索标题、设备、接口、IP', 'Search title, device, interface, IP')}
-                  onClear={() => { setPage(1); setSearch(''); }}
-                />
+                <AlertSearch language={language} apply={applySearch} />
                 <div className="flex min-w-0 flex-wrap items-center gap-2">
                   <select
                     aria-label={L('按级别筛选告警', 'Filter alerts by severity')}
@@ -441,11 +479,11 @@ const AlertDeskTab: React.FC<AlertDeskTabProps> = ({language, currentUsername, s
               </div>
               <div className="ml-auto flex shrink-0 items-center gap-1.5">
                 <ActionIconButton icon={RefreshCw} label={L('刷新告警列表', 'Refresh alert list')} size="sm" iconClassName={loading ? 'animate-spin' : ''} className="h-9 w-9 shrink-0 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)]" onClick={() => void loadAlerts()} />
-                <AlertDeskColumnToggle columns={alertColumns} onChange={(k, v) => setAlertColumns((cur) => setAlertDeskColumnVisibility(cur, k, v))} language={language} />
+                {!isMobile && <AlertDeskColumnToggle columns={alertColumns} onChange={(k, v) => setAlertColumns((cur) => setAlertDeskColumnVisibility(cur, k, v))} language={language} />}
               </div>
             </ListToolbar>
-            {selectedIds.size > 0 && (
-              <div className="flex flex-wrap items-center gap-2 border-b border-blue-100 bg-blue-50/60 px-4 py-3 sm:gap-3 sm:px-5">
+            {canManage && selectedIds.size > 0 && (
+              <div className="flex flex-wrap items-center gap-2 border-b border-blue-100 bg-blue-50/60 px-3 py-2.5 sm:gap-3 sm:px-5 sm:py-3">
                 <span className="text-sm font-medium text-[#164e63]">{L(`已选 ${selectedIds.size} 条`, `${selectedIds.size} selected`)}</span>
                 <button
                   onClick={() => void postAction('/api/alerts/batch-ack', { alert_ids: Array.from(selectedIds), actor_username: currentUsername, status: 'acknowledged' }, {
@@ -454,7 +492,7 @@ const AlertDeskTab: React.FC<AlertDeskTabProps> = ({language, currentUsername, s
                     errMsg: L('批量确认失败', 'Batch acknowledge failed'),
                     after: async () => { setSelectedIds(new Set()); await loadAlerts(); },
                   })}
-                  className={alertTableActionButtonClass}
+                  className={`${alertTableActionButtonClass} min-h-10 sm:min-h-0`}
                   disabled={actionLoading != null}
                 >
                   <CheckCircle2 size={14} />{L('批量确认', 'Batch Ack')}
@@ -469,7 +507,7 @@ const AlertDeskTab: React.FC<AlertDeskTabProps> = ({language, currentUsername, s
                       after: async () => { setSelectedIds(new Set()); await loadAlerts(); },
                     });
                   }}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-100 disabled:opacity-40"
+                  className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-100 disabled:opacity-40 sm:min-h-0"
                   disabled={actionLoading != null}
                 >
                   <CheckSquare size={14} />{L('批量关闭', 'Batch Close')}
@@ -481,16 +519,16 @@ const AlertDeskTab: React.FC<AlertDeskTabProps> = ({language, currentUsername, s
                     errMsg: L('批量分派失败', 'Batch assign failed'),
                     after: async () => { setSelectedIds(new Set()); await loadAlerts(); },
                   })}
-                  className={alertTableActionButtonClass}
+                  className={`${alertTableActionButtonClass} min-h-10 sm:min-h-0`}
                   disabled={actionLoading != null}
                 >
                   <UserCheck size={14} />{L('分派给我', 'Assign to Me')}
                 </button>
-                <button onClick={() => setSelectedIds(new Set())} className="ml-auto text-sm text-black/40 hover:text-black/60">{L('取消选择', 'Clear')}</button>
+                <button onClick={() => setSelectedIds(new Set())} className="ml-auto min-h-10 px-1 text-sm text-black/40 hover:text-black/60 sm:min-h-0">{L('取消选择', 'Clear')}</button>
               </div>
             )}
             {listError && rows.length > 0 && (
-              <div role="alert" className="flex items-center gap-3 border-b border-rose-200 bg-rose-50/80 px-5 py-3 text-sm text-rose-800">
+              <div role="alert" className="flex flex-wrap items-center gap-2 border-b border-rose-200 bg-rose-50/80 px-3 py-2.5 text-sm text-rose-800 sm:gap-3 sm:px-5 sm:py-3">
                 <span className="min-w-0 flex-1">
                   {listError === 'permission'
                     ? L('无权查看告警，或登录状态已失效。', 'You are not authorized to view alerts, or your session has expired.')
@@ -500,7 +538,7 @@ const AlertDeskTab: React.FC<AlertDeskTabProps> = ({language, currentUsername, s
               </div>
             )}
             {isMobile ? (
-              <div className="flex-1 min-h-0 overflow-y-auto border-b border-black/5 divide-y divide-black/6">
+              <div className="flex-1 min-h-0 overflow-y-auto border-b border-black/5 divide-y divide-black/6 pb-safe">
                 {loading && rows.length === 0 ? (
                   <div className="px-4 py-12 text-center text-sm text-black/40">{L('正在加载告警...', 'Loading alerts...')}</div>
                 ) : listError && rows.length === 0 ? (
@@ -510,7 +548,7 @@ const AlertDeskTab: React.FC<AlertDeskTabProps> = ({language, currentUsername, s
                         ? L('无权查看告警，或登录状态已失效。', 'You are not authorized to view alerts, or your session has expired.')
                         : L('告警列表加载失败。', 'Could not load alerts.')}
                     </span>
-                    <button type="button" onClick={() => void loadAlerts()} className="rounded-lg border border-rose-300 px-3 py-1.5 text-xs font-semibold hover:bg-rose-50">{L('重试', 'Retry')}</button>
+                    <button type="button" onClick={() => void loadAlerts()} className="min-h-10 rounded-lg border border-rose-300 px-3 py-1.5 text-xs font-semibold hover:bg-rose-50">{L('重试', 'Retry')}</button>
                   </div>
                 ) : rows.length > 0 ? (
                   rows.map((row) => (
@@ -519,34 +557,38 @@ const AlertDeskTab: React.FC<AlertDeskTabProps> = ({language, currentUsername, s
                       className={`space-y-2.5 p-3.5 ${selectedIds.has(row.id) ? 'bg-blue-50/40' : ''} ${(row.duration_seconds ?? 0) > 86400 && !row.resolved_at ? 'border-l-2 border-l-amber-400' : ''}`}
                     >
                       <div className="flex items-start justify-between gap-2">
-                        <div className="flex flex-wrap items-center gap-1.5">
+                        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                           {renderCell(row, 'severity')}
-                          {renderCell(row, 'status')}
+                          {renderCell(row, 'workflow')}
                         </div>
                         <div className="shrink-0 text-xs">{renderCell(row, 'duration')}</div>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => setSelectedAlertId(row.id)}
-                        className="block w-full text-left"
-                      >
-                        <div className="text-sm font-semibold text-black/85">{row.title}</div>
-                        <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#164e63]">
+                      <div className="space-y-1">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedAlertId(row.id)}
+                          className="block w-full min-w-0 text-left"
+                        >
+                          <div className="break-words text-sm font-semibold text-black/85">{row.title}</div>
+                        </button>
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#164e63]">
                           {renderCell(row, 'hostname')}
                         </div>
                         {row.message && (
-                          <p className="mt-1 line-clamp-2 text-xs leading-4 text-black/55">{row.message}</p>
+                          <button type="button" onClick={() => setSelectedAlertId(row.id)} className="block w-full min-w-0 text-left">
+                            <p className="line-clamp-2 break-words text-xs leading-4 text-black/55">{row.message}</p>
+                          </button>
                         )}
-                      </button>
+                      </div>
                       <div className="flex flex-wrap items-center gap-2 pt-1">
                         <button
                           type="button"
                           onClick={() => setSelectedAlertId(row.id)}
-                          className="inline-flex min-h-9 flex-1 items-center justify-center gap-1.5 rounded-lg border border-black/10 bg-white px-3 text-xs font-semibold text-black/75 active:bg-black/5"
+                          className="inline-flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-lg border border-black/10 bg-white px-3 text-xs font-semibold text-black/75 active:bg-black/5"
                         >
                           <Eye size={14} />{L('查看详情', 'Details')}
                         </button>
-                        {!row.resolved_at && !['acknowledged', 'investigating', 'suppressed'].includes(row.workflow_status) && (
+                        {canManage && !row.resolved_at && !['acknowledged', 'investigating', 'suppressed'].includes(row.workflow_status) && (
                           <button
                             type="button"
                             onClick={() => void postAction(`/api/alerts/${row.id}/ack`, { actor_username: currentUsername, status: 'acknowledged' }, {
@@ -554,12 +596,12 @@ const AlertDeskTab: React.FC<AlertDeskTabProps> = ({language, currentUsername, s
                               errMsg: L('确认失败', 'Acknowledge failed'),
                               after: loadAlerts,
                             })}
-                            className="inline-flex min-h-9 flex-1 items-center justify-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 text-xs font-semibold text-emerald-700 active:bg-emerald-100"
+                            className="inline-flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 text-xs font-semibold text-emerald-700 active:bg-emerald-100"
                           >
                             <CheckCircle2 size={14} />{L('确认', 'Ack')}
                           </button>
                         )}
-                        {!row.resolved_at && (
+                        {canManage && !row.resolved_at && (
                           <button
                             type="button"
                             onClick={() => {
@@ -570,12 +612,12 @@ const AlertDeskTab: React.FC<AlertDeskTabProps> = ({language, currentUsername, s
                                 after: loadAlerts,
                               });
                             }}
-                            className="inline-flex min-h-9 flex-1 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-700 active:bg-slate-100"
+                            className="inline-flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-700 active:bg-slate-100"
                           >
                             <CheckSquare size={14} />{L('关闭', 'Close')}
                           </button>
                         )}
-                        {!row.resolved_at && row.assignee !== currentUsername && (
+                        {canManage && !row.resolved_at && row.assignee !== currentUsername && (
                           <button
                             type="button"
                             onClick={() => void postAction(`/api/alerts/${row.id}/assign`, { actor_username: currentUsername, assignee: currentUsername }, {
@@ -583,7 +625,7 @@ const AlertDeskTab: React.FC<AlertDeskTabProps> = ({language, currentUsername, s
                               errMsg: L('分派失败', 'Assign failed'),
                               after: loadAlerts,
                             })}
-                            className="inline-flex min-h-9 flex-1 items-center justify-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-3 text-xs font-semibold text-sky-700 active:bg-sky-100"
+                            className="inline-flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-3 text-xs font-semibold text-sky-700 active:bg-sky-100"
                           >
                             <UserCheck size={14} />{L('认领', 'Claim')}
                           </button>
@@ -603,7 +645,7 @@ const AlertDeskTab: React.FC<AlertDeskTabProps> = ({language, currentUsername, s
                     <th className="w-10 px-3 py-3">
                       <button
                         type="button"
-                        onClick={() => setSelectedIds(allSelected ? new Set() : new Set(rows.map((r) => r.id)))}
+                        disabled={!canManage} onClick={() => setSelectedIds(allSelected ? new Set() : new Set(rows.map((r) => r.id)))}
                         aria-label={L('全选当前页告警', 'Select all alerts on this page')}
                         aria-pressed={allSelected}
                         className="text-black/40 hover:text-black/70"
@@ -645,7 +687,7 @@ const AlertDeskTab: React.FC<AlertDeskTabProps> = ({language, currentUsername, s
                         <td className="w-10 px-3 py-4 align-top">
                           <button
                             type="button"
-                            onClick={() => toggleSelect(row.id)}
+                            disabled={!canManage} onClick={() => toggleSelect(row.id)}
                             aria-label={L(`选择告警 ${row.title}`, `Select alert ${row.title}`)}
                             aria-pressed={selectedIds.has(row.id)}
                             className="text-black/40 hover:text-black/70"
@@ -664,7 +706,7 @@ const AlertDeskTab: React.FC<AlertDeskTabProps> = ({language, currentUsername, s
                         <TableActionCell className="px-5 py-4 align-top">
                           <ActionIconGroup label={L('告警操作', 'Alert actions')}>
                             <ActionIconButton icon={Eye} label={L(`查看告警 ${row.title}`, `View alert ${row.title}`)} onClick={() => setSelectedAlertId(row.id)} />
-                            {!row.resolved_at && !['acknowledged', 'investigating', 'suppressed'].includes(row.workflow_status) && (
+                            {canManage && !row.resolved_at && !['acknowledged', 'investigating', 'suppressed'].includes(row.workflow_status) && (
                               <ActionIconButton
                                 icon={CheckCircle2}
                                 label={L('快速确认', 'Quick Ack')}
@@ -676,7 +718,7 @@ const AlertDeskTab: React.FC<AlertDeskTabProps> = ({language, currentUsername, s
                                 })}
                               />
                             )}
-                            {!row.resolved_at && (
+                            {canManage && !row.resolved_at && (
                               <ActionIconButton
                                 icon={CheckSquare}
                                 label={L('关闭告警', 'Close alert')}
@@ -714,7 +756,7 @@ const AlertDeskTab: React.FC<AlertDeskTabProps> = ({language, currentUsername, s
               </DataTable>
             </div>
             )}
-            <div className="mt-4">
+            <div className="mt-2 px-3 pb-[calc(0.5rem+var(--safe-bottom))] sm:mt-4 sm:px-0 sm:pb-0">
               <Pagination
                 currentPage={page}
                 totalItems={total}
@@ -730,7 +772,7 @@ const AlertDeskTab: React.FC<AlertDeskTabProps> = ({language, currentUsername, s
       <AnimatePresence>
         {selectedAlertId ? (
           <motion.div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-[2px] p-4"
+            className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 backdrop-blur-[2px] p-0 sm:items-center sm:p-4"
             initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.2, ease: 'easeOut' }}
             onMouseDown={(e) => { if (e.target === e.currentTarget) closeDetail(); }}
           >
@@ -740,12 +782,12 @@ const AlertDeskTab: React.FC<AlertDeskTabProps> = ({language, currentUsername, s
               aria-modal="true"
               aria-label={L('告警详情', 'Alert details')}
               tabIndex={-1}
-              className="relative max-h-[92vh] w-full max-w-2xl overflow-hidden rounded-[24px] bg-white/94 dark:bg-[#1e293b]/94 backdrop-blur-xl border border-white/20 dark:border-white/5 shadow-[0_32px_80px_rgba(11,35,64,0.22)]"
+              className="relative flex max-h-[92dvh] w-full max-w-full flex-col overflow-hidden rounded-t-2xl bg-white/94 dark:bg-[#1e293b]/94 backdrop-blur-xl border border-white/20 dark:border-white/5 shadow-[0_32px_80px_rgba(11,35,64,0.22)] sm:max-h-[92vh] sm:max-w-2xl sm:rounded-[24px]"
               initial={{ y: 24, opacity: 0, scale: 0.97 }} animate={{ y: 0, opacity: 1, scale: 1 }} exit={{ y: 24, opacity: 0, scale: 0.97 }}
               transition={{ duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
             >
-              <div className={`h-1.5 w-full ${sevStyle.bar}`} />
-              <div className="max-h-[calc(92vh-4px)] overflow-y-auto">
+              <div className={`h-1.5 w-full shrink-0 ${sevStyle.bar}`} />
+              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
                 {detailError ? (
                   <div role="alert" className="flex flex-col items-center gap-3 px-6 py-16 text-center">
                     <span className="text-sm font-semibold text-rose-700">
@@ -767,7 +809,7 @@ const AlertDeskTab: React.FC<AlertDeskTabProps> = ({language, currentUsername, s
                   </div>
                 ) : (
                   <>
-                    <div className={`relative px-6 pt-6 pb-4 ${sevStyle.header}`}>
+                    <div className={`relative px-4 pt-4 pb-3 sm:px-6 sm:pt-6 sm:pb-4 ${sevStyle.header}`}>
                       <button
                         type="button" data-alert-detail-close
                         title={L('关闭详情', 'Close detail')} aria-label={L('关闭告警详情', 'Close alert details')}
@@ -803,8 +845,8 @@ const AlertDeskTab: React.FC<AlertDeskTabProps> = ({language, currentUsername, s
                         </div>
                       </div>
                     </div>
-                    <div className="mx-6 border-t border-black/[0.06]" />
-                    <div className="space-y-4 px-6 py-5">
+                    <div className="mx-4 border-t border-black/[0.06] sm:mx-6" />
+                    <div className="space-y-4 px-4 py-4 sm:px-6 sm:py-5">
                       <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
                         {[
                           { label: L('IP 地址', 'IP Address'), value: selectedItem.ip_address || '--', tabular: true },
@@ -817,7 +859,7 @@ const AlertDeskTab: React.FC<AlertDeskTabProps> = ({language, currentUsername, s
                           { label: L('站点', 'Site'), value: alertSiteLabel(selectedItem, siteLabels, L('未分配站点', 'Unassigned site')) },
                           { label: L('接口', 'Interface'), value: selectedItem.interface_name || '--' },
                         ].map((m) => (
-                          <div key={m.label} className="rounded-xl bg-gradient-to-b from-[#f8f9fb] to-[#f4f5f8] px-3 py-2.5 ring-1 ring-black/[0.04]">
+                          <div key={m.label} className="min-w-0 rounded-xl bg-gradient-to-b from-[#f8f9fb] to-[#f4f5f8] px-3 py-2.5 ring-1 ring-black/[0.04]">
                             <p className="text-[10px] font-semibold uppercase tracking-wider text-black/30">{m.label}</p>
                             <p className={`mt-0.5 truncate text-sm font-semibold text-[#164e63] ${m.tabular ? 'tabular-nums' : ''}`}>{m.value}</p>
                           </div>
@@ -856,10 +898,10 @@ const AlertDeskTab: React.FC<AlertDeskTabProps> = ({language, currentUsername, s
                           </div>
                         </div>
                       ) : null}
-                      {!selectedItem.resolved_at && (
+                      {!isMobile && canManage && !selectedItem.resolved_at && (
                         <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                           <button
-                            disabled={actionLoading != null || selectedItem.workflow_status === 'acknowledged'}
+                            disabled={actionLoading != null || ['acknowledged', 'investigating', 'suppressed'].includes(selectedItem.workflow_status)}
                             onClick={() => void postAction(`/api/alerts/${selectedItem.id}/ack`, { actor_username: currentUsername, status: 'acknowledged' }, {
                               loadingKey: 'ack', onSuccessMsg: () => L('已确认知悉', 'Alert acknowledged'), errMsg: L('确认失败', 'Failed to acknowledge'),
                               after: async () => { closeDetail(); await loadAlerts(); },
@@ -887,7 +929,7 @@ const AlertDeskTab: React.FC<AlertDeskTabProps> = ({language, currentUsername, s
                           </button>
                         </div>
                       )}
-                      <div className="space-y-3 rounded-xl border border-black/[0.06] bg-[#fafbfc] p-4">
+                      <fieldset disabled={!canManage} className="space-y-3 rounded-xl border border-black/[0.06] bg-[#fafbfc] p-4">
                         <div>
                           <label htmlFor="alert-response-note" className="block text-xs font-semibold text-[var(--ui-fg-muted)]">{L('处理备注', 'Notes')}</label>
                           <textarea
@@ -903,7 +945,7 @@ const AlertDeskTab: React.FC<AlertDeskTabProps> = ({language, currentUsername, s
                             placeholder={L('输入用户名', 'Enter username')}
                             className="min-h-9 min-w-0 flex-1 rounded-lg border border-[var(--ui-border)] bg-white px-3 py-1.5 text-sm text-[var(--ui-fg)] outline-none focus:border-[var(--ui-accent)]"
                           />
-                          <div className="flex shrink-0 items-center gap-2">
+                          <div className="flex shrink-0 flex-wrap items-center gap-2">
                             <button
                               disabled={actionLoading === 'assign' || !assignValue.trim()}
                               onClick={() => void postAction(`/api/alerts/${selectedItem.id}/assign`, { actor_username: currentUsername, assignee: assignValue.trim() }, {
@@ -924,7 +966,7 @@ const AlertDeskTab: React.FC<AlertDeskTabProps> = ({language, currentUsername, s
                             </button>
                           </div>
                         </div>
-                      </div>
+                      </fieldset>
                       {selectedDetail?.timeline && selectedDetail.timeline.length > 1 && (
                         <div>
                           <p className="text-[10px] font-semibold uppercase tracking-wider text-black/30">
@@ -961,6 +1003,8 @@ const AlertDeskTab: React.FC<AlertDeskTabProps> = ({language, currentUsername, s
                         <p className="text-xs font-semibold text-black/45">{L('处理记录', 'Activity Log')}</p>
                         {activityLoading ? (
                           <p className="mt-2 text-xs text-black/35">{L('加载中...', 'Loading...')}</p>
+                        ) : activityError ? (
+                          <p role="alert">{L('处理记录加载失败', 'Could not load activity')}</p>
                         ) : activity.length === 0 ? (
                           <p className="mt-2 text-xs text-black/35">{L('暂无处理记录', 'No activity records yet.')}</p>
                         ) : (
@@ -984,6 +1028,42 @@ const AlertDeskTab: React.FC<AlertDeskTabProps> = ({language, currentUsername, s
                   </>
                 )}
               </div>
+              {isMobile && selectedItem && canManage && !selectedItem.resolved_at && !detailError && !detailLoading && (
+                <div className="sticky bottom-0 shrink-0 border-t border-black/[0.08] bg-white/95 px-3 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] backdrop-blur-md dark:border-white/10 dark:bg-[#1e293b]/95">
+                  <div className="grid grid-cols-3 gap-2">
+                    <button
+                      type="button"
+                      disabled={actionLoading != null || ['acknowledged', 'investigating', 'suppressed'].includes(selectedItem.workflow_status)}
+                      onClick={() => void postAction(`/api/alerts/${selectedItem.id}/ack`, { actor_username: currentUsername, status: 'acknowledged' }, {
+                        loadingKey: 'ack', onSuccessMsg: () => L('已确认知悉', 'Alert acknowledged'), errMsg: L('确认失败', 'Failed to acknowledge'),
+                        after: async () => { closeDetail(); await loadAlerts(); },
+                      })}
+                      className="inline-flex min-h-10 items-center justify-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-2 text-xs font-semibold text-emerald-700 active:bg-emerald-100 disabled:opacity-45"
+                    >
+                      <CheckCircle2 size={14} />{selectedItem.workflow_status === 'acknowledged' ? L('已确认', 'Acked') : L('已知悉', 'Ack')}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={actionLoading != null}
+                      onClick={() => void postAction(`/api/alerts/${selectedItem.id}/resolve`, { actor_username: currentUsername, note: detailNote.trim() }, {
+                        loadingKey: 'resolve', onSuccessMsg: () => L('告警已手动关闭', 'Alert closed'), errMsg: L('关闭告警失败', 'Failed to close alert'),
+                        after: async () => { closeDetail(); await loadAlerts(); },
+                      })}
+                      className="inline-flex min-h-10 items-center justify-center gap-1 rounded-xl bg-emerald-600 px-2 text-xs font-bold text-white shadow-sm active:bg-emerald-700 disabled:opacity-45"
+                    >
+                      <CheckSquare size={14} />{L('关闭', 'Close')}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={actionLoading != null}
+                      onClick={() => onOpenMaintenanceForAlert?.(selectedItem)}
+                      className="inline-flex min-h-10 items-center justify-center gap-1 rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface)] px-2 text-xs font-semibold text-[var(--ui-fg)] active:bg-[var(--ui-surface-muted)] disabled:opacity-45"
+                    >
+                      <Wrench size={14} />{L('屏蔽', 'Mute')}
+                    </button>
+                  </div>
+                </div>
+              )}
             </motion.div>
           </motion.div>
         ) : null}

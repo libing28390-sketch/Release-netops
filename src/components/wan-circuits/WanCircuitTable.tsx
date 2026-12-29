@@ -4,6 +4,8 @@ import { ActionIconButton } from '../ui/ActionIconButton';
 import { TableActionCell, TableActionHeader } from '../ui/TableActionColumn';
 import { DataTable, DataTableFrame } from '../DataTable';
 import { auditStatusBadgeClass, severityBadgeClass } from '../shared';
+import { useIsMobile } from '../../hooks/useIsMobile';
+import { MobileCard, MobileCardField, MobileCardList } from '../ui/MobileCardList';
 import type { WanCircuitItem } from '../../types/wan-circuits';
 import type { WanBusinessPurpose, WanServiceType } from '../../types/wan';
 
@@ -74,6 +76,57 @@ const statusBadgeClass = (status: string | undefined) => auditStatusBadgeClass(s
 
 export const WanCircuitTable: React.FC<Props> = ({ items, selectedId, language, canEdit, onSelect, onEdit, onDelete }) => {
   const zh = language === 'zh';
+  const isMobile = useIsMobile();
+  if (isMobile) {
+    return (
+      <MobileCardList>
+        {items.map((item) => {
+          const status = item.health_status || 'unknown';
+          const hasSharedInterface = item.endpoints?.some((endpoint) => endpoint.measurement_scope === 'shared_interface');
+          const hasTrafficRate = item.download_bps != null || item.upload_bps != null;
+          const trafficIsIdle = item.download_bps === 0 && item.upload_bps === 0;
+          return (
+            <MobileCard
+              key={item.id}
+              onClick={() => onSelect(item)}
+              className={selectedId === item.id ? 'ring-2 ring-[var(--ui-accent)]/40' : ''}
+              title={item.link_name || item.id}
+              subtitle={`${item.circuit_number || item.interface_name || '--'} · ${circuitServiceTypeLabel(item.service_type, zh)}`}
+              badge={<span className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold ${statusBadgeClass(status)}`}>{statusLabel(status, zh)}</span>}
+              actions={
+                <>
+                  <ActionIconButton icon={Eye} label={zh ? '查看详情' : 'View details'} variant="accent" onClick={() => onSelect(item)} />
+                  {canEdit && <ActionIconButton icon={Pencil} label={zh ? '编辑线路' : 'Edit circuit'} onClick={() => onEdit(item)} />}
+                  {canEdit && <ActionIconButton icon={Trash2} variant="danger" label={zh ? '删除线路' : 'Delete circuit'} onClick={() => onDelete(item)} />}
+                </>
+              }
+            >
+              <MobileCardField label={zh ? '站点 / 运营商' : 'Site / provider'} value={`${item.site_name || item.site_id || '--'} · ${item.provider || '--'}`} />
+              <MobileCardField label={zh ? '业务用途' : 'Purpose'} value={circuitBusinessPurposeLabel(item.business_purpose, zh)} />
+              <MobileCardField
+                label={zh ? '端点' : 'Endpoints'}
+                value={
+                  <span className="inline-flex flex-wrap items-center justify-end gap-1.5 tabular-nums">
+                    {item.endpoints?.length ?? '--'}
+                    {hasSharedInterface && <span className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-semibold ${auditStatusBadgeClass('warning')}`}>{zh ? '共享接口' : 'Shared interface'}</span>}
+                  </span>
+                }
+              />
+              <MobileCardField label={zh ? '合同带宽' : 'Contract'} value={<span className="tabular-nums">↓ {formatMbps(item.contracted_download_bps)} · ↑ {formatMbps(item.contracted_upload_bps)}</span>} />
+              {item.health_status_reason && <div className="pt-0.5 text-[11px] leading-4 text-[var(--muted-text)]">{circuitHealthReasonLabel(item.health_status_reason, zh)}</div>}
+              {hasSharedInterface ? (
+                <div className="text-[11px] text-amber-700 dark:text-amber-300">{zh ? '共享接口流量不可归属到本线路' : 'Shared-interface traffic is not circuit-specific'}</div>
+              ) : hasTrafficRate ? (
+                <div className="text-[11px] tabular-nums text-[var(--ui-fg-muted)]">{trafficIsIdle ? (zh ? '当前无流量（接口状态独立判定）' : 'No traffic now; interface state is evaluated separately') : `${zh ? '流量' : 'Traffic'}：↓ ${formatMbps(item.download_bps)} · ↑ ${formatMbps(item.upload_bps)}`}</div>
+              ) : (
+                <div className="text-[11px] text-[var(--muted-text)]">{zh ? '暂无有效流量速率样本' : 'No valid traffic rate sample'}</div>
+              )}
+            </MobileCard>
+          );
+        })}
+      </MobileCardList>
+    );
+  }
   return (
     <DataTableFrame className="overflow-hidden rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface)] shadow-sm" density="compact">
       <div className="overflow-x-auto">

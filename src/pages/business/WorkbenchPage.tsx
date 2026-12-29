@@ -6,6 +6,8 @@ import { EmptyState } from '../../components/ui/EmptyState';
 import { PageHeader } from '../../components/ui/PageHeader';
 import { Panel, PanelHeader } from '../../components/ui/Panel';
 import { StatusBadge } from '../../components/ui/StatusBadge';
+import { MobileCard, MobileCardField, MobileCardList } from '../../components/ui/MobileCardList';
+import { useIsMobile } from '../../hooks/useIsMobile';
 import { businessApi, classifyFailure, type BusinessKind, type BusinessRequestRow, type LoadFailure, type WorkbenchSummary } from './api';
 import { FailureState, LoadingState, PageShell, StaleNotice, segmentedClass, usePagedList } from './components';
 import { formatDateTime, stepLabel, stepStateLabel, workflowStateLabel, workflowTone } from './labels';
@@ -25,9 +27,9 @@ function dwellDays(iso?: string | null): number {
 }
 
 const WorkQueue: React.FC<{
-  queue: Queue; zh: boolean; pending?: boolean; onOpen: (id: string) => void;
+  queue: Queue; zh: boolean; isMobile: boolean; pending?: boolean; onOpen: (id: string) => void;
   onNavigate?: (target: WorkbenchTarget) => void; sectionRef?: React.RefObject<HTMLDivElement | null>;
-}> = ({ queue, zh, pending, onOpen, onNavigate, sectionRef }) => {
+}> = ({ queue, zh, isMobile, pending, onOpen, onNavigate, sectionRef }) => {
   const { data, phase, stale, reload } = queue;
   const [kindFilter, setKindFilter] = useState<'all' | BusinessKind>('all');
   const title = pending ? (zh ? '待我处理' : 'Waiting for me') : (zh ? '我发起的' : 'Started by me');
@@ -51,7 +53,7 @@ const WorkQueue: React.FC<{
             ? (zh ? '打开单据查看要求，认领后由你处理。' : 'Review a step before claiming it.')
             : (zh ? '进行中的单据，按当前步骤跟进。' : 'Track open requests and their current owners.')}
           actions={phase === 'ready' && allRows.length > 0 ? (
-            <div className="flex items-center gap-1" role="group" aria-label={zh ? '按类型筛选' : 'Filter by type'}>
+            <div className="flex flex-wrap items-center gap-1" role="group" aria-label={zh ? '按类型筛选' : 'Filter by type'}>
               {([
                 ['all', zh ? '全部' : 'All'],
                 ['resource_check', zh ? '核查' : 'Checks'],
@@ -79,7 +81,54 @@ const WorkQueue: React.FC<{
             title={zh ? '该分类下暂无单据' : 'No requests in this category'}
             action={<ActionButton onClick={() => setKindFilter('all')}>{zh ? '查看全部' : 'Show all'}</ActionButton>} />
         )}
-        {phase === 'ready' && rows.length > 0 && (
+        {phase === 'ready' && rows.length > 0 && isMobile && (
+          <MobileCardList className="p-3">
+            {rows.map((row) => {
+              const Icon = row.business_kind === 'activation' ? Rocket : ClipboardCheck;
+              const kind = row.business_kind === 'activation' ? (zh ? '开通' : 'Activation') : (zh ? '核查' : 'Check');
+              const days = pending ? dwellDays(row.current_step_since) : 0;
+              return (
+                <MobileCard
+                  key={row.id}
+                  onClick={() => onOpen(row.id)}
+                  title={row.title}
+                  subtitle={(
+                    <span className="inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                      <Icon size={13} aria-hidden="true" />
+                      <span>{kind}</span>
+                      <span className="break-all font-mono">{row.request_number}</span>
+                    </span>
+                  )}
+                  badge={pending ? (
+                    <StatusBadge tone="accent" dot>{stepLabel(row.current_step, zh)}</StatusBadge>
+                  ) : (
+                    <StatusBadge tone={workflowTone(row.workflow_state)} dot>{workflowStateLabel(row.workflow_state, zh)}</StatusBadge>
+                  )}
+                >
+                  <MobileCardField label={zh ? '客户' : 'Customer'} value={row.customer_name || '—'} />
+                  <MobileCardField
+                    label={pending ? (zh ? '认领状态' : 'Claim') : (zh ? '当前责任组' : 'Group')}
+                    value={pending
+                      ? (row.assignee_name ? (zh ? `已认领 · ${row.assignee_name}` : `Claimed · ${row.assignee_name}`) : (zh ? '待认领' : 'Unclaimed'))
+                      : ([row.current_group_name, row.assignee_name].filter(Boolean).join(' · ') || '—')}
+                  />
+                  <MobileCardField
+                    label={pending ? (zh ? '到达时间' : 'Since') : (zh ? '更新时间' : 'Updated')}
+                    value={formatDateTime(pending ? row.current_step_since : row.updated_at)}
+                  />
+                  {days >= 1 && (
+                    <div className="flex justify-end pt-1">
+                      <StatusBadge tone={days >= 3 ? 'danger' : 'warning'}>
+                        {zh ? `停留 ${days} 天` : `${days}d waiting`}
+                      </StatusBadge>
+                    </div>
+                  )}
+                </MobileCard>
+              );
+            })}
+          </MobileCardList>
+        )}
+        {phase === 'ready' && rows.length > 0 && !isMobile && (
           <ul className="divide-y divide-line">
             {rows.map(row => {
               const Icon = row.business_kind === 'activation' ? Rocket : ClipboardCheck;
@@ -141,6 +190,7 @@ const WorkQueue: React.FC<{
 
 export const WorkbenchPage: React.FC<Props> = ({ language, onNavigate, onOpenSettings }) => {
   const zh = language === 'zh';
+  const isMobile = useIsMobile();
   const [summary, setSummary] = useState<WorkbenchSummary | null>(null);
   const [summaryFailure, setSummaryFailure] = useState<LoadFailure | null>(null);
   const [setupHint, setSetupHint] = useState<{ unpublished: number; entryDisabled: boolean } | null>(null);
@@ -237,8 +287,8 @@ export const WorkbenchPage: React.FC<Props> = ({ language, onNavigate, onOpenSet
         </section>
       )}
       <div className="grid items-start gap-4 xl:grid-cols-2">
-        <WorkQueue queue={todo} zh={zh} onOpen={setOpenId} onNavigate={onNavigate} sectionRef={pendingRef} pending />
-        <WorkQueue queue={mine} zh={zh} onOpen={setOpenId} onNavigate={onNavigate} />
+        <WorkQueue queue={todo} zh={zh} isMobile={isMobile} onOpen={setOpenId} onNavigate={onNavigate} sectionRef={pendingRef} pending />
+        <WorkQueue queue={mine} zh={zh} isMobile={isMobile} onOpen={setOpenId} onNavigate={onNavigate} />
       </div>
       {openId && <RequestDetailDialog requestId={openId} language={language} onClose={() => setOpenId(null)} onChanged={reloadAll} onOpenRequest={setOpenId} />}
     </PageShell>

@@ -1,12 +1,11 @@
 import React, { StrictMode } from 'react';
 import {createRoot} from 'react-dom/client';
 import { BrowserRouter } from 'react-router-dom';
-import App from './App.tsx';
-import BusinessPortal from './pages/business/BusinessPortal';
+import AppEntry from './AppEntry';
 import { readBusinessSession } from './domain/businessProfile';
 import './index.css';
 import { I18nProvider } from './i18n.tsx';
-import { clearChunkReloadGuard, installChunkPreloadRecovery, isChunkLoadError } from './utils/lazyWithRetry';
+import { lazyWithRetry, clearChunkReloadGuard, installChunkPreloadRecovery, isChunkLoadError } from './utils/lazyWithRetry';
 
 installChunkPreloadRecovery();
 
@@ -90,11 +89,12 @@ document.documentElement.setAttribute('data-theme', initialResolvedTheme);
 
 // Sales / business accounts get a dedicated portal instead of the operations console.
 const businessSession = readBusinessSession();
+const BusinessPortal = lazyWithRetry(() => import('./pages/business/BusinessPortal'));
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <RootErrorBoundary>
-      <I18nProvider> <BrowserRouter> {businessSession ? <BusinessPortal session={businessSession} /> : <App />} </BrowserRouter> </I18nProvider>
+      <I18nProvider> <BrowserRouter> {businessSession ? <React.Suspense fallback={null}><BusinessPortal session={businessSession} /></React.Suspense> : <AppEntry />} </BrowserRouter> </I18nProvider>
     </RootErrorBoundary>
   </StrictMode>,
 );

@@ -19,6 +19,26 @@ describe('Unified CmdbAssetManagementTab', () => {
     localStorage.removeItem('cmdb-asset-catalog-columns-v3');
   });
 
+  it('keeps unlinked assets with extra columns and clears failed results on retry', async () => {
+    localStorage.setItem('cmdb-asset-catalog-columns-v3', JSON.stringify({ platform: true, link_count: true }));
+    stubFetchRoutes((_url, _init, parsed) => {
+      if (parsed.pathname !== '/api/cmdb/assets') return ok([]);
+      const status = parsed.searchParams.get('status');
+      if (status === 'offline') return new Response(JSON.stringify({ detail: 'list unavailable' }), { status: 503 });
+      const hostname = status === 'pending' ? 'after-retry' : 'unlinked';
+      return ok({ total: 1, items: [{ id: 'asset', hostname, online_status: 'pending', asset_type: 'network_device' }] });
+    });
+    render(<MemoryRouter><CmdbAssetManagementTab language="zh" currentUser={{ role: 'Administrator' }} /></MemoryRouter>);
+    await screen.findByText('unlinked');
+    const filter = screen.getByText('全部状态').parentElement!;
+    fireEvent.change(filter, { target: { value: 'offline' } });
+    await screen.findByText('list unavailable');
+    expect(screen.queryByText('unlinked')).toBeNull();
+    fireEvent.change(filter, { target: { value: 'pending' } });
+    await screen.findByText('after-retry');
+    expect(screen.queryByText('list unavailable')).toBeNull();
+  });
+
   it('renders 7 core columns without subtitle and deduplicates status/vendor/platform tags', async () => {
     const requestedUrls: URL[] = [];
     stubFetchRoutes((_url, _init, parsed) => {
@@ -130,5 +150,45 @@ describe('Unified CmdbAssetManagementTab', () => {
       expect(last.searchParams.get('asset_type')).toBe('network_device');
       expect(last.searchParams.get('site_id')).toBeNull();
     });
+  });
+
+  it('renders mobile card list without a wide table on <768px viewports', async () => {
+    vi.stubGlobal('matchMedia', vi.fn((query: string) => ({
+      matches: query.includes('max-width: 767px'),
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })));
+    stubFetchRoutes((_url, _init, parsed) => {
+      if (parsed.pathname === '/api/cmdb/assets/tree') return ok({ items: [] });
+      if (parsed.pathname === '/api/cmdb/assets') {
+        return ok({
+          total: 1,
+          items: [{
+            id: 'a-mob', device_id: 'd-mob', hostname: 'MOBILE-SW-01', management_ip: '10.1.1.1',
+            asset_tag: 'AT-M1', serial_number: 'SN-M1', asset_type: 'network_device',
+            device_category: 'switch', device_role: 'access', vendor: 'Cisco', model: 'C9200',
+            site_name: '上海机房', online_status: 'online', lifecycle_status: 'production',
+          }],
+        });
+      }
+      return ok([]);
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/cmdb/assets']}>
+        <CmdbAssetManagementTab language="zh" currentUser={{ role: 'Administrator' }} />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText('MOBILE-SW-01')).toBeTruthy();
+    expect(document.querySelector('table')).toBeNull();
+    expect(screen.getByText('10.1.1.1')).toBeTruthy();
+    expect(screen.getByText('上海机房')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '采集接口' })).toBeTruthy();
   });
 });

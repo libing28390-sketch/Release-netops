@@ -168,3 +168,46 @@ describe('UsersTab existing operator accounts', () => {
   });
 });
 
+describe('UsersTab mobile card view', () => {
+  const originalMatchMedia = window.matchMedia;
+  afterEach(() => {
+    cleanup();
+    Object.defineProperty(window, 'matchMedia', { configurable: true, writable: true, value: originalMatchMedia });
+  });
+
+  it('renders MobileCardList with RBAC-preserving actions below 768px', () => {
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      writable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: query.includes('max-width: 767px'),
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    });
+    const sysAdmin: User = { id: 'sys-1', username: 'admin', role: 'Administrator', role_profile: 'System Administrator', status: 'active' };
+    const plainAdmin: User = { id: 'adm-2', username: 'subadmin', role: 'Administrator', role_profile: '', status: 'active' };
+    const onToggle = vi.fn().mockResolvedValue(true);
+    render(
+      <UserEditHarness
+        users={[sysAdmin, viewerUser]}
+        currentUser={plainAdmin}
+        handleToggleUserStatus={onToggle}
+      />,
+    );
+    expect(screen.getByTestId('users-mobile-card-list')).toBeTruthy();
+    expect(screen.queryByRole('table')).toBeNull();
+    expect((screen.getByRole('button', { name: '编辑 admin' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole('button', { name: '停用 admin' })).toBeNull();
+    const disableViewerBtn = screen.getByRole('button', { name: '停用 viewer-reader' });
+    expect(disableViewerBtn.className).toContain('min-h-[40px]');
+    fireEvent.click(disableViewerBtn);
+    expect(onToggle).toHaveBeenCalledWith(viewerUser, 'disabled');
+  });
+});
+

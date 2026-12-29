@@ -17,8 +17,8 @@ export const ago = (iso: string) => {
   return `${Math.floor(d / 30)}mo`;
 };
 
-export const severityOf = (a: Asset): 'critical' | 'major' | 'warning' | 'healthy' => {
-  const onlineStatus = a.online_status || (a.status === 'active' ? 'online' : a.status === 'inactive' ? 'offline' : 'pending');
+export const severityOf = (a: Asset): 'critical' | 'major' | 'warning' | 'healthy' | 'unknown' => {
+  const onlineStatus = a.online_status || 'pending';
   // 1. Critical (严重故障/离线/已退役)
   if (onlineStatus === 'offline' || a.status === 'inactive' || a.status === 'decommissioned' || a.lifecycle_status === 'decommissioned') {
     return 'critical';
@@ -40,6 +40,6 @@ export const severityOf = (a: Asset): 'critical' | 'major' | 'warning' | 'health
     return 'warning';
   }
   // 4. Healthy (正常运行)
-  return 'healthy';
+  return onlineStatus === 'online' ? 'healthy' : 'unknown';
 };
 

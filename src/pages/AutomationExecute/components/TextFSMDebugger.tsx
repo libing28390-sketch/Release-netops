@@ -2,10 +2,13 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useEscapeClose } from '../../../hooks/useEscapeClose';
 import { useFocusTrap } from '../../../hooks/useFocusTrap';
 import { TableExportMenu } from '../../../components/ui/TableExportMenu';
+import { useIsMobile } from '../../../hooks/useIsMobile';
 
 interface TextFSMDebuggerProps { isOpen: boolean; onClose: () => void; platform: string; command: string; sampleOutput: string; actionCode?: string; onSaveSuccess: () => void;}
 
 export const TextFSMDebugger: React.FC<TextFSMDebuggerProps> = ({isOpen, onClose, platform, command, sampleOutput, actionCode, onSaveSuccess,}) => {
+  const isMobile = useIsMobile();
+  const [mobileTab, setMobileTab] = useState<'raw' | 'template' | 'result'>('template');
   const dialogRef = useRef<HTMLDivElement>(null);
   useEscapeClose(isOpen, onClose);
   useFocusTrap(dialogRef, isOpen);
@@ -41,6 +44,7 @@ export const TextFSMDebugger: React.FC<TextFSMDebuggerProps> = ({isOpen, onClose
         saveTimerRef.current = null;
       }
       setConflictInfo(null);
+      setMobileTab('template');
       setSampleText(sampleOutput || '');
       setRecords([]);
       setFields([]);
@@ -217,140 +221,194 @@ export const TextFSMDebugger: React.FC<TextFSMDebuggerProps> = ({isOpen, onClose
     }
   };
   if (!isOpen) return null;
+  const mobileTabs: Array<{ id: 'raw' | 'template' | 'result'; label: string }> = [
+    { id: 'raw', label: '原始输出' },
+    { id: 'template', label: '模板' },
+    { id: 'result', label: records.length > 0 ? `解析结果 (${records.length})` : '解析结果' },
+  ];
+  const renderTemplateEditor = (compact: boolean) => (
+    <>
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+        <span className="text-sm font-semibold text-white/80">TextFSM 规则文件</span>
+        <button
+          type="button"
+          onClick={() => handleAutoGenerate(sampleText)}
+          disabled={loading || !sampleText}
+          className="text-xs text-indigo-400 hover:text-indigo-300 disabled:opacity-50"
+        >
+          {loading ? '分析中...' : '💡 重新自动生成规则'}
+        </button>
+      </div>
+      <textarea
+        value={templateContent}
+        onChange={(e) => setTemplateContent(e.target.value)}
+        placeholder="# Enter TextFSM rules here"
+        className={`${compact ? 'flex-1 min-h-[260px]' : 'h-64'} w-full rounded-xl border border-white/10 bg-black/40 p-3 sm:p-4 font-mono text-xs text-indigo-200 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500`}
+      />
+    </>
+  );
+  const renderRawOutputEditor = () => (
+    <>
+      <span className={`text-sm font-semibold text-white/80 mb-2 ${isMobile ? '' : 'mt-5'}`}>命令回显样本 (Raw Output)</span>
+      <textarea
+        value={sampleText}
+        onChange={(e) => setSampleText(e.target.value)}
+        placeholder="Paste device response here"
+        className="flex-1 min-h-[200px] w-full rounded-xl border border-white/10 bg-black/40 p-3 sm:p-4 font-mono text-xs text-white/70 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500"
+      />
+    </>
+  );
+  const renderParsedResults = () => (
+    <>
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+        <span className="text-sm font-semibold text-white/80">解析预览结果</span>
+        <div className="space-x-2">
+          <button
+            type="button"
+            onClick={handleTestParse}
+            disabled={testing}
+            className="rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-semibold hover:bg-indigo-500 disabled:opacity-50"
+          >
+            {testing ? '测试中...' : '⚡ 运行测试解析'}
+          </button>
+        </div>
+      </div>
+      {/* Status alerts */}
+      {statusMsg.text && (
+        <div
+          role={statusMsg.type === 'success' ? 'status' : 'alert'}
+          aria-live={statusMsg.type === 'success' ? 'polite' : 'assertive'}
+          className={`mb-4 rounded-xl border p-3.5 text-xs ${
+            statusMsg.type === 'success'
+              ? 'border-emerald-500/20 bg-emerald-500/5 text-emerald-400'
+              : 'border-rose-500/20 bg-rose-500/5 text-rose-400'
+          }`}
+        >
+          {statusMsg.text}
+        </div>
+      )}
+      {records.length > 0 ? (
+        <div className="flex flex-col flex-1 overflow-hidden">
+          {/* Column checkboxes */}
+          <div className="mb-4 bg-white/5 p-3 rounded-xl border border-white/5">
+            <div className="text-[10px] text-white/40 font-mono mb-2 uppercase tracking-wider">选择输出列</div>
+            <div className="flex flex-wrap gap-2">
+              {fields.map((f) => (
+                <label key={f} className="flex items-center space-x-1.5 bg-black/30 px-2 py-1 rounded text-xs cursor-pointer hover:bg-black/50 select-none">
+                  <input
+                    type="checkbox"
+                    checked={selectedFields.includes(f)}
+                    onChange={(e) => {
+                      if (e.target.checked) {
+                        setSelectedFields([...selectedFields, f]);
+                      } else {
+                        setSelectedFields(selectedFields.filter((item) => item !== f));
+                      }
+                    }}
+                    className="rounded border-white/20 text-indigo-600 focus:ring-0 focus:ring-offset-0 bg-transparent"
+                  />
+                  <span className="font-mono text-white/80">{f}</span>
+                </label>
+              ))}
+            </div>
+          </div>
+          {/* Table preview */}
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-white/10 bg-black/20">
+            <div className="flex justify-end border-b border-white/10 px-2 py-1.5">
+              <TableExportMenu tableRef={previewTableRef} filename="textfsm-debug-results" language="zh" disabled={records.length === 0 || selectedFields.length === 0} />
+            </div>
+            <div className="min-h-0 flex-1 overflow-auto">
+              <table ref={previewTableRef} className="nx-terminal-table min-w-full text-left text-xs text-white/80 border-collapse">
+                <thead>
+                  <tr className="bg-white/5 border-b border-white/10">
+                    {selectedFields.map((f) => ( <th key={f} className="px-3 py-2 font-semibold font-mono text-indigo-400 border-r border-white/10">{f}</th> ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {records.map((rec, idx) => (
+                    <tr key={idx} className="border-b border-white/5 hover:bg-white/5">
+                      {selectedFields.map((f) => ( <td key={f} className="px-3 py-1.5 font-mono border-r border-white/5">{String(rec[f] ?? '')}</td> ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div className="flex flex-1 flex-col items-center justify-center border border-dashed border-white/10 rounded-xl p-8 bg-black/10 text-center">
+          <span className="text-3xl mb-2">📥</span>
+          <span className="text-xs text-white/40">暂无测试解析数据，请先配置规则并点击“运行测试解析”</span>
+        </div>
+      )}
+    </>
+  );
   return (
     <div className="fixed inset-0 z-[90] flex items-center justify-end bg-black/60 backdrop-blur-sm transition-all duration-300">
-      <div ref={dialogRef} className="flex h-full w-[1000px] flex-col border-l border-white/10 bg-[#071324] text-white shadow-2xl" role="dialog" aria-modal="true" aria-labelledby="textfsm-debugger-title" tabIndex={-1}>
+      <div ref={dialogRef} className="flex h-[100dvh] w-full max-w-[1000px] flex-col border-l border-white/10 bg-[#071324] text-white shadow-2xl" role="dialog" aria-modal="true" aria-labelledby="textfsm-debugger-title" tabIndex={-1}>
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-white/10 px-6 py-4">
-          <div>
-            <h3 id="textfsm-debugger-title" className="text-lg font-bold text-indigo-400">🧩 自定义命令 TextFSM 解析调试器</h3>
-            <p className="text-xs text-white/50 mt-0.5">
+        <div className="flex items-start sm:items-center justify-between gap-2 border-b border-white/10 px-4 sm:px-6 pt-[calc(0.75rem+var(--safe-top))] pb-3 sm:py-4">
+          <div className="min-w-0 flex-1">
+            <h3 id="textfsm-debugger-title" className="text-base sm:text-lg font-bold text-indigo-400">🧩 自定义命令 TextFSM 解析调试器</h3>
+            <p className="text-xs text-white/50 mt-0.5 break-words">
               平台: <code className="bg-white/5 px-1.5 py-0.5 rounded text-white/80">{platform}</code> |
-              命令: <code className="bg-white/5 px-1.5 py-0.5 rounded text-white/80 ml-2">{command}</code>
+              命令: <code className="bg-white/5 px-1.5 py-0.5 rounded text-white/80 ml-1 sm:ml-2 break-all">{command}</code>
             </p>
           </div>
-          <button type="button" onClick={onClose} aria-label="关闭 TextFSM 解析调试器" className="rounded-lg p-2 text-white/60 hover:bg-white/5 hover:text-white" > ✕ </button>
+          <button type="button" onClick={onClose} aria-label="关闭 TextFSM 解析调试器" className="flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center rounded-lg p-2 text-white/60 hover:bg-white/5 hover:text-white" > ✕ </button>
         </div>
-        {/* Content Body */}
-        <div className="flex flex-1 overflow-hidden">
-          {/* Left Panel: Editor & Output */}
-          <div className="flex w-1/2 flex-col border-r border-white/10 p-5 overflow-y-auto">
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-sm font-semibold text-white/80">TextFSM 规则文件</span>
-              <button
-                onClick={() => handleAutoGenerate(sampleText)}
-                disabled={loading || !sampleText}
-                className="text-xs text-indigo-400 hover:text-indigo-300 disabled:opacity-50"
-              >
-                {loading ? '分析中...' : '💡 重新自动生成规则'}
-              </button>
-            </div>
-            <textarea
-              value={templateContent}
-              onChange={(e) => setTemplateContent(e.target.value)}
-              placeholder="# Enter TextFSM rules here"
-              className="h-64 w-full rounded-xl border border-white/10 bg-black/40 p-4 font-mono text-xs text-indigo-200 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500"
-            />
-            <span className="text-sm font-semibold text-white/80 mt-5 mb-2">命令回显样本 (Raw Output)</span>
-            <textarea
-              value={sampleText}
-              onChange={(e) => setSampleText(e.target.value)}
-              placeholder="Paste device response here"
-              className="flex-1 min-h-[200px] w-full rounded-xl border border-white/10 bg-black/40 p-4 font-mono text-xs text-white/70 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500"
-            />
-          </div>
-          {/* Right Panel: Parsed Results */}
-          <div className="flex w-1/2 flex-col p-5 overflow-y-auto">
-            <div className="flex items-center justify-between mb-4">
-              <span className="text-sm font-semibold text-white/80">解析预览结果</span>
-              <div className="space-x-2">
+        {/* Mobile 3-tab switcher */}
+        {isMobile && (
+          <div role="tablist" aria-label="TextFSM 调试器视图" className="flex shrink-0 border-b border-white/10 bg-black/20 px-3 pt-2 gap-1">
+            {mobileTabs.map((tab) => {
+              const active = mobileTab === tab.id;
+              return (
                 <button
-                  onClick={handleTestParse}
-                  disabled={testing}
-                  className="rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-semibold hover:bg-indigo-500 disabled:opacity-50"
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setMobileTab(tab.id)}
+                  className={`flex-1 rounded-t-lg px-2 py-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                    active
+                      ? 'bg-[#0d1d35] text-indigo-300 border-t border-x border-indigo-400/40'
+                      : 'text-white/55 hover:text-white/80'
+                  }`}
                 >
-                  {testing ? '测试中...' : '⚡ 运行测试解析'}
+                  {tab.label}
                 </button>
-              </div>
-            </div>
-            {/* Status alerts */}
-            {statusMsg.text && (
-              <div
-                role={statusMsg.type === 'success' ? 'status' : 'alert'}
-                aria-live={statusMsg.type === 'success' ? 'polite' : 'assertive'}
-                className={`mb-4 rounded-xl border p-3.5 text-xs ${
-                  statusMsg.type === 'success'
-                    ? 'border-emerald-500/20 bg-emerald-500/5 text-emerald-400'
-                    : 'border-rose-500/20 bg-rose-500/5 text-rose-400'
-                }`}
-              >
-                {statusMsg.text}
-              </div>
-            )}
-            {records.length > 0 ? (
-              <div className="flex flex-col flex-1 overflow-hidden">
-                {/* Column checkboxes */}
-                <div className="mb-4 bg-white/5 p-3 rounded-xl border border-white/5">
-                  <div className="text-[10px] text-white/40 font-mono mb-2 uppercase tracking-wider">选择输出列</div>
-                  <div className="flex flex-wrap gap-2">
-                    {fields.map((f) => (
-                      <label key={f} className="flex items-center space-x-1.5 bg-black/30 px-2 py-1 rounded text-xs cursor-pointer hover:bg-black/50 select-none">
-                        <input
-                          type="checkbox"
-                          checked={selectedFields.includes(f)}
-                          onChange={(e) => {
-                            if (e.target.checked) {
-                              setSelectedFields([...selectedFields, f]);
-                            } else {
-                              setSelectedFields(selectedFields.filter((item) => item !== f));
-                            }
-                          }}
-                          className="rounded border-white/20 text-indigo-600 focus:ring-0 focus:ring-offset-0 bg-transparent"
-                        />
-                        <span className="font-mono text-white/80">{f}</span>
-                      </label>
-                    ))}
-                  </div>
-                </div>
-                {/* Table preview */}
-                <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-white/10 bg-black/20">
-                  <div className="flex justify-end border-b border-white/10 px-2 py-1.5">
-                    <TableExportMenu tableRef={previewTableRef} filename="textfsm-debug-results" language="zh" disabled={records.length === 0 || selectedFields.length === 0} />
-                  </div>
-                  <div className="min-h-0 flex-1 overflow-auto">
-                  <table ref={previewTableRef} className="nx-terminal-table min-w-full text-left text-xs text-white/80 border-collapse">
-                    <thead>
-                      <tr className="bg-white/5 border-b border-white/10">
-                        {selectedFields.map((f) => ( <th key={f} className="px-3 py-2 font-semibold font-mono text-indigo-400 border-r border-white/10">{f}</th> ))}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {records.map((rec, idx) => (
-                        <tr key={idx} className="border-b border-white/5 hover:bg-white/5">
-                          {selectedFields.map((f) => ( <td key={f} className="px-3 py-1.5 font-mono border-r border-white/5">{String(rec[f] ?? '')}</td> ))}
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                  </div>
-                </div>
-              </div>
-            ) : (
-              <div className="flex flex-1 flex-col items-center justify-center border border-dashed border-white/10 rounded-xl p-8 bg-black/10">
-                <span className="text-3xl mb-2">📥</span>
-                <span className="text-xs text-white/40">暂无测试解析数据，请先配置规则并点击“运行测试解析”</span>
-              </div>
-            )}
+              );
+            })}
           </div>
-        </div>
+        )}
+        {/* Content Body */}
+        {isMobile ? (
+          <div className="flex flex-1 min-h-0 flex-col p-4 overflow-y-auto">
+            {mobileTab === 'raw' && <div role="tabpanel" className="flex flex-1 min-h-0 flex-col">{renderRawOutputEditor()}</div>}
+            {mobileTab === 'template' && <div role="tabpanel" className="flex flex-1 min-h-0 flex-col">{renderTemplateEditor(true)}</div>}
+            {mobileTab === 'result' && <div role="tabpanel" className="flex flex-1 min-h-0 flex-col">{renderParsedResults()}</div>}
+          </div>
+        ) : (
+          <div className="flex flex-1 overflow-hidden">
+            {/* Left Panel: Editor & Output */}
+            <div className="flex w-1/2 flex-col border-r border-white/10 p-5 overflow-y-auto">
+              {renderTemplateEditor(false)}
+              {renderRawOutputEditor()}
+            </div>
+            {/* Right Panel: Parsed Results */}
+            <div className="flex w-1/2 flex-col p-5 overflow-y-auto">
+              {renderParsedResults()}
+            </div>
+          </div>
+        )}
         {/* Footer Actions */}
-        <div className="flex items-center justify-end space-x-3 border-t border-white/10 px-6 py-4 bg-black/20">
-          <button type="button" onClick={onClose} className="rounded-xl border border-white/15 px-5 py-2 text-xs font-semibold hover:bg-white/5" > 取消 </button>
+        <div className="flex flex-wrap items-center justify-end gap-2 sm:gap-3 border-t border-white/10 px-4 sm:px-6 pt-3 pb-[calc(0.75rem+var(--safe-bottom))] sm:py-4 bg-black/20">
+          <button type="button" onClick={onClose} className="rounded-xl border border-white/15 px-4 sm:px-5 py-2 text-xs font-semibold hover:bg-white/5" > 取消 </button>
           <button
             type="button"
             onClick={handleSaveTemplate}
             disabled={saving || !templateContent}
-            className="rounded-xl bg-indigo-600 px-6 py-2 text-xs font-bold hover:bg-indigo-500 disabled:opacity-50"
+            className="rounded-xl bg-indigo-600 px-4 sm:px-6 py-2 text-xs font-bold hover:bg-indigo-500 disabled:opacity-50"
           >
             {saving ? '保存中...' : (conflictInfo ? '💾 覆盖更新现有模板' : '💾 保存并应用该解析模板')}
           </button>

@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowRight, Ban, ChevronDown, GitBranch, Pencil, Plus, RefreshCw, Search, X } from 'lucide-react';
 import PageHero from '../../components/PageHero';
 import { ActionButton, ActionIconButton, ActionIconGroup } from '../../components/ui/ActionIconButton';
+import { MobileCard, MobileCardField, MobileCardList } from '../../components/ui/MobileCardList';
+import { useIsMobile } from '../../hooks/useIsMobile';
 import { apiRequest, ApiError } from '../../api/http';
 import {
   createRoutingContextMapping,
@@ -132,6 +134,7 @@ const formatTimestamp = (value: string | null, zh: boolean): string => {
 };
 
 const DeviceRoutingContextTab: React.FC<DeviceRoutingContextTabProps> = ({ language, currentUserRole }) => {
+  const isMobile = useIsMobile();
   const zh = language === 'zh';
   const normalizedRole = (currentUserRole || '').trim().toLowerCase();
   const canWrite = !currentUserRole || normalizedRole === 'administrator' || normalizedRole === 'admin' || normalizedRole === 'operator';
@@ -681,8 +684,83 @@ const DeviceRoutingContextTab: React.FC<DeviceRoutingContextTabProps> = ({ langu
                 </span>
               </div>
             </div>
-            <div className="overflow-x-auto">
-              <table className="nx-data-table min-w-[860px] text-left">
+            {isMobile ? (
+              <div className="p-2.5">
+                <MobileCardList>
+                  {visibleCandidates.map((candidate) => {
+                    const key = candidateRowKey(candidate);
+                    const matchingSpaces = candidate.context_type === 'unknown' ? [] : (addressSpacesByKind[candidate.context_type] || []);
+                    const suggestedSpace = suggestedCandidateSpace(candidate);
+                    const selectedSpace = candidateSpaceSelection[key] ?? suggestedSpace;
+                    const isConfirming = confirmingCandidateKey === key;
+                    const title = candidate.context_type === 'global'
+                      ? (zh ? '默认全局路由表 (Global)' : 'Default Routing Table (Global)')
+                      : candidate.context_type === 'vrf'
+                        ? (candidate.local_context_name || candidate.local_context_key)
+                        : (zh ? '未识别 VRF 上下文' : 'Unidentified VRF Context');
+                    return (
+                      <MobileCard
+                        key={key}
+                        title={title}
+                        subtitle={candidate.local_context_key && candidate.local_context_key !== '--' && candidate.context_type === 'vrf' ? <span className="font-mono">{candidate.local_context_key}</span> : undefined}
+                        badge={
+                          <span className={`inline-flex rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
+                            candidate.context_type === 'vrf' ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-300'
+                              : candidate.context_type === 'global' ? 'bg-cyan-50 text-cyan-700 dark:bg-cyan-950/50 dark:text-cyan-300'
+                              : 'bg-slate-100 text-slate-500 dark:bg-zinc-800 dark:text-zinc-400'
+                          }`}>
+                            {candidate.context_type === 'vrf' ? 'VRF' : candidate.context_type === 'global' ? 'Global' : (zh ? '未知' : 'Unknown')}
+                          </span>
+                        }
+                        actions={candidate.mapping_status === 'pending' && candidate.can_confirm ? (
+                          canWrite ? (
+                            <div className="flex w-full flex-col gap-2 sm:flex-row">
+                              <select
+                                aria-label={`${zh ? '目标地址空间' : 'Target address space'} ${candidate.local_context_key}`}
+                                value={selectedSpace}
+                                onChange={(event) => setCandidateSpaceSelection((prev) => ({ ...prev, [key]: event.target.value }))}
+                                disabled={isConfirming || effectiveWriteBlocked}
+                                className="h-9 w-full rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 px-2 text-xs text-slate-700 dark:text-zinc-200"
+                              >
+                                <option value="">{zh ? '选择目标地址空间…' : 'Select address space…'}</option>
+                                {matchingSpaces.map((space) => (
+                                  <option key={space.id} value={space.id}>
+                                    {addressSpaceLabel(space, zh)}{space.id === suggestedSpace ? (zh ? '（同名建议）' : ' (name match)') : ''}
+                                  </option>
+                                ))}
+                              </select>
+                              <button
+                                type="button"
+                                disabled={!selectedSpace || isConfirming || effectiveWriteBlocked}
+                                onClick={() => void handleConfirmCandidate(candidate)}
+                                className="h-9 shrink-0 rounded-lg bg-cyan-600 px-3 text-xs font-semibold text-white hover:bg-cyan-700 disabled:opacity-50"
+                              >
+                                {isConfirming ? (zh ? '确认中…' : 'Confirming…') : (zh ? '确认归属' : 'Confirm')}
+                              </button>
+                            </div>
+                          ) : <span className="text-[11px] text-slate-400">{zh ? '只读' : 'Read-only'}</span>
+                        ) : undefined}
+                      >
+                        <MobileCardField label={zh ? '采集方式' : 'Source'} value={`${candidate.context_source.toUpperCase()} · ${candidate.sources.map((src) => formatSourceDomain(src, zh)).join(' · ')}`} />
+                        <MobileCardField label={zh ? '条目 / 最近采集' : 'Samples'} value={`${candidate.observation_count}${zh ? ' 条' : ''} · ${formatTimestamp(candidate.last_observed_at, zh)}`} />
+                        <MobileCardField
+                          label={zh ? '归属状态' : 'Status'}
+                          value={candidate.mapping_status === 'mapped'
+                            ? (zh ? `已归属 · ${candidate.address_space_name || candidate.address_space_id}` : `Mapped · ${candidate.address_space_name || candidate.address_space_id}`)
+                            : candidate.mapping_status === 'disabled'
+                              ? (zh ? '已停用' : 'Disabled')
+                              : candidate.mapping_status === 'unknown_context'
+                                ? (zh ? '缺少可靠上下文' : 'Unreliable context')
+                                : (zh ? '待确认归属' : 'Pending confirmation')}
+                        />
+                      </MobileCard>
+                    );
+                  })}
+                </MobileCardList>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="nx-data-table min-w-[860px] text-left">
                 <thead>
                   <tr className="border-b border-slate-100 dark:border-zinc-800 bg-slate-50/50 dark:bg-zinc-800/30 text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-zinc-400">
                     <th className="px-5 py-2.5">{zh ? '设备路由表 / VRF' : 'Routing Table / VRF'}</th>
@@ -799,6 +877,7 @@ const DeviceRoutingContextTab: React.FC<DeviceRoutingContextTabProps> = ({ langu
                 </tbody>
               </table>
             </div>
+            )}
           </section>
         )}
         {bulkMappingNotice && (
@@ -832,6 +911,40 @@ const DeviceRoutingContextTab: React.FC<DeviceRoutingContextTabProps> = ({ langu
                 <p className="max-w-xl text-xs text-slate-400 dark:text-zinc-500">
                   {zh ? '只有人工明确登记的 VRF 或 Global 上下文会出现在这里。' : 'Only explicitly registered VRF or Global contexts appear here.'}
                 </p>
+              </div>
+            ) : isMobile ? (
+              <div className="p-2.5">
+                <MobileCardList>
+                  {mappings.map((mapping) => {
+                    const subKey = formatMappingContextSub(mapping, zh);
+                    return (
+                      <MobileCard
+                        key={mapping.id}
+                        title={formatMappingContextTitle(mapping, zh)}
+                        subtitle={subKey ? <span className="font-mono break-all">{subKey}</span> : undefined}
+                        badge={
+                          <span className={`inline-flex rounded-full border px-2 py-0.5 text-[10px] font-bold ${mapping.status === 'active'
+                            ? 'border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
+                            : 'border-slate-200 dark:border-zinc-700 bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-400'}`}>
+                            {mapping.status === 'active' ? (zh ? '启用' : 'Active') : (zh ? '已停用' : 'Disabled')}
+                          </span>
+                        }
+                        actions={!effectiveWriteBlocked ? (
+                          <ActionIconGroup label={zh ? '上下文映射操作' : 'Context mapping actions'}>
+                            <ActionIconButton icon={Pencil} label={zh ? '编辑' : 'Edit'} onClick={() => openEditForm(mapping)} />
+                            {mapping.status === 'active' && (
+                              <ActionIconButton icon={Ban} label={zh ? '停用' : 'Disable'} variant="danger" onClick={() => setConfirmDisable(mapping)} />
+                            )}
+                          </ActionIconGroup>
+                        ) : undefined}
+                      >
+                        <MobileCardField label={zh ? '目标地址空间' : 'Address Space'} value={mapping.address_space_name || mapping.address_space_id} />
+                        <MobileCardField label={zh ? '类型 / 协议' : 'Type / Protocol'} value={`${mapping.context_type === 'vrf' ? 'VRF' : (zh ? '全局' : 'Global')} · ${mapping.context_source.toUpperCase()}`} />
+                        <MobileCardField label={zh ? '最近核验' : 'Last Verified'} value={formatTimestamp(mapping.last_verified_at, zh)} />
+                      </MobileCard>
+                    );
+                  })}
+                </MobileCardList>
               </div>
             ) : (
               <table className="nx-data-table min-w-[820px] text-left">
@@ -919,7 +1032,7 @@ const DeviceRoutingContextTab: React.FC<DeviceRoutingContextTabProps> = ({ langu
             aria-modal="true"
             aria-labelledby="routing-context-form-title"
             onSubmit={(event) => void handleSave(event)}
-            className="max-h-[min(90vh,760px)] w-full max-w-2xl overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl sm:p-6"
+            className="max-h-[92dvh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-slate-200 bg-white px-5 pt-5 pb-[calc(1.25rem+var(--safe-bottom))] shadow-2xl sm:p-6"
           >
             <div className="mb-5 flex items-start justify-between gap-4">
               <div>

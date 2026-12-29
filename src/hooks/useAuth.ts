@@ -84,6 +84,7 @@ export const useAuth = ({language, setLanguage, showToast, setShowSetupWizard, s
     setShowNotifications(false);
     setIsAuthenticated(false);
     setAuthChecking(false);
+    setRestoringSnapshot(false);
   }, [setShowUserMenu, setShowNotifications]);
   const fetchWithTimeout = useCallback(async (url: string, options: RequestInit = {}, timeoutMs = 12000) => {
     const controller = new AbortController();
@@ -113,7 +114,8 @@ export const useAuth = ({language, setLanguage, showToast, setShowSetupWizard, s
       // Setup status must not delay an otherwise valid session.
     });
   }, [fetchWithTimeout, setShowSetupWizard]);
-  const initialSnapshot = readSessionSnapshot();
+  const [initialSnapshot] = useState(readSessionSnapshot);
+  const [restoringSnapshot, setRestoringSnapshot] = useState(Boolean(initialSnapshot));
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => Boolean(initialSnapshot));
   const [authChecking, setAuthChecking] = useState<boolean>(() => !initialSnapshot && Boolean(typeof localStorage !== 'undefined' && localStorage.getItem('netops_token')));
   const [currentUser, setCurrentUser] = useState<SessionUser>(() => initialSnapshot || { username: 'admin' });
@@ -224,6 +226,8 @@ export const useAuth = ({language, setLanguage, showToast, setShowSetupWizard, s
         }
       } catch {
         // Retain the token and any confirmed snapshot during temporary outages.
+      } finally {
+        if (isCurrent()) setRestoringSnapshot(false);
       }
       return isCurrent() && verifiedToken !== token ? retryDelays[retryIndex++] ?? pollInterval : pollInterval;
     }
@@ -421,6 +425,7 @@ export const useAuth = ({language, setLanguage, showToast, setShowSetupWizard, s
     isAuthenticated,
     setIsAuthenticated,
     authChecking,
+    restoringSnapshot,
     currentUser,
     setCurrentUser,
     isAuthenticating,

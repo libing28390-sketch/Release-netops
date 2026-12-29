@@ -149,10 +149,10 @@ export const ExportTableModal: React.FC<ExportTableModalProps> = ({isOpen, onClo
     }
   };
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200">
-      <div className="relative flex flex-col w-full max-w-3xl max-h-[90vh] overflow-hidden rounded-3xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-2xl">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200">
+      <div className="relative flex flex-col w-full max-w-3xl max-h-[92dvh] overflow-hidden rounded-2xl sm:rounded-3xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-2xl">
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-slate-200/80 dark:border-zinc-800/80 px-6 py-4.5 bg-slate-50/70 dark:bg-zinc-900/70">
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-200/80 dark:border-zinc-800/80 px-4 sm:px-6 py-3.5 sm:py-4.5 bg-slate-50/70 dark:bg-zinc-900/70">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-cyan-600 text-white shadow-md shadow-cyan-600/20"> <FileSpreadsheet size={20} /> </div>
             <div>
@@ -186,7 +186,7 @@ export const ExportTableModal: React.FC<ExportTableModalProps> = ({isOpen, onClo
           </div>
         )}
         {/* Content Body */}
-        <div className="flex-1 overflow-y-auto p-6 space-y-4">
+        <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 space-y-4">
           <div className="text-xs font-semibold text-slate-500 dark:text-zinc-400 uppercase tracking-wider">
             {zh ? 'Nexora 官方权威报表生成（推荐）' : 'Official Authoritative Reports (Recommended)'}
           </div>
@@ -216,7 +216,7 @@ export const ExportTableModal: React.FC<ExportTableModalProps> = ({isOpen, onClo
                         <p className="mt-1 text-xs text-slate-500 dark:text-zinc-400 leading-relaxed"> {zh ? preset.descZh : preset.descEn} </p>
                       </div>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
                       <button
                         type="button"
                         onClick={() => void handleDownload(preset, 'xlsx')}
@@ -300,7 +300,7 @@ export const ExportTableModal: React.FC<ExportTableModalProps> = ({isOpen, onClo
           </div>
         </div>
         {/* Footer */}
-        <div className="flex items-center justify-end border-t border-slate-200/80 dark:border-zinc-800/80 px-6 py-3.5 bg-slate-50/70 dark:bg-zinc-900/70">
+        <div className="flex shrink-0 items-center justify-end border-t border-slate-200/80 dark:border-zinc-800/80 px-4 sm:px-6 py-3.5 bg-slate-50/70 dark:bg-zinc-900/70">
           <button
             type="button"
             onClick={onClose}

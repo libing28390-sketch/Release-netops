@@ -18,7 +18,7 @@ describe('Batch 2 frontend performance hooks', () => {
       build_date: '2026-11-20',
       project_name: 'Nexora',
       system_name: 'Nexora',
-      license: { valid: true, customer_id: 'c1', edition: 'Enterprise', expiration_date: '2099-01-01', current_version: '2.0.0' },
+      license: { valid: true, modules: ['cmdb'], customer_id: 'c1', edition: 'Enterprise', expiration_date: '2099-01-01', current_version: '2.0.0' },
     }));
     vi.stubGlobal('fetch', fetchMock);
     const Consumer = ({ label }: { label: string }) => { const { edition } = useSystem(); return <span data-testid={label}>{edition}</span>; };

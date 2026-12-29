@@ -12,6 +12,8 @@ import { fetchAllPaginatedItems } from '../utils/pagination';
 import { buildAuditExportData, formatAuditSourceIp, getAuditExportHeaders } from './auditTableExport';
 
 import { TableActionCell, TableActionHeader } from '../components/ui/TableActionColumn';
+import { MobileCard, MobileCardField, MobileCardList } from '../components/ui/MobileCardList';
+import { useIsMobile } from '../hooks/useIsMobile';
 
 interface AuditTabProps {
   auditRows: AuditEvent[];
@@ -44,6 +46,7 @@ const AuditTab: React.FC<AuditTabProps> = ({
   openAuditEventDetail, language, t,
 }) => {
   const zh = language === 'zh';
+  const isMobile = useIsMobile();
   const exportHeaders = getAuditExportHeaders(language);
   const hasActiveFilters = [auditCategoryFilter, auditSeverityFilter, auditStatusFilter, auditTimeFilter].some(value => value !== 'all');
   const resetFilters = () => { setAuditCategoryFilter('all'); setAuditSeverityFilter('all'); setAuditStatusFilter('all'); setAuditTimeFilter('all'); setAuditPage(1); };
@@ -120,15 +123,15 @@ const AuditTab: React.FC<AuditTabProps> = ({
   return (
     <div className="flex flex-col h-full overflow-hidden">
       <PageHero icon={ClipboardList} title={t('auditLogsTitle')} subtitle={t('fullHistory')} />
-      <div className="flex-1 overflow-auto px-6 py-5 space-y-6">
+      <div className="flex-1 overflow-auto px-3 py-4 sm:px-6 sm:py-5 space-y-6">
       <div className="overflow-hidden rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface)] shadow-sm">
-        <div className="border-b border-[var(--ui-border)] bg-[var(--ui-surface-muted)] p-4">
+        <div className="border-b border-[var(--ui-border)] bg-[var(--ui-surface-muted)] p-3.5 sm:p-4">
           <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
             <div>
               <h2 className="text-sm font-semibold text-[var(--ui-fg)]">{zh ? '筛选审计记录' : 'Filter audit events'}</h2>
               <p className="mt-0.5 text-xs text-[var(--ui-fg-muted)]">{zh ? '组合条件查看相关操作；更改后会返回第一页。' : 'Combine criteria to narrow the audit trail; changes return to page one.'}</p>
             </div>
-            <ActionButton icon={RotateCcw} onClick={resetFilters} disabled={!hasActiveFilters}> {zh ? '重置筛选' : 'Reset filters'} </ActionButton>
+            <ActionButton icon={RotateCcw} onClick={resetFilters} disabled={!hasActiveFilters} className="max-md:min-h-[40px]"> {zh ? '重置筛选' : 'Reset filters'} </ActionButton>
           </div>
           <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
             <SelectField
@@ -191,6 +194,41 @@ const AuditTab: React.FC<AuditTabProps> = ({
             />
           </div>
         </div>
+        {isMobile ? (
+          <div className="p-3" data-testid="audit-mobile-card-list">
+            {auditLoading && auditRows.length === 0 ? (
+              <p className="py-8 text-center text-sm text-[var(--ui-fg-muted)]">{zh ? '正在加载审计日志...' : 'Loading audit logs...'}</p>
+            ) : auditRows.length === 0 ? (
+              <p className="py-8 text-center text-sm text-[var(--ui-fg-muted)]">{zh ? '当前筛选条件下没有审计日志。' : 'No audit logs found for current filters.'}</p>
+            ) : (
+              <MobileCardList>
+                {auditRows.map((event) => (
+                  <MobileCard
+                    key={event.id}
+                    title={fmtSummary(event.summary)}
+                    subtitle={`${event.actor_username || 'system'} · ${new Date(event.created_at).toLocaleString()}`}
+                    badge={(
+                      <div className="flex flex-col items-end gap-1">
+                        <span className={`inline-flex w-fit px-2 py-0.5 rounded text-[10px] font-bold uppercase ${auditStatusBadgeClass(event.status)}`}>{fmtStatus(event.status)}</span>
+                        <span className={`inline-flex w-fit px-2 py-0.5 rounded text-[10px] font-bold uppercase ${severityBadgeClass(event.severity)}`}>{fmtSeverity(event.severity)}</span>
+                      </div>
+                    )}
+                    actions={(
+                      <ActionButton icon={Eye} variant="accent" onClick={() => openAuditEventDetail(event)} className="min-h-[40px]">
+                        {zh ? '查看详情' : 'View details'}
+                      </ActionButton>
+                    )}
+                  >
+                    <MobileCardField label={zh ? '事件类型' : 'Event type'} value={<span className="font-mono break-all">{fmtEventType(event.event_type)}</span>} />
+                    <MobileCardField label={zh ? '分类' : 'Category'} value={fmtCategory(event.category)} />
+                    <MobileCardField label={zh ? '目标' : 'Target'} value={event.target_name || (zh ? '未知' : 'Unknown')} />
+                    <MobileCardField label={zh ? '来源 IP' : 'Source IP'} value={<span className="font-mono break-all">{formatAuditSourceIp(event, language)}</span>} />
+                  </MobileCard>
+                ))}
+              </MobileCardList>
+            )}
+          </div>
+        ) : (
         <div className="overflow-x-auto">
         <DataTable unstyled exportConfig={{ filename: 'audit-events', language: zh ? 'zh' : 'en', disabled: auditLoading || auditRows.length === 0, exportData: exportAllAuditEvents }} className="nx-data-table text-left">
           <thead>
@@ -229,6 +267,7 @@ const AuditTab: React.FC<AuditTabProps> = ({
           </tbody>
         </DataTable>
         </div>
+        )}
         <Pagination
           currentPage={auditPage}
           totalItems={auditTotal}

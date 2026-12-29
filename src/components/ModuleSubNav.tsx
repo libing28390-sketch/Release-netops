@@ -61,6 +61,7 @@ import {
   UserCheck,
   Users,
   Wrench,
+  X,
   Zap,
   Bot,
   Cpu,
@@ -78,9 +79,16 @@ import {
 } from 'lucide-react';
 import { canViewNavItem, navConfig } from './AppSidebar/navConfig';
 import { useSystem } from '../hooks/useSystem';
+import { useIsMobile } from '../hooks/useIsMobile';
 import { resolveRouteModule } from '../domain/licenseModules';
 
-interface ModuleSubNavProps { language: string; userRole?: string; currentUser?: any;}
+interface ModuleSubNavProps {
+  language: string;
+  userRole?: string;
+  currentUser?: any;
+  isMobile?: boolean;
+  onClose?: () => void;
+}
 
 const LS_KEY = 'nexora_module_nav';
 const LS_WIDTH_KEY = 'nexora_module_nav_width';
@@ -103,8 +111,10 @@ const iconMap: Record<string, React.ComponentType<any>> = {
 
 const ACCENT = '#0078d4';
 
-const ModuleSubNav: React.FC<ModuleSubNavProps> = ({ language, userRole, currentUser }) => {
+const ModuleSubNav: React.FC<ModuleSubNavProps> = ({ language, userRole, currentUser, isMobile, onClose }) => {
   const { systemInfo, hasModule, isReadOnlyModule, isMinimalRecovery } = useSystem();
+  const detectedMobile = useIsMobile();
+  const mobileMode = isMobile ?? detectedMobile;
   const checkModule = (mod: string): boolean => (typeof hasModule === 'function' ? hasModule(mod) : true);
   const entitlements = typeof hasModule === 'function'
     ? { hasModule, isReadOnlyModule, isMinimalRecovery }
@@ -172,10 +182,17 @@ const ModuleSubNav: React.FC<ModuleSubNavProps> = ({ language, userRole, current
     window.addEventListener('resize', updateViewportMode);
     return () => window.removeEventListener('resize', updateViewportMode);
   }, []);
-  // The module rail must not consume the majority of a narrow embedded browser
-  // viewport. Keep the user's preference for desktop, but use the compact rail
-  // automatically when there is not enough room for a second navigation column.
-  const isCompactNav = collapsed || compactViewport;
+  useEffect(() => {
+    if (!mobileMode || !onClose) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [mobileMode, onClose]);
+  // On mobile (<768px) render a full overlay drawer instead of the 48px icon rail.
+  // For tablet/narrow desktop (768px–899px), keep the compact rail automatically.
+  const isCompactNav = mobileMode ? false : (collapsed || compactViewport);
   const checkChildActive = (child: any, path: string): boolean => {
     if (child.activeMatch) {
       const prefixes = child.activeMatch.split(',');
@@ -218,27 +235,22 @@ const ModuleSubNav: React.FC<ModuleSubNavProps> = ({ language, userRole, current
         if (!checkModule('enterprise')) return;
         const token = localStorage.getItem('netops_token');
         const headers = token ? { Authorization: `Bearer ${token}` } : undefined;
-        if (currentUser.username) {
-          const respMy = await fetch(`/api/change-orders?page=1&page_size=1&my_todo=${encodeURIComponent(currentUser.username)}`, { headers });
-          const dataMy = await respMy.json();
-          if (dataMy.success && isMounted) {
-            setTodoCounts(prev => ({ ...prev, my: dataMy.total || 0 }));
-          }
-        }
-        if (Array.isArray(currentUser.change_groups) && currentUser.change_groups.length > 0) {
-          const respGrp = await fetch(`/api/change-orders?page=1&page_size=1&group_todo=${encodeURIComponent(currentUser.change_groups.join(','))}`, { headers });
-          const dataGrp = await respGrp.json();
-          if (dataGrp.success && isMounted) {
-            setTodoCounts(prev => ({ ...prev, group: dataGrp.total || 0 }));
-          }
-        }
-        if (currentUser.id) {
+        const resp = await fetch('/api/change-orders/summary', { headers });
+        if (!resp.ok) return;
+        const payload = await resp.json();
+        if (!isMounted || !payload?.success || !payload?.data) return;
+        const data = payload.data;
+        const nextCounts = {
+          my: Number(data.my_todo_count ?? 0),
+          group: Number(data.group_todo_count ?? 0),
+          focus: data.bookmarked_count !== undefined ? Number(data.bookmarked_count || 0) : 0,
+        };
+        if (data.bookmarked_count === undefined && currentUser.id) {
           const respFoc = await fetch(`/api/change-orders?page=1&page_size=1&bookmarked=${encodeURIComponent(currentUser.id)}`, { headers });
           const dataFoc = await respFoc.json();
-          if (dataFoc.success && isMounted) {
-            setTodoCounts(prev => ({ ...prev, focus: dataFoc.total || 0 }));
-          }
+          if (dataFoc?.success) nextCounts.focus = Number(dataFoc.total || 0);
         }
+        if (isMounted) setTodoCounts(nextCounts);
       } catch (e) {
         console.error('Failed to fetch todo counts', e);
       }
@@ -247,7 +259,7 @@ const ModuleSubNav: React.FC<ModuleSubNavProps> = ({ language, userRole, current
     const handleRefresh = () => { fetchCounts(); };
     window.addEventListener('refresh-todo-badge', handleRefresh);
     return () => { isMounted = false; window.removeEventListener('refresh-todo-badge', handleRefresh); };
-  }, [currentGroup?.id, currentUser?.id, currentUser?.username, currentUser?.change_groups, pathname]);
+  }, [currentGroup?.id, currentUser?.id, currentUser?.username, currentUser?.change_groups]);
   if (!currentGroup) return null;
   const canView = (item: any) => canViewNavItem(item, userRole, currentUser, entitlements);
   const visibleChildren = currentGroup.children.filter(canView);
@@ -263,15 +275,27 @@ const ModuleSubNav: React.FC<ModuleSubNavProps> = ({ language, userRole, current
       destination.searchParams.set('prefix_id', currentPrefixId);
     }
     navigate(`${destination.pathname}${destination.search}${destination.hash}`);
+    if (mobileMode) onClose?.();
   };
   const groupLabel = zh ? currentGroup.label : (currentGroup.labelEn || currentGroup.label);
   const GroupIcon = currentGroup.icon ? iconMap[currentGroup.icon] : undefined;
-  return (
+  const asideElement = (
     <aside
-      className={`relative flex-shrink-0 flex flex-col h-full border-r select-none animate-[fadeIn_0.2s_ease-out] ${resizing ? '' : 'transition-all duration-200'}`}
-      style={{width: isCompactNav ? 48 : navWidth, background: 'var(--sidebar-bg)', borderColor: 'var(--header-border)',}}
+      role={mobileMode ? 'dialog' : undefined}
+      aria-modal={mobileMode ? true : undefined}
+      aria-label={mobileMode ? groupLabel : undefined}
+      className={
+        mobileMode
+          ? 'nx-mobile-drawer fixed inset-y-0 left-0 z-50 flex flex-col w-[min(85vw,300px)] h-[100dvh] border-r shadow-2xl select-none pt-safe animate-[fadeIn_0.2s_ease-out]'
+          : `relative flex-shrink-0 flex flex-col h-full border-r select-none animate-[fadeIn_0.2s_ease-out] ${resizing ? '' : 'transition-all duration-200'}`
+      }
+      style={
+        mobileMode
+          ? { background: 'var(--sidebar-bg)', borderColor: 'var(--header-border)' }
+          : { width: isCompactNav ? 48 : navWidth, background: 'var(--sidebar-bg)', borderColor: 'var(--header-border)' }
+      }
     >
-      {!isCompactNav && (
+      {!mobileMode && !isCompactNav && (
         <div
           role="separator"
           aria-orientation="vertical"
@@ -293,7 +317,18 @@ const ModuleSubNav: React.FC<ModuleSubNavProps> = ({ language, userRole, current
               <GroupIcon size={13} strokeWidth={1.8} />
             </span>
           )}
-          <span className="text-[13px] font-semibold truncate" style={{ color: 'var(--muted-text)' }} > {groupLabel} </span>
+          <span className="text-[13px] font-semibold truncate flex-1" style={{ color: 'var(--muted-text)' }} > {groupLabel} </span>
+          {mobileMode && (
+            <button
+              type="button"
+              onClick={() => onClose?.()}
+              aria-label={zh ? '关闭导航' : 'Close navigation'}
+              className="nx-touch-target inline-flex items-center justify-center w-11 h-11 -mr-1.5 rounded-lg transition-colors hover:bg-[var(--app-hover-bg)]"
+              style={{ color: 'var(--muted-text)' }}
+            >
+              <X size={18} />
+            </button>
+          )}
         </div>
       ) : (
         GroupIcon && (
@@ -458,22 +493,27 @@ const ModuleSubNav: React.FC<ModuleSubNavProps> = ({ language, userRole, current
           </React.Fragment>
         ))}
       </nav>
-      {/* Collapse toggle */}
-      <div className="flex-shrink-0 border-t px-2 py-2" style={{ borderColor: 'var(--header-border)' }}>
-        <button
-          onClick={toggleCollapsed}
-          className="w-full flex items-center justify-center rounded-lg p-1.5 transition-colors"
-          style={{ color: 'var(--dim-text)' }}
-          title={zh ? (isCompactNav ? '展开导航' : '收起导航') : (isCompactNav ? 'Expand' : 'Collapse')}
-          onMouseEnter={e => { e.currentTarget.style.background = 'var(--app-hover-bg)'; }}
-          onMouseLeave={e => { e.currentTarget.style.background = 'transparent'; }}
-        >
-          {isCompactNav ? <ChevronRight size={14} /> : <ChevronLeft size={14} />}
-        </button>
-      </div>
+      {/* Collapse toggle (desktop/tablet only) */}
+      {!mobileMode && (
+        <div className="flex-shrink-0 border-t px-2 py-2" style={{ borderColor: 'var(--header-border)' }}>
+          <button
+            onClick={toggleCollapsed}
+            className="w-full flex items-center justify-center rounded-lg p-1.5 transition-colors"
+            style={{ color: 'var(--dim-text)' }}
+            title={zh ? (isCompactNav ? '展开导航' : '收起导航') : (isCompactNav ? 'Expand' : 'Collapse')}
+            onMouseEnter={e => { e.currentTarget.style.background = 'var(--app-hover-bg)'; }}
+            onMouseLeave={e => { e.currentTarget.style.background = 'transparent'; }}
+          >
+            {isCompactNav ? <ChevronRight size={14} /> : <ChevronLeft size={14} />}
+          </button>
+        </div>
+      )}
       {/* Version Info Footer */}
       {!isCompactNav && (
-        <div className="px-3 py-3 border-t flex flex-col gap-1 flex-shrink-0" style={{ borderColor: 'var(--header-border)', background: 'var(--app-hover-bg)' }}>
+        <div
+          className={`px-3 py-3 border-t flex flex-col gap-1 flex-shrink-0 ${mobileMode ? 'pb-[calc(0.75rem+var(--safe-bottom))]' : ''}`}
+          style={{ borderColor: 'var(--header-border)', background: 'var(--app-hover-bg)' }}
+        >
           <div className="flex items-center justify-between">
             <span className="text-[9px] font-bold uppercase tracking-wider" style={{ color: 'var(--dim-text)' }}> {zh ? '版本' : 'VER'} </span>
             <span className="text-[10px] font-mono font-bold" style={{ color: ACCENT }}> v{systemInfo?.version || '1.0.9'} </span>
@@ -481,6 +521,18 @@ const ModuleSubNav: React.FC<ModuleSubNavProps> = ({ language, userRole, current
         </div>
       )}
     </aside>
+  );
+  if (!mobileMode) return asideElement;
+  return (
+    <>
+      <div
+        data-testid="mobile-nav-backdrop"
+        aria-hidden="true"
+        className="fixed inset-0 z-[45] bg-black/40"
+        onClick={() => onClose?.()}
+      />
+      {asideElement}
+    </>
   );
 };
 

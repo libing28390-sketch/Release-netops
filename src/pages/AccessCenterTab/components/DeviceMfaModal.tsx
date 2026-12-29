@@ -41,19 +41,19 @@ export default function DeviceMfaModal({
   const port = Number(target.device.management_port || 22) || 22;
   const canVerify = fixedPin.length === 6 && dynamicCode.length === 6;
   return (
-    <div className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-sm">
+    <div className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/55 p-3 sm:p-4 backdrop-blur-sm">
       <motion.div
         ref={dialogRef}
         initial={{ opacity: 0, y: 12, scale: 0.98 }}
         animate={{ opacity: 1, y: 0, scale: 1 }}
         exit={{ opacity: 0, y: 12, scale: 0.98 }}
-        className="w-full max-w-[440px] overflow-hidden rounded-[1.75rem] border border-white/70 bg-white shadow-[0_24px_80px_rgba(15,23,42,0.28)]"
+        className="flex max-h-[92dvh] w-full max-w-[440px] flex-col overflow-hidden rounded-2xl sm:rounded-[1.75rem] border border-white/70 bg-white shadow-[0_24px_80px_rgba(15,23,42,0.28)]"
         role="dialog"
         aria-modal="true"
         aria-labelledby="device-mfa-dialog-title"
         tabIndex={-1}
       >
-        <div className="flex items-start justify-between border-b border-slate-100 bg-gradient-to-br from-cyan-50 via-white to-white px-6 py-5">
+        <div className="flex shrink-0 items-start justify-between border-b border-slate-100 bg-gradient-to-br from-cyan-50 via-white to-white px-4 py-4 sm:px-6 sm:py-5">
           <div className="flex items-center gap-3">
             <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-cyan-500 text-white shadow-lg shadow-cyan-500/20"> <ShieldCheck size={22} /> </div>
             <div>
@@ -65,7 +65,7 @@ export default function DeviceMfaModal({
             <X size={18} />
           </button>
         </div>
-        <div className="space-y-5 px-6 py-5">
+        <div className="min-h-0 flex-1 overflow-y-auto space-y-5 px-4 py-4 sm:px-6 sm:py-5">
           <div className="rounded-2xl border border-slate-100 bg-slate-50 px-4 py-3">
             <div className="flex items-center justify-between gap-3">
               <div className="min-w-0">
@@ -125,7 +125,7 @@ export default function DeviceMfaModal({
             {isZh ? '验证通过后仅释放本次管理员设备会话，固定安全码不会发送到设备或浏览器。' : 'Only this administrator session is released after verification; the fixed PIN is never sent to the device or browser.'}
           </div>
         </div>
-        <div className="flex gap-3 border-t border-slate-100 bg-slate-50/70 px-6 py-4">
+        <div className="flex shrink-0 gap-3 border-t border-slate-100 bg-slate-50/70 px-4 pt-4 pb-[calc(1rem+var(--safe-bottom))] sm:px-6 sm:py-4">
           <button type="button" onClick={onClose} className="flex-1 rounded-xl border border-slate-200 bg-white py-3 text-sm font-bold text-slate-500 transition hover:border-slate-300 hover:text-slate-700">
             {isZh ? '取消' : 'Cancel'}
           </button>

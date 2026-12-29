@@ -207,13 +207,13 @@ def list_alert_activity(alert_id: str, limit: int = Query(default=100, ge=1, le=
             return {'items': _decode_json_rows(rows, 'metadata_json', 'metadata', {}), 'alert_id': alert_id, 'limit': limit, 'offset': offset}
         except HTTPException:
             raise
-        except Exception:
-            return {'items': [], 'alert_id': alert_id, 'limit': limit, 'offset': offset}
+        except Exception as exc:
+            raise HTTPException(503, detail='Alert activity is unavailable') from exc
 def _list_alert_deliveries(conn, alert_id: str, limit: int = 100) -> dict:
     try:
-        rows = conn.execute('SELECT id, delivery_id, alert_id, tenant_id, channel, event_kind, attempt_no, status, error_code, error_summary, provider_class, recipient_count, started_at, finished_at, created_at FROM alert_delivery_attempts WHERE alert_id = ? ORDER BY created_at DESC LIMIT ?', (alert_id, limit)).fetchall()
+        rows = conn.execute('SELECT id, delivery_id, alert_id, tenant_id, channel, event_kind, attempt_no, status, error_code, error_summary, provider_class, recipient_count, started_at, finished_at, created_at FROM alert_delivery_attempts WHERE alert_id = ? ORDER BY created_at DESC, id DESC LIMIT ?', (alert_id, limit)).fetchall()
     except HTTPException: raise
-    except Exception: return {'items': [], 'summary': {}}
+    except Exception as exc: raise HTTPException(503, detail='Delivery history is unavailable') from exc
     items, latest = [dict(r) for r in rows], {}
     for it in items: latest.setdefault(str(it.get('channel') or 'unknown'), it)
     return {'items': items, 'summary': {ch: {'status': it.get('status'), 'event_kind': it.get('event_kind'), 'attempt_no': it.get('attempt_no'), 'error_code': it.get('error_code') or '', 'recipient_count': it.get('recipient_count') or 0, 'created_at': it.get('created_at')} for ch, it in latest.items()}}
@@ -231,15 +231,18 @@ def list_alert_correlations(alert_id: str, limit: int = Query(default=100, ge=1,
     with _db() as conn:
         try:
             _assert_alert_visible(conn, alert_id, user)
+            visible_root, root_params = _alert_tenant_predicate(user, alias='root', conn=conn)
             rows = conn.execute(
                 'SELECT id, alert_id, root_alert_id, correlation_type, confidence, evidence_json, created_at '
-                'FROM alert_correlations WHERE alert_id = ? ORDER BY confidence DESC, created_at DESC LIMIT ?', (alert_id, limit),
+                'FROM alert_correlations WHERE alert_id = ? AND (root_alert_id IS NULL OR EXISTS '
+                f'(SELECT 1 FROM alert_events root WHERE root.id = root_alert_id AND {visible_root})) '
+                'ORDER BY confidence DESC, created_at DESC, id LIMIT ?', (alert_id, *root_params, limit),
             ).fetchall()
             return {'items': _decode_json_rows(rows, 'evidence_json', 'evidence', []), 'alert_id': alert_id}
         except HTTPException:
             raise
-        except Exception:
-            return {'items': [], 'alert_id': alert_id}
+        except Exception as exc:
+            raise HTTPException(503, detail='Alert correlations are unavailable') from exc
 
 @router.get('/alerts/storms')
 def list_alert_storms(limit: int = Query(default=50, ge=1, le=200), status: str = Query(default='open'), user=require_role('Viewer')):
@@ -249,8 +252,8 @@ def list_alert_storms(limit: int = Query(default=50, ge=1, le=200), status: str 
             sql = 'SELECT id, tenant_id, fingerprint, window_start, window_end, alert_count, site_count, type_count, status, metadata_json FROM alert_storms WHERE status = ?' + (' AND tenant_id = ?' if tid is not None else '')
             params = (status, tid, limit) if tid is not None else (status, limit)
             return {'items': [dict(r) for r in conn.execute(f'{sql} ORDER BY window_start DESC LIMIT ?', params).fetchall()]}
-        except Exception:
-            return {'items': []}
+        except Exception as exc:
+            raise HTTPException(503, detail='Alert storms are unavailable') from exc
 
 @router.post('/alerts/dry-run')
 def alert_rule_dry_run(payload: dict = Body(...)):
@@ -320,7 +323,7 @@ def expire_alert_silence(silence_id: str, payload: dict = Body(default={}), user
         if conn.execute(sql, (silence_id, tid) if tid is not None else (silence_id,)).rowcount == 0:
             raise HTTPException(status_code=404, detail='Active silence not found')
         conn.commit()
-        return {'success': True, 'id': silence_id, 'status': 'expired', 'actor': payload.get('actor_username') or 'system'}
+        return {'success': True, 'id': silence_id, 'status': 'expired', 'actor': _actor(user)}
 def _avg_delta_minutes(rows: list[Any], end_key: str) -> float | None:
     vals = []
     for row in rows:
@@ -362,17 +365,25 @@ def list_alerts(
     page: int = Query(default=1, ge=1), page_size: int = Query(default=20, ge=1, le=100),
     created_from: str = Query(default='', description='Filter alerts created on or after this ISO timestamp'),
     created_to: str = Query(default='', description='Filter alerts created on or before this ISO timestamp'),
-    user=require_role('Viewer'),
+    user=require_role('Viewer'), include_filters: bool = True,
 ):
     with _db() as conn:
         scope = _alert_resource_scope(conn, user)
         tenant_pred, tenant_params = _alert_tenant_predicate(user, conn=conn, scope=scope)
-        where, params = ([tenant_pred] if tenant_pred else []), list(tenant_params)
-        if sc := _STATUS_FILTERS.get((status or 'open').lower()): where.append(sc)
+        dev_filter, dev_params = _alert_scope_device_filter(scope, 'd')
+        # Same scope as _alert_tenant_predicate, using the existing device join.
+        unrestricted = scope.tenant_id is None and scope.site_ids is None and scope.device_group_ids is None
+        where = ['(a.device_id IS NULL OR d.id IS NOT NULL)' if unrestricted else 'd.id IS NOT NULL']
+        if dev_filter:
+            where.append(dev_filter)
+        params = list(dev_params)
+        status_key = (status or 'open').strip().lower()
+        if status_key not in {*_STATUS_FILTERS, 'all'}:
+            raise HTTPException(status_code=400, detail='Unsupported alert status')
         if (sev := (severity or 'all').lower()) != 'all': where.append('LOWER(a.severity) = ?'); params.append(sev)
         if (nv := (notification_status or 'all').strip().lower()) != 'all':
-            if nv not in {'succeeded', 'retrying', 'failed', 'skipped', 'sending'}: raise HTTPException(status_code=400, detail='Unsupported notification_status')
-            where.append('EXISTS (SELECT 1 FROM alert_delivery_attempts da WHERE da.alert_id = a.id AND da.status = ?)'); params.append(nv)
+            if nv not in {'queued', 'succeeded', 'retrying', 'failed', 'skipped', 'sending'}: raise HTTPException(status_code=400, detail='Unsupported notification_status')
+            where.append('(SELECT da.status FROM alert_delivery_attempts da WHERE da.alert_id = a.id ORDER BY da.created_at DESC, da.id DESC LIMIT 1) = ?'); params.append(nv)
         site_pred, site_params = _site_scope_filter(conn, user, str(site_id or 'all').strip() or 'all')
         if site_pred: where.append(site_pred); params.extend(site_params)
         elif (sv := (site or 'all').strip()) and sv.lower() != 'all': where.append("COALESCE(d.site, '') = ?"); params.append(sv)
@@ -384,32 +395,59 @@ def list_alerts(
         for val, op in ((created_from, '>='), (created_to, '<=')):
             if v := (val or '').strip(): where.append(f'a.created_at {op} ?'); params.append(v)
         where_sql = f"WHERE {' AND '.join(where)}" if where else ''
-        total = int(conn.execute(f'SELECT COUNT(*) AS c FROM alert_events a LEFT JOIN devices d ON d.id = a.device_id {where_sql}', tuple(params)).fetchone()['c'])
         occ_pred, occ_params = _alert_tenant_predicate(user, alias='a2', conn=conn, scope=scope)
-        order_sql = "CASE WHEN a.resolved_at IS NULL THEN 0 ELSE 1 END ASC, CASE LOWER(a.severity) WHEN 'critical' THEN 0 WHEN 'major' THEN 1 WHEN 'high' THEN 2 WHEN 'medium' THEN 3 ELSE 4 END ASC, COALESCE(a.updated_at, a.created_at) DESC"
-        rows = conn.execute(
-            f"WITH paged AS (SELECT a.id, a.dedupe_key, a.source, a.severity, a.title, a.message, a.device_id, a.interface_name, a.created_at, a.resolved_at, a.workflow_status, a.assignee, a.ack_by, a.ack_at, a.note, a.updated_at, d.hostname, d.ip_address, d.site_id, d.site, ROW_NUMBER() OVER (ORDER BY {order_sql}) AS __rn FROM alert_events a LEFT JOIN devices d ON d.id = a.device_id {where_sql} ORDER BY {order_sql} LIMIT ? OFFSET ?), "
-            f"occ AS (SELECT a2.dedupe_key, COUNT(*) AS occurrence_count FROM alert_events a2 WHERE a2.dedupe_key IN (SELECT DISTINCT dedupe_key FROM paged){f' AND {occ_pred}' if occ_pred else ''} GROUP BY a2.dedupe_key) "
-            "SELECT p.id, p.dedupe_key, p.source, p.severity, p.title, p.message, p.device_id, p.interface_name, p.created_at, p.resolved_at, p.workflow_status, p.assignee, p.ack_by, p.ack_at, p.note, p.updated_at, COALESCE(da.status, 'none') AS notification_status, p.hostname, p.ip_address, p.site_id, p.site, COALESCE(occ.occurrence_count, 0) AS occurrence_count "
-            "FROM paged p LEFT JOIN LATERAL (SELECT da.status FROM alert_delivery_attempts da WHERE da.alert_id = p.id ORDER BY da.created_at DESC LIMIT 1) da ON TRUE LEFT JOIN occ ON occ.dedupe_key = p.dedupe_key ORDER BY p.__rn ASC",
-            tuple([*params, page_size, (page - 1) * page_size, *occ_params]),
-        ).fetchall()
-        dev_filter, dev_params = _alert_scope_device_filter(scope, 'd')
-        sites = conn.execute(f"SELECT DISTINCT site FROM devices d WHERE {dev_filter + ' AND ' if dev_filter else ''}site IS NOT NULL AND site != '' ORDER BY site ASC", dev_params).fetchall()
-        assignees = conn.execute(f"SELECT DISTINCT a.assignee FROM alert_events a WHERE a.assignee IS NOT NULL AND a.assignee != '' AND {tenant_pred} ORDER BY a.assignee ASC", tenant_params).fetchall()
-        st_clauses = [c for c in (tenant_pred, site_pred) if c]
-        st_row = conn.execute(
-            "SELECT COUNT(*) FILTER (WHERE a.resolved_at IS NULL AND COALESCE(a.workflow_status, 'open') = 'open') AS open, "
-            "COUNT(*) FILTER (WHERE a.resolved_at IS NULL AND a.workflow_status = 'acknowledged') AS acknowledged, "
-            "COUNT(*) FILTER (WHERE a.resolved_at IS NULL AND a.workflow_status = 'investigating') AS investigating, "
-            "COUNT(*) FILTER (WHERE a.resolved_at IS NULL AND a.workflow_status = 'suppressed') AS suppressed, "
-            f"COUNT(*) FILTER (WHERE a.resolved_at IS NOT NULL) AS resolved FROM alert_events a {'WHERE ' + ' AND '.join(st_clauses) if st_clauses else ''}",
-            tuple([*tenant_params, *site_params]),
-        ).fetchone()
+        # Materialize only sort keys and identity once. Hydrate wide messages after LIMIT.
+        status_sql = {
+            'all': 'TRUE', 'unresolved': "state NOT IN ('resolved','suppressed')",
+            'all_active': "state <> 'resolved'",
+        }.get(status_key, 'state = ?')
+        if status_sql == 'state = ?':
+            params.append(status_key)
+        rows = conn.execute(f'''
+            WITH matches AS MATERIALIZED (
+                SELECT a.id, COALESCE(a.updated_at,a.created_at) AS last_update,
+                    CASE WHEN a.resolved_at IS NOT NULL THEN 'resolved'
+                         WHEN LOWER(BTRIM(a.workflow_status)) IN ('acknowledged','investigating','suppressed')
+                         THEN LOWER(BTRIM(a.workflow_status)) ELSE 'open' END AS state,
+                    CASE LOWER(a.severity) WHEN 'critical' THEN 0 WHEN 'major' THEN 1
+                        WHEN 'high' THEN 2 WHEN 'medium' THEN 3 ELSE 4 END AS priority
+                FROM alert_events a LEFT JOIN devices d ON d.id = a.device_id {where_sql}
+            ), page_ids AS (
+                SELECT * FROM matches WHERE {status_sql}
+                ORDER BY (state='resolved'), priority, last_update DESC, id LIMIT ? OFFSET ?
+            ), counts AS (
+                SELECT COUNT(*) FILTER (WHERE state='open') AS open,
+                    COUNT(*) FILTER (WHERE state='acknowledged') AS acknowledged,
+                    COUNT(*) FILTER (WHERE state='investigating') AS investigating,
+                    COUNT(*) FILTER (WHERE state='suppressed') AS suppressed,
+                    COUNT(*) FILTER (WHERE state='resolved') AS resolved FROM matches
+            )
+            SELECT counts.*, a.id, a.dedupe_key, a.source, a.severity, a.title, a.message, a.device_id,
+                a.interface_name, a.created_at, a.resolved_at, a.workflow_status, a.assignee, a.ack_by,
+                a.ack_at, a.note, a.updated_at, d.hostname, d.ip_address, d.site_id, d.site,
+                COALESCE((SELECT da.status FROM alert_delivery_attempts da WHERE da.alert_id=a.id
+                          ORDER BY da.created_at DESC, da.id DESC LIMIT 1), 'none') AS notification_status,
+                (SELECT COUNT(*) FROM alert_events a2 WHERE a2.dedupe_key=a.dedupe_key AND {occ_pred}) AS occurrence_count
+            FROM counts LEFT JOIN page_ids p ON TRUE LEFT JOIN alert_events a ON a.id=p.id
+            LEFT JOIN devices d ON d.id=a.device_id
+            ORDER BY (p.state='resolved'), p.priority, p.last_update DESC, p.id
+        ''', (*params, page_size, (page - 1) * page_size, *occ_params)).fetchall()
+        st_row = rows[0]
+        sites, assignees = [], []
+        if include_filters:
+            sites = conn.execute(f"SELECT DISTINCT site FROM devices d WHERE {dev_filter + ' AND ' if dev_filter else ''}site IS NOT NULL AND site != '' ORDER BY site ASC", dev_params).fetchall()
+            assignees = conn.execute(f"SELECT DISTINCT a.assignee FROM alert_events a WHERE a.assignee IS NOT NULL AND a.assignee != '' AND {tenant_pred} ORDER BY a.assignee ASC", tenant_params).fetchall()
         sc = {k: int((st_row[k] if st_row else 0) or 0) for k in ('open', 'acknowledged', 'investigating', 'suppressed', 'resolved')}
         sc['unresolved'] = sc['open'] + sc['acknowledged'] + sc['investigating']
         sc['all_active'] = sc['unresolved'] + sc['suppressed']; sc['all'] = sc['all_active'] + sc['resolved']
-        return {'items': [_row_to_alert(r) for r in rows], 'total': total, 'page': page, 'page_size': page_size, 'filters': {'sites': [r['site'] for r in sites], 'assignees': [r['assignee'] for r in assignees]}, 'status_counts': sc}
+        items = []
+        for row in rows:
+            if row['id'] is not None:
+                item = _row_to_alert(row)
+                for key in sc:
+                    item.pop(key, None)
+                items.append(item)
+        return {'items': items, 'total': sc[status_key], 'page': page, 'page_size': page_size, 'filters': {'sites': [r['site'] for r in sites], 'assignees': [r['assignee'] for r in assignees]}, 'status_counts': sc}
 def _audit_alert(event_type: str, summary: str, actor: str, alert_id: str, row: Any, *, severity: str = 'medium', details: dict | None = None) -> None:
     _audit(event_type, summary, actor=actor, role='Operator', severity=severity, target_type='alert', target_id=alert_id, target_name=row['title'], device_id=row['device_id'], details=details)
 def _audit_profile(event_type: str, summary: str, user: dict, profile_id: str, display_name: str, enabled: bool) -> None:
@@ -429,20 +467,23 @@ def _batch_audit(conn, rows: list[Any], *, event_type: str, actor: str, role: st
     ])
 
 @router.get('/alerts/maintenance-windows')
-def read_maintenance_windows(status: str = Query(default='all'), search: str = Query(default=''), page: int = Query(default=1, ge=1), page_size: int = Query(default=20, ge=1, le=100)):
-    return alert_maintenance_service.list_windows_paginated(status=status, search=search, page=page, page_size=page_size)
+def read_maintenance_windows(status: str = Query(default='all'), search: str = Query(default=''), page: int = Query(default=1, ge=1), page_size: int = Query(default=20, ge=1, le=100), user=require_role('Viewer')):
+    return alert_maintenance_service.list_windows_paginated(
+        status=status, search=search, page=page, page_size=page_size,
+        visibility=_alert_tenant_predicate(user),
+    )
 
 @router.get('/alerts/maintenance-windows/{window_id}/suppressed-alerts')
-def read_maintenance_window_suppressed_alerts(window_id: str, limit: int = Query(default=50, ge=1, le=200)):
-    return _call_maintenance(lambda: alert_maintenance_service.list_suppressed_alerts_for_window(window_id, limit=limit), 404)
+def read_maintenance_window_suppressed_alerts(window_id: str, limit: int = Query(default=50, ge=1, le=200), user=require_role('Viewer')):
+    return _call_maintenance(lambda: alert_maintenance_service.list_suppressed_alerts_for_window(window_id, limit=limit, visibility=_alert_tenant_predicate(user)), 404)
 
 @router.post('/alerts/maintenance-windows/preview')
-def preview_maintenance_window(payload: dict = Body(...)):
-    return _call_maintenance(lambda: alert_maintenance_service.preview_matches(payload), 400)
+def preview_maintenance_window(payload: dict = Body(...), user=require_role('Operator')):
+    return _call_maintenance(lambda: alert_maintenance_service.preview_matches(payload, visibility=_alert_tenant_predicate(user)), 400)
 
 @router.post('/alerts/maintenance-windows')
-def create_maintenance_window(payload: dict = Body(...)):
-    window = _call_maintenance(lambda: alert_maintenance_service.create_window(payload), 400)
+def create_maintenance_window(payload: dict = Body(...), user=require_role('Operator')):
+    window = _call_maintenance(lambda: alert_maintenance_service.create_window({**payload, 'created_by': _actor(user)}), 400)
     uids = [str(i) for i in (window.get('notify_user_ids') or []) if str(i).strip()]
     user_rows = []
     if uids:
@@ -456,15 +497,15 @@ def create_maintenance_window(payload: dict = Body(...)):
     return window
 
 @router.post('/alerts/maintenance-windows/{window_id}/cancel')
-def cancel_maintenance_window(window_id: str, payload: dict = Body(default={})):
+def cancel_maintenance_window(window_id: str, payload: dict = Body(default={}), user=require_role('Operator')):
     _call_maintenance(lambda: alert_maintenance_service.cancel_window(window_id), 404)
-    _audit('ALERT_MAINTENANCE_CANCEL', f'Cancelled maintenance window {window_id}', actor=(payload.get('actor_username') or 'system').strip() or 'system', role='Operator', target_type='alert_maintenance_window', target_id=window_id, target_name=window_id)
+    _audit('ALERT_MAINTENANCE_CANCEL', f'Cancelled maintenance window {window_id}', actor=_actor(user), role='Operator', target_type='alert_maintenance_window', target_id=window_id, target_name=window_id)
     return {'success': True}
 
 @router.delete('/alerts/maintenance-windows/{window_id}')
-def delete_maintenance_window(window_id: str, actor_username: str = Query(default='system')):
+def delete_maintenance_window(window_id: str, actor_username: str = Query(default='system'), user=require_role('Operator')):
     _call_maintenance(lambda: alert_maintenance_service.delete_window(window_id), 404)
-    _audit('ALERT_MAINTENANCE_DELETE', f'Deleted maintenance window {window_id}', actor=actor_username.strip() or 'system', role='Operator', target_type='alert_maintenance_window', target_id=window_id, target_name=window_id)
+    _audit('ALERT_MAINTENANCE_DELETE', f'Deleted maintenance window {window_id}', actor=_actor(user), role='Operator', target_type='alert_maintenance_window', target_id=window_id, target_name=window_id)
     return {'success': True}
 
 @router.get('/alerts/rules')
@@ -824,7 +865,10 @@ def _normalize_batch_ids(raw_ids: Any, field_name: str, limit: int = 200) -> lis
     return list(dict.fromkeys(str(i).strip() for i in raw_ids if str(i).strip()))
 def _assert_active_tenant_assignee(conn, assignee: str, user: dict | None) -> None:
     tid = _alert_read_tenant(user)
-    if tid is not None and not conn.execute("SELECT 1 FROM users WHERE username = ? AND status = 'active' AND tenant_id = ? LIMIT 1", (assignee, tid)).fetchone():
+    sql = "SELECT 1 FROM users WHERE username = ? AND status = 'active'"
+    if tid is not None:
+        sql += ' AND tenant_id = ?'
+    if not conn.execute(sql, (assignee, tid) if tid is not None else (assignee,)).fetchone():
         raise HTTPException(status_code=400, detail='Assignee is not an active user in this tenant')
 def _batch_alert_action(ids: list[str], user: dict | None, *, sql: str, params_fn, event_type: str, summary_fn, details_fn, precheck=None) -> dict:
     actor = _actor(user)
@@ -891,7 +935,7 @@ def batch_acknowledge_alerts(payload: dict = Body(...), user=require_role('Opera
         raise HTTPException(status_code=400, detail='Unsupported status')
     return _batch_alert_action(
         _normalize_batch_ids(payload.get('alert_ids'), 'alert_ids'), user,
-        sql='UPDATE alert_events SET workflow_status = ?, ack_by = ?, ack_at = COALESCE(ack_at, ?), updated_at = ? WHERE id = ANY(?) AND resolved_at IS NULL RETURNING id, title, device_id, dedupe_key',
+        sql="UPDATE alert_events SET workflow_status = ?, ack_by = ?, ack_at = COALESCE(ack_at, ?), updated_at = ? WHERE id = ANY(?) AND resolved_at IS NULL AND LOWER(BTRIM(workflow_status)) <> 'suppressed' RETURNING id, title, device_id, dedupe_key",
         params_fn=lambda actor, now, i: (next_st, actor, now, now, i),
         event_type='ALERT_ACK', summary_fn=lambda r: f'Batch acknowledged alert {r["title"]}',
         details_fn=lambda r: {'workflow_status': next_st, 'dedupe_key': r['dedupe_key'], 'batch': True},
@@ -926,8 +970,11 @@ def get_alert_detail(alert_id: str, user=require_role('Viewer')):
         tl = conn.execute(f'SELECT id, dedupe_key, severity, title, message, created_at, resolved_at, workflow_status, assignee, ack_by, ack_at, note, updated_at FROM alert_events a WHERE dedupe_key = ?{tf} ORDER BY created_at DESC LIMIT 30', (item['dedupe_key'], *tparams)).fetchall()
         return {'item': item, 'timeline': [_row_to_alert(r) for r in tl], 'deliveries': _list_alert_deliveries(conn, alert_id)}
 def _load_visible_alert(conn, alert_id: str, user: dict | None):
-    _assert_alert_visible(conn, alert_id, user)
-    row = conn.execute('SELECT id, title, device_id, dedupe_key, resolved_at FROM alert_events WHERE id = ?', (alert_id,)).fetchone()
+    predicate, params = _alert_tenant_predicate(user, conn=conn)
+    row = conn.execute(
+        f'SELECT a.id, a.title, a.device_id, a.dedupe_key, a.resolved_at, a.workflow_status '
+        f'FROM alert_events a WHERE a.id = ? AND {predicate} FOR UPDATE OF a', (alert_id, *params),
+    ).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail='Alert not found')
     return row
@@ -941,10 +988,8 @@ def resolve_alert(alert_id: str, payload: dict = Body(default={}), user=require_
             return {'success': True, 'already_resolved': True}
         now = _utc_now_iso()
         conn.execute("UPDATE alert_events SET workflow_status = 'resolved', resolved_at = ?, note = CASE WHEN ? != '' THEN ? ELSE note END, updated_at = ? WHERE id = ?", (now, note, note, now, alert_id))
-        try:
-            conn.execute("INSERT INTO alert_activity (id, alert_id, event_type, from_state, to_state, actor_id, created_at) VALUES (?, ?, 'RESOLVED', 'open', 'resolved', ?, ?)", (f'act-{uuid.uuid4().hex[:16]}', alert_id, actor, now))
-        except Exception:
-            pass
+        conn.execute("INSERT INTO alert_activity (id, alert_id, event_type, from_state, to_state, actor_id, created_at) VALUES (?, ?, 'RESOLVED', ?, 'resolved', ?, ?)",
+                     (f'act-{uuid.uuid4().hex[:16]}', alert_id, _normalize_workflow_status(dict(row)), actor, now))
         conn.commit()
         _audit_alert('ALERT_RESOLVE', f'Manually resolved alert {row["title"]}', actor, alert_id, row, details={'workflow_status': 'resolved', 'dedupe_key': row['dedupe_key'], 'note': note})
         return {'success': True}
@@ -956,10 +1001,12 @@ def acknowledge_alert(alert_id: str, payload: dict = Body(default={}), user=requ
         raise HTTPException(status_code=400, detail='Unsupported status')
     with _db() as conn:
         row = _load_visible_alert(conn, alert_id, user)
-        if row['resolved_at']:
-            raise HTTPException(status_code=400, detail='Resolved alerts cannot be acknowledged')
+        if row['resolved_at'] or _normalize_workflow_status(dict(row)) == 'suppressed':
+            raise HTTPException(status_code=400, detail='Resolved or suppressed alerts cannot be acknowledged')
         now = _utc_now_iso()
         conn.execute('UPDATE alert_events SET workflow_status = ?, ack_by = ?, ack_at = COALESCE(ack_at, ?), updated_at = ? WHERE id = ?', (next_st, actor, now, now, alert_id))
+        conn.execute("INSERT INTO alert_activity (id,alert_id,event_type,from_state,to_state,actor_id,created_at) VALUES (?,?, 'ACKNOWLEDGED',?,?,?,?)",
+                     (f'act-{uuid.uuid4().hex[:16]}', alert_id, _normalize_workflow_status(dict(row)), next_st, actor, now))
         conn.commit()
         _audit_alert('ALERT_ACK', f'Acknowledged alert {row["title"]}', actor, alert_id, row, details={'workflow_status': next_st, 'dedupe_key': row['dedupe_key']})
         return {'success': True}
@@ -971,9 +1018,8 @@ def assign_alert(alert_id: str, payload: dict = Body(default={}), user=require_r
         raise HTTPException(status_code=400, detail='assignee is required')
     actor = _actor(user)
     with _db() as conn:
-        _assert_alert_visible(conn, alert_id, user)
+        row = _load_visible_alert(conn, alert_id, user)
         _assert_active_tenant_assignee(conn, assignee, user)
-        row = conn.execute('SELECT id, title, device_id, dedupe_key FROM alert_events WHERE id = ?', (alert_id,)).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail='Alert not found')
         conn.execute('UPDATE alert_events SET assignee = ?, updated_at = ? WHERE id = ?', (assignee, _utc_now_iso(), alert_id))

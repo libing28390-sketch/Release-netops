@@ -57,9 +57,9 @@ export function WanCircuitEvidence({ linkId, selection, zh }: { linkId: string; 
         {result.maintenance?.length ? <div className="mt-3 text-xs"><h4 className="font-semibold">{zh ? '时间重叠的线路维护' : 'Overlapping circuit maintenance'}</h4><ul className="mt-1 space-y-1">
           {result.maintenance.map((row, index) => <li key={`${row.starts_at}-${index}`}>{row.name} · {showTime(row.starts_at)} – {showTime(row.ends_at)}</li>)}
         </ul></div> : null}
-        {result.samples && (result.samples.length ? <div className="mt-3 overflow-auto"><table className="w-full text-left text-xs tabular-nums">
-          <thead><tr><th>{zh ? '采样时间' : 'Time'}</th><th>{zh ? '采集状态' : 'Status'}</th><th>{zh ? '下/上行 bps' : 'Down/up bps'}</th><th>{zh ? '入/出错误累计' : 'In/out errors'}</th><th>{zh ? '入/出丢弃累计' : 'In/out discards'}</th></tr></thead>
-          <tbody>{result.samples.map((sample) => <tr key={sample.sampled_at}><td>{showTime(sample.sampled_at)}</td><td>{sample.collection_status}</td><td>{sample.download_bps ?? '--'} / {sample.upload_bps ?? '--'}</td><td>{sample.in_errors ?? '--'} / {sample.out_errors ?? '--'}</td><td>{sample.in_discards ?? '--'} / {sample.out_discards ?? '--'}</td></tr>)}</tbody>
+        {result.samples && (result.samples.length ? <div className="nx-scroll-hint-x mt-3 overflow-x-auto"><table className="min-w-[540px] w-full text-left text-xs tabular-nums">
+          <thead><tr><th className="nx-mobile-sticky-col px-2 py-1.5">{zh ? '采样时间' : 'Time'}</th><th className="px-2 py-1.5">{zh ? '采集状态' : 'Status'}</th><th className="px-2 py-1.5">{zh ? '下/上行 bps' : 'Down/up bps'}</th><th className="px-2 py-1.5">{zh ? '入/出错误累计' : 'In/out errors'}</th><th className="px-2 py-1.5">{zh ? '入/出丢弃累计' : 'In/out discards'}</th></tr></thead>
+          <tbody>{result.samples.map((sample) => <tr key={sample.sampled_at}><td className="nx-mobile-sticky-col whitespace-nowrap px-2 py-1.5">{showTime(sample.sampled_at)}</td><td className="px-2 py-1.5">{sample.collection_status}</td><td className="whitespace-nowrap px-2 py-1.5">{sample.download_bps ?? '--'} / {sample.upload_bps ?? '--'}</td><td className="whitespace-nowrap px-2 py-1.5">{sample.in_errors ?? '--'} / {sample.out_errors ?? '--'}</td><td className="whitespace-nowrap px-2 py-1.5">{sample.in_discards ?? '--'} / {sample.out_discards ?? '--'}</td></tr>)}</tbody>
         </table></div> : <p className="mt-2 text-sm">{zh ? '当前绑定尚无样本。' : 'The current binding has no samples yet.'}</p>)}
       </>}
   </section>;
