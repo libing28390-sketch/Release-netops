@@ -74,7 +74,7 @@ if [ "$PILOT_OR_OFFLINE" -eq 0 ] && _is_truthy "${RUN_SCHEDULER:-1}" && _is_trut
     PYTHONPATH=/app/backend python -m collectors.telemetry.server &
     TELEMETRY_PID=$!
 
-    uvicorn backend.main:app \
+    uvicorn core.app_bootstrap:app \
         --host 0.0.0.0 \
         --port "$APP_PORT" \
         --workers "${WORKERS:-1}" \
@@ -99,7 +99,7 @@ if [ "$PILOT_OR_OFFLINE" -eq 0 ] && _is_truthy "${RUN_SCHEDULER:-1}" && _is_trut
     exit "$UVICORN_RC"
 fi
 
-exec uvicorn backend.main:app \
+exec uvicorn core.app_bootstrap:app \
     --host 0.0.0.0 \
     --port "$APP_PORT" \
     --workers "${WORKERS:-1}" \
