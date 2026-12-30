@@ -107,8 +107,12 @@ COPY --chown=netops:netops monitoring/snmp-exporter/ /app/monitoring-defaults/sn
 # publishes it atomically into /app/dist at container startup.
 COPY --from=frontend-build --chown=netops:netops /app/dist /app/frontend-dist
 
-# Create empty runtime directories owned by netops (zero file duplication).
+# Create runtime directories owned by netops (zero file duplication).
+# Seed /app/dist with a 0-byte marker so Docker always initializes a fresh
+# nexora-dist named volume with netops:netops ownership (rather than nginx's
+# root-owned default /usr/share/nginx/html).
 RUN mkdir -p /app/dist /app/data /app/data/telemetry-control /app/data/vm-runtime /app/data/remote_desktop_recordings /app/backup /app/data/storage /app/data/spool /app/data/logs /app/artifacts/monitoring/versions /app/artifacts/monitoring/queue /app/artifacts/monitoring/runtime/telemetry && \
+    touch /app/dist/.nexora-dist && \
     chown -R netops:netops /app/dist /app/data /app/backup /app/artifacts && \
     chmod 2770 /app/data/vm-runtime
 
