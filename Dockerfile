@@ -77,41 +77,42 @@ COPY --from=python-deps /install /usr/local
 
 WORKDIR /app
 
-# Copy backend source with direct --chown to avoid duplicating /app in a chown layer.
-COPY --chown=netops:netops backend/ /app/backend/
+# Copy backend source owned by root:root (read/execute only for netops).
+COPY backend/ /app/backend/
 
 # Copy the reviewed, read-only RackVision visual registry.
-COPY --chown=netops:netops assets/catalog/ /app/assets/catalog/
+COPY assets/catalog/ /app/assets/catalog/
 
 # Package the reviewed product catalog and alias seeds used by AI Center.
-COPY --chown=netops:netops docs/knowledge-engine/catalog/ /app/docs/knowledge-engine/catalog/
+COPY docs/knowledge-engine/catalog/ /app/docs/knowledge-engine/catalog/
 
 # Copy environment template
-COPY --chown=netops:netops .env.example /app/.env.example
+COPY .env.example /app/.env.example
 
 # Keep the loopback Terminal Agent installer available for Linux workstations.
-COPY --chown=netops:netops scripts/terminal_agent.py /app/scripts/terminal_agent.py
-COPY --chown=netops:netops scripts/install-terminal-agent.sh /app/scripts/install-terminal-agent.sh
-COPY --chown=netops:netops --chmod=755 scripts/sync-frontend-dist.sh /app/scripts/sync-frontend-dist.sh
+COPY scripts/terminal_agent.py /app/scripts/terminal_agent.py
+COPY scripts/install-terminal-agent.sh /app/scripts/install-terminal-agent.sh
+COPY --chmod=755 scripts/sync-frontend-dist.sh /app/scripts/sync-frontend-dist.sh
 
 # Keep release-owned TextFSM templates outside the persistent /app/data volume.
-COPY --chown=netops:netops data/textfsm_templates/ /app/release-textfsm-templates/
+COPY data/textfsm_templates/ /app/release-textfsm-templates/
 
 # Seed the shared monitoring volume and keep a defaults copy outside the volume.
 COPY --chown=netops:netops monitoring/vmagent/ /app/artifacts/monitoring/runtime/vmagent/
 COPY --chown=netops:netops monitoring/snmp-exporter/ /app/artifacts/monitoring/runtime/snmp_exporter/
-COPY --chown=netops:netops monitoring/vmagent/ /app/monitoring-defaults/vmagent/
-COPY --chown=netops:netops monitoring/snmp-exporter/ /app/monitoring-defaults/snmp_exporter/
+COPY monitoring/vmagent/ /app/monitoring-defaults/vmagent/
+COPY monitoring/snmp-exporter/ /app/monitoring-defaults/snmp_exporter/
 
 # Keep a single immutable frontend bundle in the image; sync-frontend-dist.sh
 # publishes it atomically into /app/dist at container startup.
-COPY --from=frontend-build --chown=netops:netops /app/dist /app/frontend-dist
+COPY --from=frontend-build /app/dist /app/frontend-dist
 
-# Create runtime directories owned by netops (zero file duplication).
+# Create read-only static mount point (/app/backend/static, root:root) and
+# writable runtime directories owned by netops (zero file duplication).
 # Seed /app/dist with a 0-byte marker so Docker always initializes a fresh
 # nexora-dist named volume with netops:netops ownership (rather than nginx's
 # root-owned default /usr/share/nginx/html).
-RUN mkdir -p /app/dist /app/data /app/data/telemetry-control /app/data/vm-runtime /app/data/remote_desktop_recordings /app/backup /app/data/storage /app/data/spool /app/data/logs /app/artifacts/monitoring/versions /app/artifacts/monitoring/queue /app/artifacts/monitoring/runtime/telemetry && \
+RUN mkdir -p /app/backend/static /app/dist /app/data /app/data/telemetry-control /app/data/vm-runtime /app/data/remote_desktop_recordings /app/backup /app/data/storage /app/data/spool /app/data/logs /app/artifacts/monitoring/versions /app/artifacts/monitoring/queue /app/artifacts/monitoring/runtime/telemetry && \
     touch /app/dist/.nexora-dist && \
     chown -R netops:netops /app/dist /app/data /app/backup /app/artifacts && \
     chmod 2770 /app/data/vm-runtime
