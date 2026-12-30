@@ -1,0 +1,252 @@
+/* Global dark primary navigation rail shared across all authenticated pages. */
+.nx-rail {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  width: clamp(212px, 15vw, 228px);
+  height: 100%;
+  padding-inline: 12px;
+  background: #10233c;
+  color: #bed0e8;
+  font-size: 13px;
+  border-right: 1px solid #0b192c;
+  transition: width 0.16s ease, padding-inline 0.16s ease;
+  z-index: 45;
+}
+
+.nx-rail.is-compact {
+  width: 62px;
+  padding-inline: 8px;
+}
+
+.nx-rail-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 54px;
+  padding: 0 10px;
+  font-size: 20px;
+  font-weight: 700;
+  color: #fff;
+  letter-spacing: -0.6px;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.nx-rail-brand svg {
+  flex-shrink: 0;
+  background: #276cf5;
+  padding: 5px;
+  border-radius: 9px;
+}
+
+.nx-rail-brand span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nx-rail nav {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-block: 6px;
+  scrollbar-width: thin;
+}
+
+.nx-rail-group-label {
+  display: block;
+  font-size: 11px;
+  line-height: 1.3;
+  color: #8fa9c9;
+  padding: 11px 12px 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nx-rail-item {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  height: 36px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #bed0e8;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.nx-rail-item svg {
+  flex-shrink: 0;
+}
+
+.nx-rail-item span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nx-rail-item:hover {
+  background: #203a59;
+  color: #fff;
+}
+
+.nx-rail-item[aria-current='page'] {
+  background: #2665dc;
+  color: #fff;
+  font-weight: 600;
+}
+
+.nx-rail-item.is-parent-active {
+  background: rgba(38, 101, 220, 0.22);
+  color: #fff;
+  font-weight: 600;
+}
+
+.nx-rail-chevron {
+  margin-left: auto;
+  opacity: 0.65;
+  transition: transform 0.16s ease;
+}
+
+.nx-rail-chevron.is-open {
+  transform: rotate(90deg);
+}
+
+.nx-rail-sublist {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 2px 0 4px 19px;
+  padding-left: 10px;
+  border-left: 1px solid rgba(143, 169, 201, 0.24);
+}
+
+.nx-rail-subitem {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #a9c0de;
+  font-size: 12px;
+  line-height: 1.3;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.nx-rail-subitem span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nx-rail-subitem:hover {
+  background: rgba(32, 58, 89, 0.85);
+  color: #fff;
+}
+
+.nx-rail-subitem[aria-current='page'] {
+  background: #2665dc;
+  color: #fff;
+  font-weight: 600;
+}
+
+.nx-rail-subitem.is-child {
+  padding-left: 20px;
+  font-size: 11.5px;
+  min-height: 27px;
+  color: #93add0;
+}
+
+.nx-rail-sublabel {
+  display: block;
+  padding: 6px 10px 2px;
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  color: #7c97bb;
+}
+
+.nx-rail-footer {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 44px;
+  padding: 0 10px;
+  border: 0;
+  border-top: 1px solid #28405d;
+  background: transparent;
+  color: #aac0dd;
+  font-size: 12px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.nx-rail-footer:hover {
+  background: #1b314d;
+  color: #fff;
+}
+
+.nx-rail-footer small {
+  margin-left: auto;
+  color: #8fa9c9;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.nx-rail.is-compact :is(.nx-rail-brand span, .nx-rail-group-label, .nx-rail-item span, .nx-rail-chevron, .nx-rail-sublist, .nx-rail-footer span, .nx-rail-footer small) {
+  display: none;
+}
+
+.nx-rail.is-compact :is(.nx-rail-brand, .nx-rail-item, .nx-rail-footer) {
+  justify-content: center;
+  padding-inline: 0;
+}
+
+.nx-rail.is-compact .nx-rail-item {
+  margin-bottom: 2px;
+}
+
+.nx-rail :focus-visible {
+  outline: 2px solid #528bf1;
+  outline-offset: -2px;
+}
+
+.nx-apps-dialog {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  width: min(620px, 94vw);
+  max-height: 86dvh;
+  padding: 0;
+  border-radius: 14px;
+  border: 1px solid var(--card-border);
+  background: var(--card-bg);
+  color: var(--heading-text);
+  box-shadow: 0 24px 64px rgba(10, 22, 42, 0.35);
+}
+
+.nx-apps-dialog::backdrop {
+  background: rgba(10, 22, 42, 0.45);
+}
+
+@media (max-width: 767px) {
+  .nx-rail {
+    display: none;
+  }
+}

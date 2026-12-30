@@ -1,6 +1,7 @@
-import React, { useCallback } from 'react';
+import React, { useCallback, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import CommandPalette from './CommandPalette';
+import GlobalNavRail from './GlobalNavRail';
 import ModuleSubNav from './ModuleSubNav';
 import TopHeader from './TopHeader';
 import VersionBanner from './VersionBanner';
@@ -117,8 +118,38 @@ const AppLayout: React.FC<AppLayoutProps> = ({
   const handleCloseSidebar = useCallback(() => {
     if (!sidebarCollapsed) onToggleSidebar();
   }, [sidebarCollapsed, onToggleSidebar]);
+  const [railCompactPref, setRailCompactPref] = useState<'auto' | 'compact' | 'expanded'>(() => {
+    try {
+      const saved = localStorage.getItem('nexora_global_rail');
+      return saved === 'compact' || saved === 'expanded' ? saved : 'auto';
+    } catch {
+      return 'auto';
+    }
+  });
+  const isDashboard = activeTab === 'dashboard';
+  const railCompact = railCompactPref === 'compact';
+  const handleToggleRail = useCallback(() => {
+    const nextCompact = !railCompact;
+    const nextPref = nextCompact ? 'compact' : 'expanded';
+    setRailCompactPref(nextPref);
+    try { localStorage.setItem('nexora_global_rail', nextPref); } catch { /* noop */ }
+  }, [railCompact]);
+  const handleExpandRail = useCallback(() => {
+    setRailCompactPref('expanded');
+    try { localStorage.setItem('nexora_global_rail', 'expanded'); } catch { /* noop */ }
+  }, []);
+  const handleOpenSearch = useCallback(() => setCmdPaletteOpen(true), [setCmdPaletteOpen]);
   return (
     <div className="app-shell flex h-screen h-[100dvh] overflow-hidden">
+      <GlobalNavRail
+        language={language}
+        userRole={currentUserRole}
+        currentUser={currentUser}
+        compact={railCompact}
+        onNavigate={onNavigate}
+        onOpenDashboard={onOpenDashboard}
+        onExpandRail={handleExpandRail}
+      />
       <div className="flex-1 flex flex-col overflow-hidden min-w-0">
         <VersionBanner />
         <LicenseBanner language={language} />
@@ -127,7 +158,8 @@ const AppLayout: React.FC<AppLayoutProps> = ({
           resolvedTheme={resolvedTheme}
           themeMode={themeMode}
           sidebarCollapsed={sidebarCollapsed}
-          isHomePage={activeTab === 'dashboard'}
+          railCompact={railCompact}
+          isHomePage={isDashboard}
           pageTitle={pageTitle}
           currentUser={currentUser}
           currentAvatar={currentAvatar}
@@ -139,6 +171,8 @@ const AppLayout: React.FC<AppLayoutProps> = ({
           userMenuRef={userMenuRef}
           renderAvatarContent={renderAvatarContent}
           onToggleSidebar={onToggleSidebar}
+          onToggleRail={handleToggleRail}
+          onOpenSearch={handleOpenSearch}
           onToggleNotifications={onToggleNotifications}
           onToggleUserMenu={onToggleUserMenu}
           onOpenProfile={onOpenProfile}
@@ -157,7 +191,7 @@ const AppLayout: React.FC<AppLayoutProps> = ({
           onNavigate={onNavigate}
         />
         <div className="flex flex-1 overflow-hidden min-h-0 min-w-0">
-          {activeTab !== 'dashboard' && !sidebarCollapsed && (
+          {isMobile && activeTab !== 'dashboard' && !sidebarCollapsed && (
             <ModuleSubNav
               language={language}
               userRole={currentUserRole}
@@ -170,10 +204,12 @@ const AppLayout: React.FC<AppLayoutProps> = ({
             <LicenseModuleGuard language={language}>{children}</LicenseModuleGuard>
           </div>
         </div>
-        <footer className="hidden md:flex h-10 px-8 border-t items-center justify-between nx-micro-text border-[var(--header-border)] text-[var(--muted-text)] bg-[var(--sidebar-bg)]">
-          <span>Copyright (c) {new Date().getFullYear()} {systemInfo?.system_name || 'Nexora'}. All rights reserved.</span>
-          <span className="font-mono">{systemInfo?.version || 'v1.0.9'}</span>
-        </footer>
+        {!isDashboard && (
+          <footer className="hidden md:flex h-9 px-6 border-t items-center justify-between nx-micro-text border-[var(--header-border)] text-[var(--muted-text)] bg-[var(--sidebar-bg)]">
+            <span>Copyright (c) {new Date().getFullYear()} {systemInfo?.system_name || 'Nexora'}. All rights reserved.</span>
+            <span className="font-mono">{systemInfo?.version || 'v1.11.1'}</span>
+          </footer>
+        )}
       </div>
       <CommandPalette
         open={cmdPaletteOpen}

@@ -639,10 +639,10 @@ export default function AccessCenterTab({
             {node.children.length ? (expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />) : <span className="w-3" />}
           </button>
           <button type="button" onClick={() => { setSelectedTreeKey(node.id); setCurrentPage(1); }} aria-current={selected ? 'page' : undefined}
-            className={`flex min-w-0 flex-1 items-center gap-2 rounded-xl border px-2.5 py-2 text-left text-xs transition-all ${selected ? 'border-cyan-200 bg-gradient-to-r from-cyan-50 to-white font-semibold text-cyan-800 shadow-sm' : 'border-transparent text-slate-600 hover:border-slate-100 hover:bg-slate-50'}`}>
-            <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${selected ? 'bg-cyan-100 text-cyan-700' : tone}`}><Icon size={14} /></span>
+            className={`flex min-w-0 flex-1 items-center gap-2 rounded-xl border px-2.5 py-2 text-left text-xs transition-all ${selected ? 'border-cyan-500/35 bg-cyan-500/12 font-semibold text-cyan-700 dark:text-cyan-200 shadow-sm' : 'border-transparent text-[var(--body-text)] hover:border-[var(--card-border)] hover:bg-[var(--app-hover-bg)]'}`}>
+            <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${selected ? 'bg-cyan-500/20 text-cyan-600 dark:text-cyan-300' : tone}`}><Icon size={14} /></span>
             <span className="min-w-0 flex-1 truncate font-medium">{node.label}</span>
-            <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold tabular-nums ${selected ? 'bg-white text-cyan-700 ring-1 ring-cyan-100' : 'bg-slate-100 text-slate-500'}`}>{node.count}</span>
+            <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold tabular-nums ${selected ? 'bg-[var(--card-bg)] text-cyan-700 dark:text-cyan-200 ring-1 ring-cyan-500/25' : 'bg-[var(--ui-surface-muted)] text-[var(--muted-text)]'}`}>{node.count}</span>
           </button>
         </div>
         {expanded && node.children.length > 0 && <div>{node.children.map((child) => renderTreeNode(child, depth + 1))}</div>}
@@ -831,19 +831,19 @@ export default function AccessCenterTab({
         : value === 'offline' ? { label: isZh ? '离线' : 'Offline', className: 'bg-rose-50 text-rose-700' }
           : { label: isZh ? '未知' : 'Unknown', className: 'bg-slate-100 text-slate-600' };
     };
-    const thCls = 'sticky top-0 z-10 bg-slate-50/95 px-3 py-3 text-left text-[11px] font-semibold text-slate-500';
+    const thCls = 'sticky top-0 z-10 bg-[var(--ui-surface-muted)] px-3 py-3 text-left text-[11px] font-semibold text-[var(--muted-text)]';
     return (
       <DataTable className="w-full text-left" style={{ minWidth: 860, tableLayout: 'fixed' }}
         exportConfig={{ filename: 'access-center', language: isZh ? 'zh' : 'en', disabled: entriesUnavailable || filteredDevices.length === 0, exportData: accessExportData }}>
         <colgroup><col style={{ width: '22%' }} /><col style={{ width: '13%' }} /><col style={{ width: '11%' }} /><col style={{ width: '9%' }} /><col /><col style={{ width: CONNECTION_COL_WIDTH }} /></colgroup>
         <thead>
-          <tr className="border-b border-slate-200 bg-slate-50/80">
+          <tr className="border-b border-[var(--card-border)] bg-[var(--ui-surface-muted)]">
             <th className={thCls}>{isZh ? '设备 / IP' : 'Device / IP'}</th>
             <th className={thCls}>{isZh ? '角色 / 类型' : 'Role / type'}</th>
             <th className={thCls}>{isZh ? '站点' : 'Site'}</th>
             <th className={thCls} title={isZh ? '设备状态不代表 SSH、RDP、VNC 或 Web 登录已成功' : 'Device status does not mean SSH, RDP, VNC, or Web login succeeded'}>{isZh ? '设备状态' : 'Device status'}</th>
-            <th style={{ paddingInline: 12 }} className="sticky top-0 z-20 bg-slate-50/95 py-3 text-left text-[11px] font-semibold text-slate-500">{isZh ? '接入入口' : 'Access entry'}</th>
-            <th style={{ paddingInline: 12 }} className="sticky top-0 z-20 bg-slate-50/95 py-3 text-left text-[11px] font-semibold text-slate-500">{isZh ? '连接' : 'Connect'}</th>
+            <th style={{ paddingInline: 12 }} className="sticky top-0 z-20 bg-[var(--ui-surface-muted)] py-3 text-left text-[11px] font-semibold text-[var(--muted-text)]">{isZh ? '接入入口' : 'Access entry'}</th>
+            <th style={{ paddingInline: 12 }} className="sticky top-0 z-20 bg-[var(--ui-surface-muted)] py-3 text-left text-[11px] font-semibold text-[var(--muted-text)]">{isZh ? '连接' : 'Connect'}</th>
           </tr>
         </thead>
         <tbody className="divide-y divide-slate-100">
@@ -915,7 +915,7 @@ export default function AccessCenterTab({
   ];
 
   return (
-    <div className="flex flex-col h-full animate-in fade-in duration-500 overflow-hidden text-slate-700 font-sans" style={{ background: '#f8fafc' }}>
+    <div className="flex flex-col h-full animate-in fade-in duration-500 overflow-hidden bg-[var(--app-bg)] text-[var(--body-text)] font-sans">
       <PageHero
         icon={Database}
         title={isZh ? '操作工作台' : 'Operation Workspace'}
@@ -979,7 +979,7 @@ export default function AccessCenterTab({
                   className="flex min-h-[40px] w-full items-center justify-between gap-2 text-left"
                 >
                   <span className="flex min-w-0 items-center gap-2">
-                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-cyan-50 to-violet-50 text-cyan-600"><FolderTree size={16} /></span>
+                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-cyan-500/15 text-cyan-600 dark:text-cyan-300"><FolderTree size={16} /></span>
                     <span className="min-w-0 truncate text-sm font-bold text-slate-800">{selectedTreeLabel}</span>
                   </span>
                   <span className="flex shrink-0 items-center gap-1.5 text-xs font-semibold text-cyan-700">
@@ -993,7 +993,7 @@ export default function AccessCenterTab({
               <>
                 <div className={`mb-3 border-b border-slate-100 px-2 pb-3 ${accessTreeCollapsed ? 'hidden' : ''}`}>
                   <div className="flex items-center gap-2.5">
-                    <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-cyan-50 to-violet-50 text-cyan-600"><FolderTree size={16} /></span>
+                    <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-cyan-500/15 text-cyan-600 dark:text-cyan-300"><FolderTree size={16} /></span>
                     <div className="min-w-0">
                       <div className="text-sm font-bold text-slate-800">{isZh ? '节点分类' : 'Node groups'}</div>
                       <div className="mt-0.5 truncate text-[11px] text-slate-400">{isZh ? '按站点、类型和角色定位' : 'Find by site, type, or role'}</div>
@@ -1014,12 +1014,12 @@ export default function AccessCenterTab({
               </>
             )}
           </aside>
-          <div className="min-w-0 overflow-visible rounded-2xl border border-slate-200 bg-white shadow-sm">
-            <div className="flex flex-wrap items-center gap-2 border-b border-slate-100 bg-gradient-to-r from-white to-cyan-50/30 px-3 py-2 text-xs text-slate-500">
-              <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-cyan-50 text-cyan-600"><Database size={14} /></span>
+          <div className="min-w-0 overflow-visible rounded-2xl border border-[var(--card-border)] bg-[var(--card-bg)] shadow-sm">
+            <div className="flex flex-wrap items-center gap-2 border-b border-[var(--card-border)] bg-[var(--card-bg)] px-3 py-2 text-xs text-[var(--muted-text)]">
+              <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-cyan-500/15 text-cyan-600 dark:text-cyan-300"><Database size={14} /></span>
               <div>
-                <div className="text-[10px] font-bold uppercase tracking-[0.12em] text-slate-400">{isZh ? '节点清单' : 'Node inventory'}</div>
-                <div className="mt-0.5 flex items-center gap-1.5"><span>{isZh ? '当前分类' : 'Current branch'}:</span><span className="font-semibold text-cyan-700">{selectedTreeLabel}</span></div>
+                <div className="text-[10px] font-bold uppercase tracking-[0.12em] text-[var(--muted-text)]">{isZh ? '节点清单' : 'Node inventory'}</div>
+                <div className="mt-0.5 flex items-center gap-1.5"><span>{isZh ? '当前分类' : 'Current branch'}:</span><span className="font-semibold text-cyan-600 dark:text-cyan-300">{selectedTreeLabel}</span></div>
               </div>
               <span className="ml-auto tabular-nums">{filteredUnavailable ? '—' : totalCount} {isZh ? '台设备' : 'devices'}</span>
             </div>

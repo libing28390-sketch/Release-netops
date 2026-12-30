@@ -64,11 +64,11 @@ export const MyServicesPage: React.FC<{ language: string }> = ({ language }) => 
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedItem, setSelectedItem] = useState<MyServiceItem | null>(null);
   const { data, phase, stale, reload } = usePagedList<MyServiceItem>(
     (signal) => businessApi.myServices({ search, page, page_size: pageSize }, signal), [search, page, pageSize], { pollMs: 60_000 });
   const rows = data?.items || [];
-  const selected = phase === 'ready' && rows.find((row) => row.id === selectedId);
+  const selected = selectedItem ? (rows.find((row) => row.id === selectedItem.id) || selectedItem) : null;
   const abnormal = rows.filter((r) => ['down', 'degraded'].includes(r.monitoring_status || '')).length;
   const clearSearch = () => { setSearchInput(''); setSearch(''); setPage(1); };
   const pastEnd = page > 1 && !!data?.total;
@@ -109,7 +109,7 @@ export const MyServicesPage: React.FC<{ language: string }> = ({ language }) => 
             {rows.map((item) => (
               <MobileCard
                 key={item.id}
-                onClick={() => setSelectedId(item.id)}
+                onClick={() => setSelectedItem(item)}
                 title={item.name}
                 subtitle={<span className="font-mono text-[11px]">{item.service_code} · {serviceTypeLabel(item.service_type, zh)}</span>}
                 badge={(
@@ -157,7 +157,7 @@ export const MyServicesPage: React.FC<{ language: string }> = ({ language }) => 
               </thead>
               <tbody className="divide-y divide-[var(--ui-border)]">
                 {rows.map((item) => (
-                  <tr key={item.id} onClick={() => setSelectedId(item.id)} className="cursor-pointer hover:bg-[var(--ui-surface-muted)]">
+                  <tr key={item.id} onClick={() => setSelectedItem(item)} className="cursor-pointer hover:bg-[var(--ui-surface-muted)]">
                     <td className="px-4 py-3">
                       <div className="font-medium">{item.name}</div>
                       <div className="mt-0.5 font-mono text-[11px] text-[var(--ui-fg-muted)]">{item.service_code} · {serviceTypeLabel(item.service_type, zh)}</div>
@@ -172,7 +172,7 @@ export const MyServicesPage: React.FC<{ language: string }> = ({ language }) => 
                     <td className="whitespace-nowrap px-4 py-3 text-xs text-[var(--ui-fg-muted)]">{formatDateTime(item.last_sample_at)}</td>
                     <TableActionCell className="px-4 py-3 text-center">
                       <ActionIconGroup label={zh ? '线路操作' : 'Actions'}>
-                        <ActionIconButton icon={Eye} label={zh ? `查看 ${item.service_code}` : `View ${item.service_code}`} onClick={(e) => { e.stopPropagation(); setSelectedId(item.id); }} />
+                        <ActionIconButton icon={Eye} label={zh ? `查看 ${item.service_code}` : `View ${item.service_code}`} onClick={(e) => { e.stopPropagation(); setSelectedItem(item); }} />
                       </ActionIconGroup>
                     </TableActionCell>
                   </tr>
@@ -181,12 +181,14 @@ export const MyServicesPage: React.FC<{ language: string }> = ({ language }) => 
             </DataTable>
           </div>
         )}
-        <div className="border-t border-[var(--ui-border)]">
-          <Pagination currentPage={page} itemsPerPage={pageSize} totalItems={data?.total || 0} onPageChange={setPage}
-            onItemsPerPageChange={(size) => { setPageSize(size); setPage(1); }} language={language} alwaysVisible />
-        </div>
+        {phase === 'ready' && data && (rows.length > 0 || page > 1) && (
+          <div className="border-t border-[var(--ui-border)]">
+            <Pagination currentPage={page} itemsPerPage={pageSize} totalItems={data.total} onPageChange={setPage}
+              onItemsPerPageChange={(size) => { setPageSize(size); setPage(1); }} language={language} alwaysVisible />
+          </div>
+        )}
       </div>
-      {selected && <ServiceDialog item={selected} language={language} onClose={() => setSelectedId(null)} />}
+      {selected && <ServiceDialog item={selected} language={language} onClose={() => setSelectedItem(null)} />}
     </PageShell>
   );
 };
@@ -215,12 +217,18 @@ const ServiceDialog: React.FC<{ item: MyServiceItem; language: string; onClose: 
     return () => { cancelled = true; controller.abort(); };
   }, [item.id, changesAttempt]);
   useEffect(() => {
+    const controller = new AbortController();
     let cancelled = false;
     setPoints(null);
     setFailure(null);
-    businessApi.myServiceQuality(item.id, range) .then((body) => { if (!cancelled) setPoints(body.points || []); })
-      .catch((error) => { if (!cancelled) setFailure(classifyFailure(error)); });
-    return () => { cancelled = true; };
+    businessApi.myServiceQuality(item.id, range, controller.signal)
+      .then((body) => { if (!cancelled && !controller.signal.aborted) setPoints(body.points || []); })
+      .catch((error) => {
+        if (!cancelled && !controller.signal.aborted && (error as { name?: string })?.name !== 'AbortError') {
+          setFailure(classifyFailure(error));
+        }
+      });
+    return () => { cancelled = true; controller.abort(); };
   }, [item.id, range, attempt]);
   const summary = points ? summarizeQuality(points) : null;
   return (

@@ -41,6 +41,7 @@ interface TopHeaderProps {
   resolvedTheme: 'light' | 'dark';
   themeMode: ThemeMode;
   sidebarCollapsed: boolean;
+  railCompact?: boolean;
   isHomePage?: boolean;
   pageTitle: string;
   currentUser: SessionUser;
@@ -53,6 +54,8 @@ interface TopHeaderProps {
   userMenuRef: React.RefObject<HTMLDivElement | null>;
   renderAvatarContent: (avatarValue: string, fallbackIconSize: number) => React.ReactNode;
   onToggleSidebar: () => void;
+  onToggleRail?: () => void;
+  onOpenSearch?: () => void;
   onToggleNotifications: () => void;
   onToggleUserMenu: () => void;
   onOpenProfile: () => void;
@@ -76,6 +79,7 @@ const TopHeader: React.FC<TopHeaderProps> = ({
   resolvedTheme,
   themeMode,
   sidebarCollapsed,
+  railCompact = false,
   isHomePage = false,
   pageTitle,
   currentUser,
@@ -88,6 +92,8 @@ const TopHeader: React.FC<TopHeaderProps> = ({
   userMenuRef,
   renderAvatarContent,
   onToggleSidebar,
+  onToggleRail,
+  onOpenSearch,
   onToggleNotifications,
   onToggleUserMenu,
   onOpenProfile,
@@ -166,103 +172,96 @@ const ROLE_LEVEL: Record<string, number> = { Administrator: 3, Operator: 2, View
   // Auto-focus search when opened
   useEffect(() => { if (appSwitcherOpen) { setTimeout(() => appSearchRef.current?.focus(), 60); } }, [appSwitcherOpen]);
   return (
-    <header className="theme-header pt-safe md:pt-0 h-[calc(3.5rem+var(--safe-top))] md:h-16 shadow-sm px-2.5 sm:px-3 md:px-8 flex items-center justify-between gap-2 z-[40] min-w-0">
-      <div className="flex items-center gap-1.5 sm:gap-2 md:gap-4 flex-1 min-w-0">
-        {isHomePage ? (
-          /* Home page: Grid icon + Nexora branding */
-          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
-            <div className="w-9 h-9 rounded-xl flex items-center justify-center flex-shrink-0" style={{ background: 'rgba(0,120,212,0.08)' }} >
-              <Grid3X3 size={19} strokeWidth={1.8} style={{ color: '#0078d4' }} />
-            </div>
-            <div className="min-w-0">
-              <h2 style={{ color: 'var(--heading-text)' }} className="text-base md:text-lg font-bold tracking-tight leading-none truncate"> {systemInfo?.system_name || 'Nexora'} </h2>
-              <p style={{ color: 'var(--dim-text)' }} className="text-[11px] hidden sm:block mt-0.5 leading-none truncate"> {language === 'zh' ? '智能网络中枢' : 'Smart Net Hub'} </p>
-            </div>
-          </div>
-        ) : (
-          /* Normal pages: home grid + sidebar toggle + page title */
-          <div className="flex items-center gap-1 sm:gap-2 md:gap-3 min-w-0 flex-1">
-            <button
-              onClick={onOpenDashboard}
-              title={language === 'zh' ? '返回功能中心' : 'Back to Home'}
-              className={`p-1.5 sm:p-2 rounded-lg transition-all flex-shrink-0 ${resolvedTheme === 'dark' ? 'text-blue-400 hover:bg-white/10' : 'text-blue-600 hover:bg-blue-50/50'}`}
-            >
-              <Grid3X3 size={18} strokeWidth={1.8} />
-            </button>
-            <div className={`w-px h-5 flex-shrink-0 ${resolvedTheme === 'dark' ? 'bg-white/10' : 'bg-black/10'}`} />
-            <button
-              onClick={onToggleSidebar}
-              title={language === 'zh' ? (sidebarCollapsed ? '展开侧栏' : '收起侧栏') : (sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar')}
-              className={`p-1.5 sm:p-2 rounded-lg transition-all flex-shrink-0 ${resolvedTheme === 'dark' ? 'text-white/55 hover:text-white hover:bg-white/10' : 'text-black/45 hover:text-black hover:bg-black/5'}`}
-            >
-              <span className="md:hidden"><Menu size={20} /></span>
-              <span className="hidden md:inline">{sidebarCollapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}</span>
-            </button>
-            <div className="relative min-w-0" ref={appSwitcherRef}>
-              <button
-                onClick={() => { setAppSwitcherOpen(v => !v); setAppSearch(''); }}
-                className={`flex items-center gap-1 rounded-lg px-1 sm:px-1.5 py-1 transition-all max-w-full min-w-0 ${resolvedTheme === 'dark' ? 'hover:bg-white/10' : 'hover:bg-black/[0.04]'}`}
-              >
-                <div className="min-w-0">
-                  <h2 className={`text-sm sm:text-base md:text-lg font-semibold tracking-tight truncate text-left ${resolvedTheme === 'dark' ? 'text-white/92' : 'text-black/85'}`}>
-                    {pageTitle}
-                  </h2>
-                  <p className={`text-[11px] hidden sm:block text-left truncate ${resolvedTheme === 'dark' ? 'text-white/45' : 'text-black/40'}`}>
-                    {new Date().toLocaleDateString()} · {systemInfo?.system_name || 'Nexora'} Control Plane
-                  </p>
-                </div>
-                <ChevronDown size={14} className={`flex-shrink-0 ml-0.5 sm:ml-1 transition-transform ${appSwitcherOpen ? 'rotate-180' : ''} ${resolvedTheme === 'dark' ? 'text-white/45' : 'text-black/35'}`} />
-              </button>
-              {appSwitcherOpen && (
-                <div
-                  className={`fixed left-4 top-[calc(3.5rem+var(--safe-top)+0.25rem)] sm:absolute sm:top-full sm:left-0 sm:mt-1.5 w-[calc(100vw-2rem)] sm:w-64 max-w-64 rounded-xl shadow-2xl z-50 overflow-hidden transition-all duration-150 ${resolvedTheme === 'dark' ? 'bg-[#121c2d] border border-white/10' : 'bg-white border border-black/10'}`}
-                >
-                  {/* Search */}
-                  <div className={`px-3 py-2.5 border-b ${resolvedTheme === 'dark' ? 'border-white/10' : 'border-black/[0.06]'}`}>
-                    <div className={`flex items-center gap-2 rounded-lg px-2.5 py-1.5 ${resolvedTheme === 'dark' ? 'bg-white/[0.06]' : 'bg-black/[0.03]'}`}>
-                      <Search size={14} className={resolvedTheme === 'dark' ? 'text-white/40' : 'text-black/35'} />
-                      <input type="search"
-                        ref={appSearchRef}
-                        value={appSearch}
-                        onChange={e => setAppSearch(e.target.value)}
-                        placeholder={language === 'zh' ? '搜索应用...' : 'Search apps...'}
-                        className={`flex-1 bg-transparent text-[13px] outline-none placeholder:opacity-50 ${resolvedTheme === 'dark' ? 'text-white/90 placeholder:text-white/35' : 'text-black/80 placeholder:text-black/35'}`}
-                      />
-                    </div>
-                  </div>
-                  {/* App list */}
-                  <div className="max-h-[min(400px,calc(100dvh-8rem))] overflow-auto py-1">
-                    {filteredApps.length === 0 ? (
-                      <p className={`text-center text-xs py-4 ${resolvedTheme === 'dark' ? 'text-white/40' : 'text-black/40'}`}>
-                        {language === 'zh' ? '无匹配结果' : 'No results'}
-                      </p>
-                    ) : filteredApps.map(app => {
-                      const Icon = app.icon;
-                      return (
-                        <button
-                          key={app.id}
-                          onClick={() => {
-                            setAppSwitcherOpen(false);
-                            setAppSearch('');
-                            if (onNavigate) onNavigate(app.path);
-                          }}
-                          className={`w-full flex items-center gap-3 px-3.5 py-2 text-left transition-colors ${resolvedTheme === 'dark' ? 'hover:bg-white/[0.06]' : 'hover:bg-black/[0.03]'}`}
-                        >
-                          <div className="w-7 h-7 rounded-lg flex items-center justify-center flex-shrink-0" style={{ background: app.accent + '18' }} >
-                            <Icon size={15} style={{ color: app.accent }} />
-                          </div>
-                          <span className={`text-[13px] font-medium truncate ${resolvedTheme === 'dark' ? 'text-white/85' : 'text-black/75'}`}>
-                            {language === 'zh' ? app.label : app.labelEn}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
+    <header className="theme-header pt-safe md:pt-0 h-[calc(3.375rem+var(--safe-top))] md:h-[54px] flex-shrink-0 border-b border-[var(--card-border)] px-3 md:px-5 flex items-center justify-between gap-2 z-[40] min-w-0">
+      <div className="flex items-center gap-2 md:gap-3 flex-1 min-w-0">
+        {onToggleRail && (
+          <button
+            type="button"
+            onClick={onToggleRail}
+            title={language === 'zh' ? (railCompact ? '展开主导航' : '收起主导航') : (railCompact ? 'Expand navigation' : 'Collapse navigation')}
+            aria-label={language === 'zh' ? (railCompact ? '展开主导航' : '收起主导航') : (railCompact ? 'Expand navigation' : 'Collapse navigation')}
+            className={`hidden md:inline-flex p-1.5 rounded-lg transition-all flex-shrink-0 ${resolvedTheme === 'dark' ? 'text-white/60 hover:text-white hover:bg-white/10' : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100'}`}
+          >
+            {railCompact ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}
+          </button>
         )}
+        <button
+          type="button"
+          onClick={isHomePage ? onOpenDashboard : onToggleSidebar}
+          title={language === 'zh' ? (isHomePage ? '返回首页' : sidebarCollapsed ? '展开模块菜单' : '收起模块菜单') : 'Toggle menu'}
+          className={`inline-flex md:hidden p-1.5 rounded-lg transition-all flex-shrink-0 ${resolvedTheme === 'dark' ? 'text-white/60 hover:text-white hover:bg-white/10' : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100'}`}
+        >
+          <Menu size={20} />
+        </button>
+        {!isHomePage && (
+          <span className={`hidden md:inline-flex items-center px-1.5 text-sm font-semibold truncate max-w-[180px] flex-shrink-0 ${resolvedTheme === 'dark' ? 'text-white/90' : 'text-slate-800'}`}>
+            {pageTitle}
+          </span>
+        )}
+        <div className="relative min-w-0 flex-1 max-w-[360px]" ref={appSwitcherRef}>
+          <button
+            type="button"
+            onClick={() => {
+              if (onOpenSearch) {
+                onOpenSearch();
+              } else {
+                setAppSwitcherOpen(v => !v);
+                setAppSearch('');
+              }
+            }}
+            aria-label={language === 'zh' ? '搜索设备、IP、站点或功能' : 'Search devices, IPs, sites or apps'}
+            className={`flex h-8 w-full items-center gap-2 rounded-lg border px-2.5 text-left text-xs transition-all ${resolvedTheme === 'dark' ? 'border-white/10 bg-white/[0.05] text-white/55 hover:border-blue-400/50 hover:text-white/80' : 'border-[#e0e7f1] bg-[#f5f8fd] text-[#61748e] hover:border-[#90b7f6] hover:text-[#14263e]'}`}
+          >
+            <Search size={14} className="flex-shrink-0 opacity-80" />
+            <span className="truncate flex-1">{language === 'zh' ? '搜索设备、IP、站点或功能' : 'Search devices, IPs, sites or apps'}</span>
+            <kbd className={`hidden sm:inline-flex items-center rounded border px-1 py-0 text-[10px] font-mono ${resolvedTheme === 'dark' ? 'border-white/15 text-white/40' : 'border-slate-200 bg-white text-slate-400'}`}>⌘K</kbd>
+          </button>
+          {!onOpenSearch && appSwitcherOpen && (
+            <div
+              className={`fixed left-4 top-[calc(3.5rem+var(--safe-top)+0.25rem)] sm:absolute sm:top-full sm:left-0 sm:mt-1.5 w-[calc(100vw-2rem)] sm:w-64 max-w-64 rounded-xl shadow-2xl z-50 overflow-hidden transition-all duration-150 ${resolvedTheme === 'dark' ? 'bg-[#121c2d] border border-white/10' : 'bg-white border border-black/10'}`}
+            >
+              <div className={`px-3 py-2.5 border-b ${resolvedTheme === 'dark' ? 'border-white/10' : 'border-black/[0.06]'}`}>
+                <div className={`flex items-center gap-2 rounded-lg px-2.5 py-1.5 ${resolvedTheme === 'dark' ? 'bg-white/[0.06]' : 'bg-black/[0.03]'}`}>
+                  <Search size={14} className={resolvedTheme === 'dark' ? 'text-white/40' : 'text-black/35'} />
+                  <input type="search"
+                    ref={appSearchRef}
+                    value={appSearch}
+                    onChange={e => setAppSearch(e.target.value)}
+                    placeholder={language === 'zh' ? '搜索应用...' : 'Search apps...'}
+                    className={`flex-1 bg-transparent text-[13px] outline-none placeholder:opacity-50 ${resolvedTheme === 'dark' ? 'text-white/90 placeholder:text-white/35' : 'text-black/80 placeholder:text-black/35'}`}
+                  />
+                </div>
+              </div>
+              <div className="max-h-[min(400px,calc(100dvh-8rem))] overflow-auto py-1">
+                {filteredApps.length === 0 ? (
+                  <p className={`text-center text-xs py-4 ${resolvedTheme === 'dark' ? 'text-white/40' : 'text-black/40'}`}>
+                    {language === 'zh' ? '无匹配结果' : 'No results'}
+                  </p>
+                ) : filteredApps.map(app => {
+                  const Icon = app.icon;
+                  return (
+                    <button
+                      key={app.id}
+                      onClick={() => {
+                        setAppSwitcherOpen(false);
+                        setAppSearch('');
+                        if (onNavigate) onNavigate(app.path);
+                      }}
+                      className={`w-full flex items-center gap-3 px-3.5 py-2 text-left transition-colors ${resolvedTheme === 'dark' ? 'hover:bg-white/[0.06]' : 'hover:bg-black/[0.03]'}`}
+                    >
+                      <div className="w-7 h-7 rounded-lg flex items-center justify-center flex-shrink-0" style={{ background: app.accent + '18' }} >
+                        <Icon size={15} style={{ color: app.accent }} />
+                      </div>
+                      <span className={`text-[13px] font-medium truncate ${resolvedTheme === 'dark' ? 'text-white/85' : 'text-black/75'}`}>
+                        {language === 'zh' ? app.label : app.labelEn}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
       </div>
       <div className="relative flex items-center gap-1 sm:gap-2 md:gap-3 flex-shrink-0" ref={userMenuRef}>
         <div className="relative">

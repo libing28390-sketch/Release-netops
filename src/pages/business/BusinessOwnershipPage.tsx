@@ -1,5 +1,5 @@
 /** Administrator: sales ownership of WAN services, assignment history and monitoring evidence sources. */
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpRight, Gauge, History, Pencil, Plus, Radar, RefreshCw, UserCheck } from 'lucide-react';
 import { DataTable } from '../../components/DataTable';
 import Pagination from '../../components/Pagination';
@@ -190,7 +190,7 @@ const BusinessOwnershipPage: React.FC<AdminPageProps> = ({ language, showToast }
         )}
       </div>
       {editing && (
-        <AssignDialog row={editing} options={options} optionsError={optionsError} onRetryOptions={() => void loadSalesOptions()} language={language} onClose={() => setEditing(null)}
+        <AssignDialog key={editing.id} row={editing} options={options} optionsError={optionsError} onRetryOptions={() => void loadSalesOptions()} language={language} onClose={() => setEditing(null)}
           onSaved={() => { setEditing(null); showToast(zh ? '负责人已更新' : 'Owner updated', 'success'); void reload(); }}
           onConflict={() => void reload()} />
       )}
@@ -214,12 +214,22 @@ const AssignDialog: React.FC<{
     },
     (code) => ownerError(code, zh, onConflict),
   );
+  const selectOptions = useMemo(() => {
+    const base = options.map((o) => ({ value: o.id, label: o.display_name }));
+    if (row.sales_user_id && !options.some((o) => o.id === row.sales_user_id)) {
+      base.unshift({
+        value: row.sales_user_id,
+        label: `${row.sales_name || row.sales_user_id}${zh ? '（已停用）' : ' (inactive)'}`,
+      });
+    }
+    return base;
+  }, [options, row.sales_name, row.sales_user_id, zh]);
   return (
     <TicketDialog title={row.sales_user_id ? (zh ? '转交或解除负责销售' : 'Transfer or clear owner') : (zh ? '分配负责销售' : 'Assign owner')}
       description={`${row.service_code} · ${row.name}`} onClose={onClose} closeDisabled={busy} language={language} widthClassName="max-w-lg" className={BUSINESS_DIALOG_CLASS} bodyClassName="space-y-4"
       actions={<><ActionButton onClick={onClose} disabled={busy}>{zh ? '取消' : 'Cancel'}</ActionButton><ActionButton variant="primary" disabled={busy || unchanged || !reason.trim()} onClick={() => void save()}>{zh ? '保存' : 'Save'}</ActionButton></>}>
       <SelectField label={zh ? '负责销售' : 'Sales owner'} value={target} onChange={setTarget} language={zh ? 'zh' : 'en'} disabled={busy}
-        placeholder={zh ? '（解除，不分配）' : '(clear)'} options={options.map((o) => ({ value: o.id, label: o.display_name }))}
+        placeholder={zh ? '（解除，不分配）' : '(clear)'} options={selectOptions}
         helperText={!optionsError && options.length === 0 ? (zh ? '还没有可用的销售账号：请在用户管理中新建账号类型为“销售人员”的用户。' : 'No sales accounts yet; create one in Users.') : undefined}
         helperTone={!optionsError && options.length === 0 ? 'warning' : 'neutral'} />
       {optionsError && (
@@ -298,8 +308,22 @@ const ServiceInfoDialog: React.FC<{ row: ServiceOwnerRow; language: string; onCl
       loadAbort.current?.abort();
     };
   }, [load]);
+  const validateChangeForm = (): string | false => {
+    if (!changeForm.reason.trim()) return zh ? '请填写变更原因。' : 'Reason is required.';
+    const isBw = changeForm.change_type === 'activation' || changeForm.change_type === 'upgrade' || changeForm.change_type === 'downgrade';
+    if (isBw) {
+      for (const [label, raw] of [[zh ? '下行带宽' : 'Downstream', changeForm.down], [zh ? '上行带宽' : 'Upstream', changeForm.up]] as const) {
+        if (!raw.trim()) continue;
+        const bps = Math.round(Number(raw) * 1_000_000);
+        if (!Number.isFinite(bps) || bps <= 0 || bps > 400_000_000_000) {
+          return zh ? `${label}必须是 1 bps 至 400 Gbps 之间的有效数字。` : `${label} must be between 1 bps and 400 Gbps.`;
+        }
+      }
+    }
+    return false;
+  };
   const { busy: changeBusy, error: changeError, submit: submitChange } = useAdminSubmit(
-    !changeForm.reason.trim() && (zh ? '请填写变更原因。' : 'Reason is required.'),
+    validateChangeForm(),
     async () => {
       const isBwChange = changeForm.change_type === 'activation' || changeForm.change_type === 'upgrade' || changeForm.change_type === 'downgrade';
       const downBps = isBwChange && changeForm.down.trim() ? Math.round(Number(changeForm.down) * 1_000_000) : null;
@@ -319,19 +343,25 @@ const ServiceInfoDialog: React.FC<{ row: ServiceOwnerRow; language: string; onCl
     },
     () => undefined,
   );
+  const freshnessNum = Number(form.freshness);
+  const validateSourceForm = !form.source_ref.trim()
+    ? (zh ? '请填写来源编号。' : 'Source reference is required.')
+    : (!Number.isInteger(freshnessNum) || freshnessNum < 30 || freshnessNum > 86400)
+      ? (zh ? '有效期必须是 30 到 86400 之间的整数秒。' : 'Freshness must be an integer between 30 and 86400 seconds.')
+      : false;
   const { busy, error, submit: register } = useAdminSubmit(
-    !form.source_ref.trim() && (zh ? '请填写来源编号。' : 'Source reference is required.'),
+    validateSourceForm,
     async () => {
-      await businessApi.addEvidenceSource(row.id, { source_kind: form.source_kind, source_ref: form.source_ref.trim(), path_scope: form.path_scope, direction: form.direction, freshness_window_sec: Number(form.freshness) || 300 });
+      await businessApi.addEvidenceSource(row.id, { source_kind: form.source_kind, source_ref: form.source_ref.trim(), path_scope: form.path_scope, direction: form.direction, freshness_window_sec: freshnessNum });
       showToast(zh ? '已登记监控来源' : 'Source registered', 'success');
       setForm((f) => ({ ...f, source_ref: '' }));
       await load();
     },
-    (code) => ownerError(code, zh),
+    () => undefined,
   );
   return (
     <TicketDialog title={`${row.service_code} · ${row.name}`} description={zh ? '生命周期变更履历、归属历史与监控数据来源' : 'Lifecycle change history, ownership and monitoring sources'}
-      onClose={onClose} language={language} widthClassName="max-w-4xl" className={BUSINESS_DIALOG_CLASS} bodyClassName="space-y-4">
+      onClose={onClose} closeDisabled={busy || changeBusy} language={language} widthClassName="max-w-4xl" className={BUSINESS_DIALOG_CLASS} bodyClassName="space-y-4">
       {failed && <FailureState failure="error" zh={zh} onRetry={() => void load()} />}
       {!failed && !history && <LoadingState zh={zh} />}
       {history && (

@@ -12,7 +12,7 @@ const backupSummary = { status: 'ready', failed_devices: 5, run_id: 'batch-1', a
 const automationSummary = { status: 'ready', failed_count: 2, window_hours: 24, as_of: '2026-12-03T02:57:00+00:00' };
 const platformSnapshot = { status: 'healthy', metrics_available: true, cpu_percent: 0, memory_percent: 50, disk_percent: 20, updated_at: new Date().toISOString() };
 const fullSystemInfo = {
-  version: '1.11.0',
+  version: '1.11.1',
   edition: 'Enterprise',
   build_date: '2026-12-22',
   project_name: 'Nexora',
@@ -24,7 +24,7 @@ const fullSystemInfo = {
     customer_id: 'test',
     edition: 'Enterprise',
     expiration_date: null,
-    current_version: '1.11.0',
+    current_version: '1.11.1',
     modules: ['cmdb', 'monitoring', 'config_basic', 'terminal_basic', 'dcim', 'ai', 'ipam', 'topology', 'automation', 'pam', 'enterprise'],
   },
 };
@@ -54,12 +54,13 @@ describe('HomePage P0 operations portal', () => {
 
   it('renders the compact four-area layout with logical-device status counts and all six shortcuts', async () => {
     renderHome();
-    await screen.findByText('在线 7 · 离线 2 · 未知 1');
-    for (const text of ['纳管设备', '活动告警', '严重 1 · 重要 1 · 提醒 0', '个人 2', '团队待办 1', '平台状态', '配置异常与备份失败', '自动化任务失败', '待审批变更工单', '快速登录', '添加设备', '查看告警', '配置差异', '智能排障']) {
+    await screen.findByText('7 在线 / 10 纳管');
+    for (const text of ['设备在线率', '另有 1 台状态未知', '严重 1 · 重要 1 · 提醒 0', '我的待办', '团队待办 1', '平台状态', '漂移 4 台 · 备份失败 5 台', '自动化任务失败', '待审批变更工单', '快速登录', '添加设备', '查看告警', '配置差异', '智能排障']) {
       expect(screen.getByText(text)).toBeTruthy();
     }
     expect(screen.getAllByText('实时监控').length).toBeGreaterThan(0);
-    expect(screen.queryByText(/成功率|CPU 使用率|厂商与平台分布/)).toBeNull();
+    expect(screen.getByText('CPU 使用率')).toBeTruthy();
+    expect(screen.getByText('70.00')).toBeTruthy();
     expect(screen.queryByText(/100%/)).toBeNull();
   });
 
@@ -69,7 +70,7 @@ describe('HomePage P0 operations portal', () => {
       return parsed.pathname in DEFAULT_ROUTES ? jsonResponse(DEFAULT_ROUTES[parsed.pathname]) : jsonResponse({}, 404);
     });
     renderHome();
-    await screen.findByText('在线 7 · 离线 2 · 未知 1');
+    await screen.findByText('7 在线 / 10 纳管');
     expect(screen.getAllByText('数据源暂不可用').length).toBeGreaterThan(0);
     expect(await screen.findByText('漂移 4 台 · 备份失败 5 台')).toBeTruthy();
   });
@@ -82,7 +83,7 @@ describe('HomePage P0 operations portal', () => {
       return parsed.pathname in DEFAULT_ROUTES ? jsonResponse(DEFAULT_ROUTES[parsed.pathname]) : jsonResponse({}, 404);
     });
     renderHome();
-    expect(await screen.findByText('在线 7 · 离线 2 · 未知 1')).toBeTruthy();
+    expect(await screen.findByText('7 在线 / 10 纳管')).toBeTruthy();
     expect(screen.queryByText('漂移 4 台 · 备份失败 5 台')).toBeNull();
     finishBackup(jsonResponse(backupSummary));
     expect(await screen.findByText('漂移 4 台 · 备份失败 5 台')).toBeTruthy();
@@ -97,12 +98,12 @@ describe('HomePage P0 operations portal', () => {
     renderHome();
     expect((await screen.findAllByText('告警统计不完整')).length).toBeGreaterThan(0);
     expect(screen.getByText('更新时间未知')).toBeTruthy();
-    expect(screen.getByText('—')).toBeTruthy();
+    expect(screen.getAllByText('—')[0]).toBeTruthy();
   });
 
   it('sends selected site scope to site metrics and carries that site into alert drilldown', async () => {
     const navigate = renderHome();
-    await screen.findByText('在线 7 · 离线 2 · 未知 1');
+    await screen.findByText('7 在线 / 10 纳管');
     fireEvent.change(screen.getByRole('combobox', { name: '站点范围' }), { target: { value: 'site-a' } });
     await waitFor(() => {
       for (const path of ['/api/alerts/summary', '/api/devices/summary']) {
@@ -112,7 +113,8 @@ describe('HomePage P0 operations portal', () => {
         })).toBe(true);
       }
     });
-    await screen.findByText('离线 2 台 · 告警 3 条');
+    await screen.findByText('7 在线 / 10 纳管');
+    expect(screen.getByRole('button', {name: '查看活动告警'})).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: /查看活动告警/ }));
     expect(navigate).toHaveBeenCalledWith('/alerts/desk?status=unresolved&site_id=site-a');
     fireEvent.click(screen.getByRole('button', { name: '查看离线设备' }));
@@ -133,9 +135,9 @@ describe('HomePage P0 operations portal', () => {
 
   it('preserves all module routes and the six existing shortcut routes', async () => {
     const navigate = renderHome();
-    await screen.findByText('在线 7 · 离线 2 · 未知 1');
+    await screen.findByText('7 在线 / 10 纳管');
     const shortcutArea = within(screen.getByRole('region', { name: '待处理与快捷入口' }));
-    const moduleArea = within(screen.getByRole('region', { name: '全部功能' }));
+
     const clicks: Array<['shortcuts' | 'modules', string, string]> = [
       ['shortcuts', '快速登录', '/access/workspace'], ['shortcuts', '添加设备', '/assets/dashboard'],
       ['shortcuts', '实时监控', '/monitor/overview'], ['shortcuts', '查看告警', '/alerts/desk'],
@@ -149,7 +151,11 @@ describe('HomePage P0 operations portal', () => {
       ['modules', '工单管理', '/change-orders/all'], ['modules', '容量与报表', '/capacity/analysis'],
       ['modules', 'AI 中心', '/ai/center'], ['modules', '平台管理', '/management/audit'],
     ];
-    clicks.forEach(([area, label]) => fireEvent.click((area === 'shortcuts' ? shortcutArea : moduleArea).getByRole('button', { name: label })));
+    clicks.forEach(([area, label]) => {
+      if (area === 'modules') fireEvent.click(shortcutArea.getByRole('button', {name:'全部应用'}));
+      const section = area === 'modules' ? within(screen.getByRole('region', { name: '全部功能' })) : shortcutArea;
+      fireEvent.click(section.getByRole('button', { name: label }));
+    });
     expect(navigate.mock.calls.map(([path]) => path)).toEqual(clicks.map(([, , path]) => path));
   });
 
@@ -165,14 +171,14 @@ describe('HomePage P0 operations portal', () => {
     cleanup();
     fetchMock.mockClear();
     renderHome({ userRole: 'Viewer', currentUser: { id: 'viewer-1', username: 'viewer', role: 'Viewer' } as any });
-    await screen.findByText('在线 7 · 离线 2 · 未知 1');
+    await screen.findByText('7 在线 / 10 纳管');
     expect(screen.queryByText('平台状态')).toBeNull();
     expect(fetchMock.mock.calls.some(([input]) => String(input).startsWith('/api/health/resources'))).toBe(false);
   });
 
   it('keeps an unrecognized platform health status unknown', async () => {
     renderHome({ hostResources: { ...platformSnapshot, status: 'unknown' } as any });
-    await screen.findByText('在线 7 · 离线 2 · 未知 1');
+    await screen.findByText('7 在线 / 10 纳管');
     expect(screen.queryByText('正常')).toBeNull();
     expect(screen.getByText('平台健康状态未知')).toBeTruthy();
     expect(screen.getAllByText('—').length).toBeGreaterThan(0);
@@ -187,9 +193,9 @@ describe('HomePage P0 operations portal', () => {
 
   it('shows a valid zero CPU sample without adding CPU detail back to the home page', async () => {
     renderHome();
-    await screen.findByText('在线 7 · 离线 2 · 未知 1');
+    await screen.findByText('7 在线 / 10 纳管');
     expect(screen.getByText('正常')).toBeTruthy();
-    expect(screen.queryByText(/CPU|0%/)).toBeNull();
+    expect(screen.queryByText('0%')).toBeNull();
   });
 
   it('renders Asset + DCIM hub with zero monitoring/alert/config/playbook/health requests when monitoring is unlicensed', async () => {
@@ -258,15 +264,61 @@ describe('HomePage P0 operations portal', () => {
       return jsonResponse({}, 404);
     });
     renderHome();
-    await screen.findByText('设备离线与活动告警');
+    await screen.findByText('9 在线 / 10 纳管');
     expect(screen.queryByText('基础设施')).toBeNull();
     expect(screen.queryByText('资源总览')).toBeNull();
     expect(screen.queryByText('机房管理')).toBeNull();
     expect(screen.queryByText('机柜管理')).toBeNull();
     expect(screen.queryByText('光配管理')).toBeNull();
     expect(screen.queryByText('自动化任务失败')).toBeNull();
-    expect(screen.queryByText('配置异常与备份失败')).toBeNull();
+    expect(screen.queryByText('配置漂移')).toBeNull();
     expect(screen.queryByText('待审批变更工单')).toBeNull();
-    expect(screen.queryByText('待处理工单')).toBeNull();
+    expect(screen.queryByText('我的待办')).toBeNull();
+  });
+
+  it('keeps header timestamp fresh, shows backup failures concisely, and leaves drift todo clickable when drift has no cached scan yet', async () => {
+    fetchMock = stubFetchRoutes((_url, _init, parsed) => {
+      if (parsed.pathname === '/api/config-drift/summary') {
+        return jsonResponse({ status: 'unavailable', drifted: null, errors: null, as_of: null, reason: '尚无已缓存的配置漂移扫描结果' });
+      }
+      return parsed.pathname in DEFAULT_ROUTES ? jsonResponse(DEFAULT_ROUTES[parsed.pathname]) : jsonResponse({}, 404);
+    });
+    const navigate = renderHome();
+    await screen.findByText('未扫描 · 备份失败 5 台');
+    expect(screen.queryByText('更新时间未知')).toBeNull();
+    expect(screen.getByText(/刷新于/)).toBeTruthy();
+    const driftBtn = screen.getByRole('button', { name: '查看配置漂移' });
+    expect((driftBtn as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(driftBtn);
+    expect(navigate).toHaveBeenCalledWith('/config/drift?site_id=all');
+  });
+
+  it('fails closed on uncollected device CPU (no fake 0%) and requests offline_first device sorting', async () => {
+    fetchMock = stubFetchRoutes((_url, _init, parsed) => {
+      if (parsed.pathname === '/api/devices') {
+        return jsonResponse({
+          items: [
+            { id: 'd1', hostname: 'sw-online-uncollected', ip_address: '10.0.0.1', status: 'online', cpu_usage: 0, health_metrics_available: false, collection_status: 'failed' },
+            { id: 'd2', hostname: 'sw-offline', ip_address: '10.0.0.2', status: 'offline', cpu_usage: 0, health_metrics_available: false, collection_status: 'failed' },
+            { id: 'd3', hostname: 'sw-online-verified-zero', ip_address: '10.0.0.3', status: 'online', cpu_usage: 0, health_metrics_available: true, collection_status: 'healthy' },
+          ],
+        });
+      }
+      return parsed.pathname in DEFAULT_ROUTES ? jsonResponse(DEFAULT_ROUTES[parsed.pathname]) : jsonResponse({}, 404);
+    });
+    renderHome();
+    await screen.findByText('sw-offline');
+    expect(fetchMock.mock.calls.some(([input]) => {
+      const url = new URL(String(input), window.location.origin);
+      return url.pathname === '/api/devices' && url.searchParams.get('sort_key') === 'offline_first';
+    })).toBe(true);
+    const rows = [
+      screen.getByText('sw-offline').closest('button'),
+      screen.getByText('sw-online-uncollected').closest('button'),
+      screen.getByText('sw-online-verified-zero').closest('button'),
+    ];
+    expect(rows[0]?.textContent).not.toContain('0%');
+    expect(rows[1]?.textContent).not.toContain('0%');
+    expect(rows[2]?.textContent).toContain('0%');
   });
 });

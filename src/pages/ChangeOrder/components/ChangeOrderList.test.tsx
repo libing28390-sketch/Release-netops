@@ -83,14 +83,14 @@ describe('ChangeOrderList feedback and controls', () => {
     expect(props.setBookmarkFilter).toHaveBeenCalledWith(true);
     expect(props.setPage).toHaveBeenCalledWith(1);
   });
-  it('renders 10 separate columns and shows the responsible reviewer with order details', () => {
+  it('renders 6 streamlined columns and shows the responsible reviewer with order details', () => {
     const order: ChangeOrder = {
       id: 'order-1',
       order_number: 'CO-1',
       title: 'Core switch change',
       description: '',
       order_type: 'config_change',
-      priority: 'medium',
+      priority: 'high',
       status: 'initial_review',
       requester_id: 'requester-id',
       requester_username: 'requester',
@@ -123,26 +123,26 @@ describe('ChangeOrderList feedback and controls', () => {
     const table = screen.getByRole('table');
     const headers = screen.getAllByRole('columnheader');
     expect(headers.map((h) => h.textContent?.trim())).toEqual([
-      'Order #', 'Title', 'Type', 'Priority', 'Status', 'Current handling', 'Requester', 'Change window', 'Created', 'Actions',
+      'Change Order', 'Status', 'Current handling', 'Change window', 'Requester / Created', 'Actions',
     ]);
     const dataRow = within(table).getAllByRole('row')[1];
     const cells = within(dataRow).getAllByRole('cell');
-    expect(cells).toHaveLength(10);
+    expect(cells).toHaveLength(6);
     expect(cells[0].textContent).toContain('CO-1');
-    expect(cells[1].textContent).toContain('Core switch change');
-    expect(cells[2].textContent).toContain('Config Change');
-    expect(cells[3].textContent).toContain('Medium');
-    expect(cells[4].textContent).toContain('Initial Review');
-    expect(cells[5].textContent).toContain('reviewer');
-    expect(cells[5].textContent).toContain('Pending initial review');
-    expect(cells[6].textContent?.trim()).toBe('requester');
-    expect(cells[7].textContent?.trim()).toBe('—');
-    expect(cells[8].querySelector('time')?.getAttribute('datetime')).toBe('2026-10-24T08:00:00Z');
-    expect(headers[9].className).toContain('text-right');
-    expect(cells[9].className).toContain('text-right');
+    expect(cells[0].textContent).toContain('Core switch change');
+    expect(cells[0].textContent).toContain('Config Change');
+    expect(cells[0].textContent).toContain('High');
+    expect(cells[1].textContent).toContain('Initial Review');
+    expect(cells[2].textContent).toContain('reviewer');
+    expect(cells[2].textContent).toContain('Pending initial review');
+    expect(cells[3].textContent?.trim()).toBe('—');
+    expect(cells[4].textContent).toContain('requester');
+    expect(cells[4].querySelector('time')?.getAttribute('datetime')).toBe('2026-10-24T08:00:00Z');
+    expect(headers[5].className).toContain('text-right');
+    expect(cells[5].className).toContain('text-right');
     expect(screen.getByLabelText('Change order summary')).toBeTruthy();
   });
-  it('renders Chinese 10-column headers accurately', () => {
+  it('renders Chinese 6-column headers accurately', () => {
     const order: ChangeOrder = {
       id: 'order-zh',
       order_number: 'CO-ZH',
@@ -179,7 +179,7 @@ describe('ChangeOrderList feedback and controls', () => {
     };
     render(<ChangeOrderList {...createProps({ language: 'zh', orders: [order], total: 1 })} />);
     expect(screen.getAllByRole('columnheader').map((h) => h.textContent?.trim())).toEqual([
-      '工单号', '标题', '类型', '优先级', '状态', '当前处理', '申请人', '实施窗口', '创建时间', '操作',
+      '工单', '状态', '当前处理', '实施窗口', '申请人 / 创建', '操作',
     ]);
   });
   it('shows delete button only for Administrators on draft/cancelled orders', () => {
@@ -277,7 +277,6 @@ describe('ChangeOrderList feedback and controls', () => {
         />,
       );
       expect(screen.getByText('Expired')).toBeTruthy();
-      expect(screen.getByText('Window expired')).toBeTruthy();
       const copyBtn = screen.getByRole('button', { name: 'Copy & resubmit CO-EXP' });
       fireEvent.click(copyBtn);
       expect(onCopyOrder).toHaveBeenCalledWith(expiredApproved);

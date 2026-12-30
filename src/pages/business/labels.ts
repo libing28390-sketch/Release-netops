@@ -210,6 +210,11 @@ export const formatDateTime = (value?: string | null) => {
 
 export const formatDate = (value?: string | null) => {
   if (!value) return '—';
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value).trim());
+  if (match) {
+    const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+    return Number.isNaN(date.getTime()) ? value : date.toLocaleDateString('zh-CN');
+  }
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
   return date.toLocaleDateString('zh-CN');

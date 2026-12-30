@@ -378,8 +378,21 @@ def _requester_action(conn, user: dict, request: dict, action: str, steps: list[
         raise HTTPException(status_code=409, detail={"code": "STATE_NOT_ALLOWED", "message": "Only returned requests can be resubmitted"})
     corrected = (result or {}).get("details")
     if isinstance(corrected, dict):
-        validator = _DETAIL_VALIDATORS.get(request["business_kind"])
-        corrected = validator(corrected) if validator else corrected
+        if request["business_kind"] == "activation":
+            existing = request.get("details_json")
+            if isinstance(existing, str):
+                try:
+                    existing = json.loads(existing)
+                except ValueError:
+                    existing = {}
+            merged = dict(existing) if isinstance(existing, dict) else {}
+            for key in ("contract_ref", "order_ref"):
+                if key in corrected and corrected[key] is not None:
+                    merged[key] = str(corrected[key]).strip()[:100]
+            corrected = merged
+        else:
+            validator = _DETAIL_VALIDATORS.get(request["business_kind"])
+            corrected = validator(corrected) if validator else corrected
         conn.execute("UPDATE service_requests SET details_json = CAST(? AS jsonb) WHERE id = ?",  (_json(corrected), request["id"]))
     _invalidate_from(conn, request["id"], 1)
     first = steps[0]

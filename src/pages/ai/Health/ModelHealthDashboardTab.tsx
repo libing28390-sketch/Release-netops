@@ -252,7 +252,7 @@ export const ModelHealthDashboardTab: React.FC = () => {
   ] : [];
   return (
     <div className="min-h-full pb-10" data-testid="ai-health-page">
-      <div className="mx-auto w-full max-w-[1680px] space-y-4 px-1 sm:px-2">
+      <div className="w-full space-y-4">
         <PageHeader
           className="pt-1 sm:pt-2"
           title={tx('ai.health.status.currentTitle')}

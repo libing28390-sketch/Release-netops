@@ -1,7 +1,7 @@
 {
   "name": "nexora",
   "private": true,
-  "version": "1.11.0",
+  "version": "1.11.1",
   "type": "module",
   "scripts": {
     "dev": "node scripts/dev-internal.mjs",

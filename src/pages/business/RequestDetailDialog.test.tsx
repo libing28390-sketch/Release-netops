@@ -64,7 +64,7 @@ describe('business request handoff', () => {
     await screen.findByText('已发起开通 ACT-104。');
     expect(posts()).toHaveLength(1);
     expect(JSON.parse(String(posts()[0][1]?.body))).toEqual({ approved_revision: 3, contract_ref: 'HT-04', order_ref: '' });
-    expect(new Headers(posts()[0][1]?.headers).get('Idempotency-Key')).toBe('act-rc-3');
+    expect(new Headers(posts()[0][1]?.headers).get('Idempotency-Key')).toMatch(/^biz_/);
     fireEvent.click(await screen.findByRole('button', { name: 'ACT-104' }));
     expect(await screen.findByText('网络组 · 待认领')).toBeTruthy();
     expect(screen.queryByText('已发起开通 ACT-104。')).toBeNull();

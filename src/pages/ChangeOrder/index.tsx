@@ -960,9 +960,9 @@ const ChangeOrderComponent: React.FC<Props> = ({language, scenarios, configTempl
   const groupedInitialReviewers = useMemo(() => groupUsersBySearch(initialReviewerOptions, initialApproverSearch, zh), [initialReviewerOptions, initialApproverSearch, zh]);
   const finalApproverOptions = useMemo(() => getFinalApproverCandidates(assignmentUsers, String(currentUser.id || ''), String(selectedOrder?.requester_id || ''), selectedOrder ? String(getAssignedImplementer(selectedOrder).id || '') : ''), [assignmentUsers, currentUser.id, selectedOrder?.requester_id, selectedOrder?.control_sheet]);
   const groupedFinalApprovers = useMemo(() => groupUsersBySearch(finalApproverOptions, finalApproverSearch, zh), [finalApproverOptions, finalApproverSearch, zh]);
-  const [vZh, vEn, dZh, dEn] = VIEW_META[viewTab];
+  const [vZh, vEn] = VIEW_META[viewTab];
   const heroTitle = editorVisible ? (editingOrder ? L('编辑变更工单', 'Edit change order') : L('新建变更工单', 'New change order')) : L(vZh, vEn);
-  const heroSubtitle = editorVisible ? L('填写变更范围、机器命令和验证要求，提交后进入审核。', 'Define the scope, commands and verification requirements before review.') : L(dZh, dEn);
+  const heroSubtitle = editorVisible ? L('填写变更范围、机器命令和验证要求，提交后进入审核。', 'Define the scope, commands and verification requirements before review.') : undefined;
   const advancedFilterCount = [requesterFilter, assigneeFilter, bookmarkFilter, orderTypeFilter, createdFrom, createdTo, completedFrom, completedTo, scheduledFrom, scheduledTo].filter(Boolean).length;
   const getTransitionActions = (order: IChangeOrder) => {
     const actions: { label: string; status: string; variant: string; icon: React.ComponentType<any>; disabled?: boolean; disabledReason?: string }[] = [];

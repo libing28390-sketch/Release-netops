@@ -551,7 +551,7 @@ _DEVICE_LIGHT_COLS = (
     "d.sys_location, d.sys_contact, d.asset_id, d.vendor, d.device_category, d.management_port, d.lifecycle_status, "
     "d.ssh_algorithm_profile, d.platform_profile_id, d.platform_source, d.platform_locked"
 )
-_DEVICE_SORTABLE = {'hostname': "COALESCE(NULLIF(pa.hostname, ''), d.hostname)", 'model': 'd.model', 'platform': 'd.platform', 'site': "COALESCE(NULLIF(s.site_name, ''), NULLIF(s.site_code, ''), d.site)", 'connection_method': 'd.connection_method', 'status': 'd.status', 'ip_address': 'd.ip_address', 'role': 'd.role'}
+_DEVICE_SORTABLE = {'hostname': "COALESCE(NULLIF(pa.hostname, ''), d.hostname)", 'model': 'd.model', 'platform': 'd.platform', 'site': "COALESCE(NULLIF(s.site_name, ''), NULLIF(s.site_code, ''), d.site)", 'connection_method': 'd.connection_method', 'status': 'd.status', 'offline_first': "CASE LOWER(COALESCE(d.status, '')) WHEN 'offline' THEN 0 WHEN 'warning' THEN 1 WHEN 'unknown' THEN 2 WHEN 'pending' THEN 3 WHEN 'online' THEN 4 ELSE 5 END", 'ip_address': 'd.ip_address', 'role': 'd.role'}
 _INVENTORY_LIFECYCLE = "COALESCE(NULLIF(BTRIM(pa.lifecycle_status), ''), NULLIF(BTRIM(d.lifecycle_status), ''), 'staging')"
 _INVENTORY_HEALTH = "(SELECT health_status FROM device_health_samples WHERE device_id = d.id ORDER BY ts DESC LIMIT 1)"
 _INVENTORY_ALERT = "EXISTS (SELECT 1 FROM alert_events ae WHERE ae.device_id = d.id AND ae.resolved_at IS NULL AND COALESCE(ae.workflow_status, 'open') <> 'suppressed')"

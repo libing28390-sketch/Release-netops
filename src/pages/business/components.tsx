@@ -11,7 +11,7 @@ import { eventLabel, formatDateTime, stepLabel } from './labels';
 export const BUSINESS_DIALOG_CLASS = 'w-full max-h-[min(92dvh,900px)]! [&>.nx-form-dialog-footer]:pb-[var(--safe-bottom)]';
 
 export const PageShell: React.FC<{ children: React.ReactNode; label: string }> = ({ children, label }) => (
-  <div className="h-full overflow-auto px-3 py-4 sm:px-6 sm:py-5" aria-label={label}> <div className="mx-auto w-full max-w-[1600px] space-y-4 pb-[calc(2rem+var(--safe-bottom))]">{children}</div> </div>
+  <div className="h-full overflow-auto px-3 py-3 sm:px-6 sm:py-5" aria-label={label}> <div className="w-full space-y-4 pb-[calc(2rem+var(--safe-bottom))]">{children}</div> </div>
 );
 
 export const Section: React.FC<{
@@ -122,14 +122,19 @@ export function usePagedList<T>(
   const seq = useRef(0);
   const controller = useRef<AbortController | null>(null);
   const hasData = useRef(false);
+  const prevRun = useRef<typeof fetcher | null>(null);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const run = useCallback(fetcher, deps);
-  const load = useCallback(async () => {
+  const load = useCallback(async (isFilterChange = false) => {
     const id = ++seq.current;
     controller.current?.abort();
     const ctrl = new AbortController();
     controller.current = ctrl;
-    if (!hasData.current) setPhase('loading');
+    if (isFilterChange || !hasData.current) {
+      if (isFilterChange) hasData.current = false;
+      setPhase('loading');
+      setStale(false);
+    }
     try {
       const body = await run(ctrl.signal);
       if (id !== seq.current) return;
@@ -140,17 +145,28 @@ export function usePagedList<T>(
     } catch (error) {
       if (id !== seq.current || (error as { name?: string })?.name === 'AbortError') return;
       const failure = classifyFailure(error);
-      if (hasData.current && failure === 'error') setStale(true);
-      else setPhase(failure);
+      if (hasData.current && failure === 'error') {
+        setStale(true);
+      } else {
+        hasData.current = false;
+        setStale(false);
+        setPhase(failure);
+      }
     }
   }, [run]);
-  useEffect(() => { void load(); return () => controller.current?.abort(); }, [load]);
+  useEffect(() => {
+    const changed = prevRun.current !== null && prevRun.current !== run;
+    prevRun.current = run;
+    void load(changed);
+    return () => { seq.current += 1; controller.current?.abort(); };
+  }, [load, run]);
   useEffect(() => {
     if (!options.pollMs) return undefined;
-    const timer = window.setInterval(() => { if (document.visibilityState === 'visible') void load(); }, options.pollMs);
+    const timer = window.setInterval(() => { if (document.visibilityState === 'visible') void load(false); }, options.pollMs);
     return () => window.clearInterval(timer);
   }, [load, options.pollMs]);
-  return { data, phase, stale, reload: load };
+  const reload = useCallback(() => load(false), [load]);
+  return { data, phase, stale, reload };
 }
 
 export const segmentedClass = (active: boolean) => `min-h-[36px] whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-accent)] sm:min-h-0 ${active

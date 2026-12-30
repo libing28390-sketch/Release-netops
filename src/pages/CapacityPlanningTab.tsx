@@ -1,6 +1,6 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
-import { TrendingUp, AlertTriangle, RefreshCw, Download, Clock, Shield, Flame, ChevronDown, ArrowUpDown, Activity, Server, Search, X } from 'lucide-react';
-import { ResponsiveContainer, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ReferenceLine, Legend } from 'recharts';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { TrendingUp, AlertTriangle, RefreshCw, Download, Shield, Flame, ArrowUpDown, Activity, Server, Search, X } from 'lucide-react';
+import { ResponsiveContainer, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ReferenceLine } from 'recharts';
 import { useChartTheme } from '../hooks/useChartTheme';
 import PageHero from '../components/PageHero';
 import { ActionButton } from '../components/ui/ActionIconButton';
@@ -52,17 +52,16 @@ interface CapacityPlanningTabProps { language: string; t: (key: string) => strin
 
 /* ───────── Helpers ───────── */
 
-type SortKey = 'daysLeft' | 'usage' | 'severity';
+type SortKey = 'score' | 'usage' | 'severity';
 type CapacityLoadIssue = 'permission' | 'unavailable';
 
+const PAGE_BATCH_SIZE = 60;
 const severityOrder = { critical: 0, warning: 1, normal: 2 };
 
 function sortRisks(items: RiskItem[], key: SortKey): RiskItem[] {
   return [...items].sort((a, b) => {
-    if (key === 'daysLeft') {
-      const da = a.daysLeft ?? 999;
-      const db = b.daysLeft ?? 999;
-      return da - db;
+    if (key === 'score') {
+      return (a.capacityScore ?? 100) - (b.capacityScore ?? 100);
     }
     if (key === 'usage') return b.usage - a.usage;
     return severityOrder[a.severity] - severityOrder[b.severity];
@@ -84,9 +83,10 @@ const CapacityPlanningTab: React.FC<CapacityPlanningTabProps> = ({ language, t }
   const [apiWarnings, setApiWarnings] = useState<ForecastWarning[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadIssue, setLoadIssue] = useState<CapacityLoadIssue | null>(null);
-  const [sortKey, setSortKey] = useState<SortKey>('daysLeft');
+  const [sortKey, setSortKey] = useState<SortKey>('score');
   const [filterSeverity, setFilterSeverity] = useState<string>('all');
   const [selectedRisk, setSelectedRisk] = useState<RiskItem | null>(null);
+  const [visibleLimit, setVisibleLimit] = useState<number>(PAGE_BATCH_SIZE);
   // New capacity forecasting states
   const [deviceTrendData, setDeviceTrendData] = useState<any>(null);
   const [selectedInterfaceIndex, setSelectedInterfaceIndex] = useState<number>(0);
@@ -94,20 +94,28 @@ const CapacityPlanningTab: React.FC<CapacityPlanningTabProps> = ({ language, t }
   const [trendIssue, setTrendIssue] = useState<CapacityLoadIssue | null>(null);
   const [trendRetryToken, setTrendRetryToken] = useState(0);
   const [searchTerm, setSearchTerm] = useState('');
+  const loadSeqRef = useRef(0);
+  const loadAbortRef = useRef<AbortController | null>(null);
   const loadData = useCallback(async () => {
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setLoadIssue(null);
     let nextIssue: CapacityLoadIssue | null = null;
     const recordFailure = (status?: number) => { if (status === 401 || status === 403) { nextIssue = 'permission'; } else if (nextIssue === null) { nextIssue = 'unavailable'; } };
     try {
       const [overviewResult, forecastResult] = await Promise.allSettled([
-        fetch('/api/capacity/overview', { headers: authHeaders() }),
-        fetch('/api/capacity/forecast', { headers: authHeaders() }),
+        fetch('/api/capacity/overview', { headers: authHeaders(), signal: controller.signal }),
+        fetch('/api/capacity/forecast', { headers: authHeaders(), signal: controller.signal }),
       ]);
+      if (seq !== loadSeqRef.current || controller.signal.aborted) return;
       if (overviewResult.status === 'fulfilled') {
         if (overviewResult.value.ok) {
           try {
-            setOverview(await overviewResult.value.json());
+            const payload = await overviewResult.value.json();
+            if (seq === loadSeqRef.current && !controller.signal.aborted) setOverview(payload);
           } catch {
             recordFailure();
           }
@@ -121,7 +129,9 @@ const CapacityPlanningTab: React.FC<CapacityPlanningTabProps> = ({ language, t }
         if (forecastResult.value.ok) {
           try {
             const forecast = await forecastResult.value.json();
-            setApiWarnings(Array.isArray(forecast.items) ? forecast.items : []);
+            if (seq === loadSeqRef.current && !controller.signal.aborted) {
+              setApiWarnings(Array.isArray(forecast.items) ? forecast.items : []);
+            }
           } catch {
             recordFailure();
           }
@@ -132,16 +142,22 @@ const CapacityPlanningTab: React.FC<CapacityPlanningTabProps> = ({ language, t }
         recordFailure();
       }
     } catch {
-      recordFailure();
+      if (seq === loadSeqRef.current && !controller.signal.aborted) recordFailure();
     } finally {
-      setLoadIssue(nextIssue);
-      setLoading(false);
+      if (seq === loadSeqRef.current && !controller.signal.aborted) {
+        setLoadIssue(nextIssue);
+        setLoading(false);
+      }
     }
   }, []);
-  useEffect(() => { loadData(); }, [loadData]);
-  // Fetch interface-specific capacity forecasting details when device is clicked
   useEffect(() => {
-    if (!selectedRisk) {
+    void loadData();
+    return () => { loadSeqRef.current += 1; loadAbortRef.current?.abort(); };
+  }, [loadData]);
+  const selectedRiskId = selectedRisk?.id || null;
+  // Fetch interface-specific capacity forecasting details only when the selected device ID changes.
+  useEffect(() => {
+    if (!selectedRiskId) {
       setDeviceTrendData(null);
       setTrendIssue(null);
       setTrendLoading(false);
@@ -154,7 +170,7 @@ const CapacityPlanningTab: React.FC<CapacityPlanningTabProps> = ({ language, t }
     setDeviceTrendData(null);
     const fetchTrend = async () => {
       try {
-        const res = await fetch(`/api/capacity/device/${selectedRisk.id}/trend`, {headers: authHeaders(), signal: controller.signal,});
+        const res = await fetch(`/api/capacity/device/${encodeURIComponent(selectedRiskId)}/trend`, {headers: authHeaders(), signal: controller.signal,});
         if (!current) return;
         if (res.ok) {
           const data = await res.json();
@@ -181,22 +197,32 @@ const CapacityPlanningTab: React.FC<CapacityPlanningTabProps> = ({ language, t }
     };
     void fetchTrend();
     return () => { current = false; controller.abort(); };
-  }, [selectedRisk, trendRetryToken]);
-  // Merge API warnings and other online devices into risk items
+  }, [selectedRiskId, trendRetryToken]);
+  // Merge API warnings and other online devices into risk items (no fabricated countdowns or fake sparklines)
   const riskItems = useMemo(() => {
     // 1. Process real alert devices
-    const apiRisks: RiskItem[] = apiWarnings.map(w => ({
-      id: w.device_id,
-      hostname: w.hostname,
-      resource: `接口 ${w.worst_interface} (P95: ${w.peak_link_util}%)`,
-      resourceEn: `Intf ${w.worst_interface} (P95: ${w.peak_link_util}%)`,
-      usage: w.peak_link_util,
-      daysLeft: w.risk_level === 'critical' ? 7 : 30,
-      severity: (w.risk_level === 'critical' || w.risk_level === 'high') ? 'critical' as const : 'warning' as const,
-      trend: Array.from({ length: 7 }, (_, i) => w.peak_link_util - (6 - i) * 2),
-      capacityScore: w.capacity_score,
-      worstInterface: w.worst_interface
-    } as any));
+    const apiRisks: RiskItem[] = apiWarnings.map(w => {
+      const hasWorstIntf = Boolean(w.worst_interface && w.worst_interface !== 'N/A');
+      const peakUsage = hasWorstIntf
+        ? Number(w.peak_link_util || 0)
+        : Math.max(Number(w.cpu || 0), Number(w.memory || 0));
+      return {
+        id: w.device_id,
+        hostname: w.hostname,
+        resource: hasWorstIntf
+          ? `接口 ${w.worst_interface} (P95: ${w.peak_link_util}%)`
+          : `CPU ${w.cpu ?? '--'}% / 内存 ${w.memory ?? '--'}%`,
+        resourceEn: hasWorstIntf
+          ? `Intf ${w.worst_interface} (P95: ${w.peak_link_util}%)`
+          : `CPU ${w.cpu ?? '--'}% / MEM ${w.memory ?? '--'}%`,
+        usage: Math.round(peakUsage * 10) / 10,
+        daysLeft: null,
+        severity: (w.risk_level === 'critical' || w.risk_level === 'high') ? 'critical' as const : 'warning' as const,
+        trend: [],
+        capacityScore: w.capacity_score,
+        worstInterface: w.worst_interface,
+      };
+    });
     // 2. Add remaining healthy online devices from overview
     const alertIds = new Set(apiRisks.map(r => r.id));
     const healthyDevices: RiskItem[] = [];
@@ -213,16 +239,16 @@ const CapacityPlanningTab: React.FC<CapacityPlanningTabProps> = ({ language, t }
             usage: Math.max(d.cpu_usage || 0, d.memory_usage || 0),
             daysLeft: null,
             severity: 'normal' as const,
-            trend: Array.from({ length: 7 }, () => Math.max(d.cpu_usage || 0, d.memory_usage || 0)),
-            capacityScore: 100, // Healthy score is 100
-            worstInterface: 'N/A'
-          } as any);
+            trend: [],
+            capacityScore: 100,
+            worstInterface: 'N/A',
+          });
         }
       });
     }
-    const merged = [...apiRisks, ...healthyDevices];
-    return merged;
+    return [...apiRisks, ...healthyDevices];
   }, [apiWarnings, overview]);
+  useEffect(() => { setVisibleLimit(PAGE_BATCH_SIZE); }, [filterSeverity, searchTerm, sortKey]);
   const filteredRisks = useMemo(() => {
     let items = riskItems;
     if (filterSeverity !== 'all') items = items.filter(r => r.severity === filterSeverity);
@@ -267,29 +293,29 @@ const CapacityPlanningTab: React.FC<CapacityPlanningTabProps> = ({ language, t }
         predicted: null
       });
     });
-    // 2. Connector point between history and prediction
+    // 2. Attach prediction start onto the last historical point (avoids duplicate X-axis date)
     if (data.length > 0) {
       const lastHist = data[data.length - 1];
-      data.push({ date: lastHist.date, actual: null, smoothed: null, predicted: lastHist.smoothed });
+      lastHist.predicted = lastHist.smoothed;
     }
     // 3. Fill 30 days of future predictions
     forecasts.forEach((f: any) => { data.push({ date: f.date, actual: null, smoothed: null, predicted: f.predicted_util }); });
     return data;
-  }, [activeIntf, selectedRisk, zh]);
+  }, [activeIntf]);
   const stats = useMemo(() => {
     const critical = riskItems.filter(r => r.severity === 'critical').length;
     const warning = riskItems.filter(r => r.severity === 'warning').length;
     const normal = riskItems.filter(r => r.severity === 'normal').length;
-    return { total: riskItems.length, critical, warning, normal };
+    return { total: riskItems.length, atRisk: critical + warning, critical, warning, normal };
   }, [riskItems]);
+  const visibleRisks = useMemo(() => filteredRisks.slice(0, visibleLimit), [filteredRisks, visibleLimit]);
   const handleExport = async () => {
     const XLSX = await import('xlsx');
     const data = filteredRisks.map(r => ({
       [zh ? '主机名' : 'Hostname']: r.hostname,
       [zh ? '资源类型' : 'Resource']: zh ? r.resource : r.resourceEn,
       [zh ? '使用率' : 'Usage']: `${r.usage}%`,
-      [zh ? '剩余天数' : 'Days Left']: r.daysLeft ?? '60+',
-      [zh ? '容量评分' : 'Capacity Score']: (r as any).capacityScore ?? 'N/A',
+      [zh ? '容量评分' : 'Capacity Score']: r.capacityScore ?? 'N/A',
       [zh ? '风险等级' : 'Severity']: zh
         ? severityConfig[r.severity].label
         : severityConfig[r.severity].labelEn,
@@ -299,23 +325,6 @@ const CapacityPlanningTab: React.FC<CapacityPlanningTabProps> = ({ language, t }
     XLSX.utils.book_append_sheet(wb, ws, 'Capacity Risks');
     const ts = new Date().toISOString().replace(/[-:]/g, '').replace('T', '_').slice(0, 15);
     XLSX.writeFile(wb, `capacity_risks_${ts}.xlsx`);
-  };
-  // Mini sparkline via SVG
-  const Sparkline: React.FC<{ data: number[]; color: string }> = ({ data, color }) => {
-    const max = Math.max(...data, 100);
-    const min = Math.min(...data, 0);
-    const h = 24;
-    const w = 56;
-    const points = data.map((v, i) => {
-      const x = (i / (data.length - 1)) * w;
-      const y = h - ((v - min) / (max - min)) * h;
-      return `${x},${y}`;
-    }).join(' ');
-    return (
-      <svg width={w} height={h} className="flex-shrink-0">
-        <polyline points={points} fill="none" stroke={color} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-      </svg>
-    );
   };
   return (
     <div className="flex flex-col h-full overflow-hidden">
@@ -346,17 +355,17 @@ const CapacityPlanningTab: React.FC<CapacityPlanningTabProps> = ({ language, t }
               <span className="text-sm font-semibold" style={{ color: 'var(--heading-text)' }}> {zh ? '风险队列' : 'Risk Queue'} </span>
               <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full" style={{ background: 'rgba(6,182,212,0.1)', color: '#06b6d4' }}> {stats.total} </span>
             </div>
-            <button type="button" onClick={() => setSortKey(k => k === 'daysLeft' ? 'usage' : k === 'usage' ? 'severity' : 'daysLeft')}
+            <button type="button" onClick={() => setSortKey(k => k === 'score' ? 'usage' : k === 'usage' ? 'severity' : 'score')}
               className="flex items-center gap-1 text-[11px] font-medium px-2 py-1 rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-accent)]"
               style={{ color: 'var(--muted-text)' }}
               onMouseEnter={e => { e.currentTarget.style.background = 'var(--app-hover-bg)'; }}
               onMouseLeave={e => { e.currentTarget.style.background = 'transparent'; }}
               title={zh ? '切换排序' : 'Change sort order'}
               aria-label={zh
-                ? `当前按${sortKey === 'daysLeft' ? '倒计时' : sortKey === 'usage' ? '使用率' : '等级'}排序，按下切换`
-                : `Currently sorted by ${sortKey === 'daysLeft' ? 'days left' : sortKey === 'usage' ? 'usage' : 'severity'}; activate to change`}>
+                ? `当前按${sortKey === 'score' ? '健康分' : sortKey === 'usage' ? '使用率' : '等级'}排序，按下切换`
+                : `Currently sorted by ${sortKey === 'score' ? 'score' : sortKey === 'usage' ? 'usage' : 'severity'}; activate to change`}>
               <ArrowUpDown size={12} />
-              {sortKey === 'daysLeft' ? (zh ? '倒计时' : 'Days') : sortKey === 'usage' ? (zh ? '使用率' : 'Usage') : (zh ? '等级' : 'Level')}
+              {sortKey === 'score' ? (zh ? '健康分' : 'Score') : sortKey === 'usage' ? (zh ? '使用率' : 'Usage') : (zh ? '等级' : 'Level')}
             </button>
           </div>
           {/* Search bar */}
@@ -372,7 +381,7 @@ const CapacityPlanningTab: React.FC<CapacityPlanningTabProps> = ({ language, t }
                 className="min-h-10 w-full rounded-lg border py-2 pl-8 pr-9 text-sm transition-all outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-accent)]"
                 style={{background: 'var(--app-hover-bg)', borderColor: 'var(--card-border)', color: 'var(--body-text)',}}
               />
-              <span className="absolute left-2.5 animate-pulse" style={{ color: 'var(--dim-text)' }}> <Search size={14} /> </span>
+              <span className="pointer-events-none absolute left-2.5" style={{ color: 'var(--dim-text)' }}> <Search size={14} /> </span>
               {searchTerm && (
                 <button
                   type="button"
@@ -458,10 +467,10 @@ const CapacityPlanningTab: React.FC<CapacityPlanningTabProps> = ({ language, t }
                 <p className="text-sm">{zh ? '没有符合当前筛选条件的设备' : 'No devices match the current filters'}</p>
               </div>
             )}
-            {filteredRisks.map(risk => {
+            {visibleRisks.map(risk => {
               const cfg = severityConfig[risk.severity];
               const isSelected = selectedRisk?.id === risk.id;
-              const daysLabel = risk.daysLeft === null ? '60+' : `${risk.daysLeft}`;
+              const clampedUsage = Math.min(100, Math.max(0, risk.usage));
               return (
                 <button type="button" key={risk.id} onClick={() => setSelectedRisk(risk)}
                   className="w-full text-left px-4 py-3 border-b transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--ui-accent)]"
@@ -482,13 +491,13 @@ const CapacityPlanningTab: React.FC<CapacityPlanningTabProps> = ({ language, t }
                           {zh ? cfg.label : cfg.labelEn}
                         </span>
                       </div>
-                      <p className="text-[11px] mb-2" style={{ color: 'var(--muted-text)' }}> {zh ? risk.resource : risk.resourceEn} </p>
+                      <p className="text-[11px] mb-2 truncate" style={{ color: 'var(--muted-text)' }}> {zh ? risk.resource : risk.resourceEn} </p>
                       {/* Progress bar */}
                       <div className="flex items-center gap-2">
                         <div className="flex-1 h-[6px] rounded-full overflow-hidden" style={{ background: ct.isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)' }}>
-                          <div className="h-full rounded-full transition-all duration-700"
+                          <div className="h-full rounded-full transition-all duration-300"
                             style={{
-                              width: `${risk.usage}%`,
+                              width: `${clampedUsage}%`,
                               background: risk.severity === 'critical'
                                 ? 'linear-gradient(90deg, #ef4444, #dc2626)'
                                 : risk.severity === 'warning'
@@ -496,21 +505,30 @@ const CapacityPlanningTab: React.FC<CapacityPlanningTabProps> = ({ language, t }
                                   : 'linear-gradient(90deg, #10b981, #059669)',
                             }} />
                         </div>
-                        <span className="text-[11px] font-bold tabular-nums w-[36px] text-right" style={{ color: cfg.text }}> {risk.usage}% </span>
+                        <span className="text-[11px] font-bold tabular-nums w-[40px] text-right" style={{ color: cfg.text }}> {risk.usage}% </span>
                       </div>
                     </div>
-                    {/* Countdown badge */}
-                    <div className="flex flex-col items-center flex-shrink-0 mt-0.5">
-                      <Sparkline data={risk.trend} color={cfg.dot} />
-                      <div className="flex items-center gap-1 mt-1">
-                        <Clock size={10} style={{ color: cfg.text }} />
-                        <span className="text-[11px] font-bold tabular-nums" style={{ color: cfg.text }}> {daysLabel}{zh ? '天' : 'd'} </span>
-                      </div>
+                    {/* Capacity score badge */}
+                    <div className="flex flex-col items-end justify-center flex-shrink-0 pt-0.5">
+                      <span className="text-[10px]" style={{ color: 'var(--dim-text)' }}>{zh ? '评分' : 'Score'}</span>
+                      <span className="text-sm font-extrabold tabular-nums" style={{ color: cfg.text }}>{risk.capacityScore ?? '--'}</span>
                     </div>
                   </div>
                 </button>
               );
             })}
+            {filteredRisks.length > visibleRisks.length && (
+              <div className="p-3 text-center">
+                <button
+                  type="button"
+                  onClick={() => setVisibleLimit((n) => n + PAGE_BATCH_SIZE)}
+                  className="rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors hover:opacity-80"
+                  style={{ borderColor: 'var(--card-border)', color: 'var(--heading-text)', background: 'var(--app-hover-bg)' }}
+                >
+                  {zh ? `加载更多 (${visibleRisks.length}/${filteredRisks.length})` : `Load more (${visibleRisks.length}/${filteredRisks.length})`}
+                </button>
+              </div>
+            )}
           </div>
         </div>
         {/* ══════ RIGHT: Predictive Analytics ══════ */}
@@ -518,7 +536,7 @@ const CapacityPlanningTab: React.FC<CapacityPlanningTabProps> = ({ language, t }
           {/* Summary cards */}
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4 flex-shrink-0">
             {[
-              {label: zh ? '风险设备' : 'At Risk', value: loading && riskItems.length === 0 ? '—' : stats.total, icon: Server, color: '#06b6d4', bg: 'rgba(6,182,212,0.08)',},
+              {label: zh ? '风险设备' : 'At Risk', value: loading && riskItems.length === 0 ? '—' : stats.atRisk, icon: Server, color: '#06b6d4', bg: 'rgba(6,182,212,0.08)',},
               {label: zh ? '高危' : 'Critical', value: loading && riskItems.length === 0 ? '—' : stats.critical, icon: Flame, color: '#dc2626', bg: 'rgba(239,68,68,0.08)',},
               {label: zh ? '警告' : 'Warning', value: loading && riskItems.length === 0 ? '—' : stats.warning, icon: AlertTriangle, color: '#d97706', bg: 'rgba(245,158,11,0.08)',},
               {label: zh ? '正常' : 'Normal', value: loading && riskItems.length === 0 ? '—' : stats.normal, icon: Activity, color: '#059669', bg: 'rgba(16,185,129,0.08)',},

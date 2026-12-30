@@ -33,8 +33,14 @@ const BusinessPortal: React.FC<BusinessPortalProps> = ({ session }) => {
   const isStaff = session.role_profile === BUSINESS_STAFF_PROFILE;
   const [page, setPage] = useState<PortalPage>(() => portalPageFromPath(typeof window !== 'undefined' ? window.location.pathname : '', isStaff));
   const [toast, setToast] = useState('');
+  const [loggingOut, setLoggingOut] = useState(false);
   const mainRef = useRef<HTMLElement>(null);
   const previousPage = useRef(page);
+  useEffect(() => {
+    if (typeof window !== 'undefined' && window.location.pathname !== PAGE_PATHS[page]) {
+      window.history.replaceState(null, '', PAGE_PATHS[page]);
+    }
+  }, [page]);
   useEffect(() => {
     // A workbench shortcut unmounts on navigation. Keep focus on persistent links otherwise.
     if (previousPage.current !== page && document.activeElement === document.body) {
@@ -44,6 +50,8 @@ const BusinessPortal: React.FC<BusinessPortalProps> = ({ session }) => {
   }, [page]);
   const leave = useCallback(() => { localStorage.removeItem('netops_token'); sessionStorage.removeItem('netops_session_snapshot'); window.location.replace('/'); }, []);
   const logout = () => {
+    if (loggingOut) return;
+    setLoggingOut(true);
     if (!localStorage.getItem('netops_token')) return leave();
     void fetch('/api/logout', { method: 'POST', headers: authHeaders(), keepalive: true }).catch(() => undefined).finally(leave);
   };
@@ -82,7 +90,7 @@ const BusinessPortal: React.FC<BusinessPortalProps> = ({ session }) => {
           <span className="truncate" title={account}>{account}</span>
           <span className="shrink-0">· {role}</span>
         </div>
-        <ActionButton size="sm" icon={LogOut} className="col-start-3 row-span-2 row-start-1 sm:col-start-4 sm:row-span-1" onClick={logout}>
+        <ActionButton size="sm" icon={LogOut} disabled={loggingOut} className="col-start-3 row-span-2 row-start-1 sm:col-start-4 sm:row-span-1" onClick={logout}>
           {zh ? '退出' : 'Sign out'}
         </ActionButton>
       </header>

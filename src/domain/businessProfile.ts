@@ -35,7 +35,9 @@ export function readBusinessSession(): BusinessSession | null {
 /** After login, switch business accounts to their portal with a full reload. */
 export function enterBusinessPortalIfNeeded(user?: { role_profile?: string } | null): boolean {
   if (!user || !isBusinessProfile(user.role_profile)) return false;
-  if (typeof window !== 'undefined') window.location.replace(BUSINESS_PORTAL_PATH);
+  if (typeof window !== 'undefined') {
+    window.location.replace(user.role_profile === BUSINESS_STAFF_PROFILE ? '/business/workbench' : BUSINESS_PORTAL_PATH);
+  }
   return true;
 }
 

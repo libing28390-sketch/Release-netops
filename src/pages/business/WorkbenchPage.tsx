@@ -19,24 +19,30 @@ interface Props { language: string; onNavigate?: (target: WorkbenchTarget) => vo
 
 type Queue = ReturnType<typeof usePagedList<BusinessRequestRow>>;
 
+function parseIsoUtc(iso?: string | null): number {
+  if (!iso) return NaN;
+  const raw = String(iso).trim();
+  if (!raw) return NaN;
+  const normalized = raw.includes('T') && !raw.endsWith('Z') && !/[+-]\d{2}:?\d{2}$/.test(raw) ? `${raw}Z` : raw;
+  return Date.parse(normalized);
+}
+
 function dwellDays(iso?: string | null): number {
-  if (!iso) return 0;
-  const ts = Date.parse(iso);
+  const ts = parseIsoUtc(iso);
   if (!Number.isFinite(ts)) return 0;
-  return Math.floor((Date.now() - ts) / 86_400_000);
+  return Math.max(0, Math.floor((Date.now() - ts) / 86_400_000));
 }
 
 const WorkQueue: React.FC<{
-  queue: Queue; zh: boolean; isMobile: boolean; pending?: boolean; onOpen: (id: string) => void;
+  queue: Queue; kindFilter: 'all' | BusinessKind; onKindFilterChange: (next: 'all' | BusinessKind) => void;
+  zh: boolean; isMobile: boolean; pending?: boolean; onOpen: (id: string) => void;
   onNavigate?: (target: WorkbenchTarget) => void; sectionRef?: React.RefObject<HTMLDivElement | null>;
-}> = ({ queue, zh, isMobile, pending, onOpen, onNavigate, sectionRef }) => {
+}> = ({ queue, kindFilter, onKindFilterChange, zh, isMobile, pending, onOpen, onNavigate, sectionRef }) => {
   const { data, phase, stale, reload } = queue;
-  const [kindFilter, setKindFilter] = useState<'all' | BusinessKind>('all');
   const title = pending ? (zh ? '待我处理' : 'Waiting for me') : (zh ? '我发起的' : 'Started by me');
-  const allRows = data?.items || [];
-  const rows = kindFilter === 'all' ? allRows : allRows.filter((r) => r.business_kind === kindFilter);
+  const rows = data?.items || [];
   const retry = () => void reload();
-  const hasMore = Boolean(data && data.total > allRows.length);
+  const hasMore = Boolean(data && data.total > rows.length);
   return (
     <div ref={sectionRef} tabIndex={-1} className="outline-none">
       <Panel className="overflow-hidden" aria-label={title}>
@@ -45,21 +51,21 @@ const WorkQueue: React.FC<{
             {title}
             {phase === 'ready' && data && (
               <StatusBadge tone={pending && data.total ? 'warning' : 'neutral'}>
-                {hasMore ? `${allRows.length} / ${data.total}` : data.total}
+                {hasMore ? `${rows.length} / ${data.total}` : data.total}
               </StatusBadge>
             )}
           </span>}
           description={pending
             ? (zh ? '打开单据查看要求，认领后由你处理。' : 'Review a step before claiming it.')
             : (zh ? '进行中的单据，按当前步骤跟进。' : 'Track open requests and their current owners.')}
-          actions={phase === 'ready' && allRows.length > 0 ? (
+          actions={phase === 'ready' && (rows.length > 0 || kindFilter !== 'all') ? (
             <div className="flex flex-wrap items-center gap-1" role="group" aria-label={zh ? '按类型筛选' : 'Filter by type'}>
               {([
                 ['all', zh ? '全部' : 'All'],
                 ['resource_check', zh ? '核查' : 'Checks'],
                 ['activation', zh ? '开通' : 'Activations'],
               ] as const).map(([key, label]) => (
-                <button key={key} type="button" onClick={() => setKindFilter(key)} className={segmentedClass(kindFilter === key)}>
+                <button key={key} type="button" onClick={() => onKindFilterChange(key)} className={segmentedClass(kindFilter === key)}>
                   {label}
                 </button>
               ))}
@@ -69,17 +75,17 @@ const WorkQueue: React.FC<{
         {phase === 'loading' && <LoadingState zh={zh} />}
         {phase !== 'loading' && phase !== 'ready' && <FailureState failure={phase} zh={zh} onRetry={retry} />}
         {phase === 'ready' && stale && <StaleNotice zh={zh} onRetry={retry} />}
-        {phase === 'ready' && !allRows.length && !stale && (
+        {phase === 'ready' && !rows.length && kindFilter === 'all' && !stale && (
           <EmptyState className="m-4" icon={pending ? Inbox : ClipboardCheck}
             title={pending ? (zh ? '没有待你处理的步骤' : 'Nothing waiting for you') : (zh ? '没有进行中的单据' : 'No open requests')}
             description={pending
               ? (zh ? '轮到你所在责任组时，步骤会出现在这里。' : 'Your group’s next steps will appear here.')
               : (zh ? '你提交的核查和开通申请会显示在这里。' : 'Your checks and activations will appear here.')} />
         )}
-        {phase === 'ready' && allRows.length > 0 && rows.length === 0 && (
+        {phase === 'ready' && !rows.length && kindFilter !== 'all' && !stale && (
           <EmptyState className="m-4" icon={pending ? Inbox : ClipboardCheck}
             title={zh ? '该分类下暂无单据' : 'No requests in this category'}
-            action={<ActionButton onClick={() => setKindFilter('all')}>{zh ? '查看全部' : 'Show all'}</ActionButton>} />
+            action={<ActionButton onClick={() => onKindFilterChange('all')}>{zh ? '查看全部' : 'Show all'}</ActionButton>} />
         )}
         {phase === 'ready' && rows.length > 0 && isMobile && (
           <MobileCardList className="p-3">
@@ -176,7 +182,7 @@ const WorkQueue: React.FC<{
         )}
         {phase === 'ready' && hasMore && onNavigate && (
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line bg-surface-muted/40 px-4 py-2.5 text-xs text-fg-muted">
-            <span>{zh ? `仅展示前 ${allRows.length} 条（共 ${data?.total} 条）` : `Showing first ${allRows.length} of ${data?.total}`}</span>
+            <span>{zh ? `仅展示前 ${rows.length} 条（共 ${data?.total} 条）` : `Showing first ${rows.length} of ${data?.total}`}</span>
             <div className="flex items-center gap-2">
               <button type="button" onClick={() => onNavigate('checks')} className="font-medium text-accent hover:underline">{zh ? '全部核查 →' : 'All checks →'}</button>
               <button type="button" onClick={() => onNavigate('activations')} className="font-medium text-accent hover:underline">{zh ? '全部开通 →' : 'All activations →'}</button>
@@ -195,42 +201,58 @@ export const WorkbenchPage: React.FC<Props> = ({ language, onNavigate, onOpenSet
   const [summaryFailure, setSummaryFailure] = useState<LoadFailure | null>(null);
   const [setupHint, setSetupHint] = useState<{ unpublished: number; entryDisabled: boolean } | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
+  const [todoKind, setTodoKind] = useState<'all' | BusinessKind>('all');
+  const [mineKind, setMineKind] = useState<'all' | BusinessKind>('all');
   const pendingRef = useRef<HTMLDivElement>(null);
-  const todo = usePagedList((signal) => businessApi.listRequests({ scope: 'todo', page_size: 10 }, signal), [], { pollMs: 60_000 });
-  const mine = usePagedList((signal) => businessApi.listRequests({ scope: 'mine', state: 'open', page_size: 10 }, signal), [], { pollMs: 60_000 });
+  const blocked = summaryFailure === 'disabled' || summaryFailure === 'forbidden';
+  const todo = usePagedList(
+    (signal) => businessApi.listRequests({ scope: 'todo', kind: todoKind === 'all' ? '' : todoKind, page_size: 10 }, signal),
+    [todoKind],
+    { pollMs: blocked ? 0 : 60_000 },
+  );
+  const mine = usePagedList(
+    (signal) => businessApi.listRequests({ scope: 'mine', state: 'open', kind: mineKind === 'all' ? '' : mineKind, page_size: 10 }, signal),
+    [mineKind],
+    { pollMs: blocked ? 0 : 60_000 },
+  );
   const summarySequence = useRef(0);
+  const summaryAbortRef = useRef<AbortController | null>(null);
   const loadSummary = useCallback(async () => {
+    summaryAbortRef.current?.abort();
+    const controller = new AbortController();
+    summaryAbortRef.current = controller;
     const sequence = ++summarySequence.current;
     try {
-      const body = await businessApi.workbenchSummary();
+      const body = await businessApi.workbenchSummary(controller.signal);
       if (sequence !== summarySequence.current) return;
       setSummary(body);
       setSummaryFailure(null);
     } catch (error) {
-      if (sequence !== summarySequence.current) return;
+      if (controller.signal.aborted || sequence !== summarySequence.current) return;
       setSummary(null);
       setSummaryFailure(classifyFailure(error));
     }
   }, []);
-  useEffect(() => {
-    void loadSummary();
-    const timer = window.setInterval(() => { if (document.visibilityState === 'visible') void loadSummary(); }, 60_000);
-    return () => { summarySequence.current++; window.clearInterval(timer); };
-  }, [loadSummary]);
-  useEffect(() => {
+  const loadSetupHint = useCallback(() => {
     if (!onOpenSettings) return undefined;
-    let active = true;
-    void Promise.all([businessApi.settings(), businessApi.templates()])
+    const controller = new AbortController();
+    void Promise.all([businessApi.settings(controller.signal), businessApi.templates(controller.signal)])
       .then(([settings, tpl]) => {
-        if (!active) return;
+        if (controller.signal.aborted) return;
         const keys = new Set((tpl.items || []).map((t) => t.template_key));
         const unpublished = (['resource_check', 'activation'] as const).filter((k) => !keys.has(k)).length;
         setSetupHint(unpublished > 0 || !settings.enabled ? { unpublished, entryDisabled: !settings.enabled } : null);
       })
       .catch(() => undefined);
-    return () => { active = false; };
+    return () => { controller.abort(); };
   }, [onOpenSettings]);
-  const reloadAll = () => { void loadSummary(); void todo.reload(); void mine.reload(); };
+  useEffect(() => {
+    void loadSummary();
+    const timer = window.setInterval(() => { if (document.visibilityState === 'visible') void loadSummary(); }, 60_000);
+    return () => { summarySequence.current++; summaryAbortRef.current?.abort(); window.clearInterval(timer); };
+  }, [loadSummary]);
+  useEffect(() => loadSetupHint(), [loadSetupHint]);
+  const reloadAll = () => { void loadSummary(); void loadSetupHint(); void todo.reload(); void mine.reload(); };
   const title = zh ? '业务工作台' : 'Business workbench';
   if (summaryFailure === 'disabled' || summaryFailure === 'forbidden') {
     return <PageShell label={title}><FailureState failure={summaryFailure} zh={zh} onRetry={reloadAll} /></PageShell>;
@@ -287,8 +309,8 @@ export const WorkbenchPage: React.FC<Props> = ({ language, onNavigate, onOpenSet
         </section>
       )}
       <div className="grid items-start gap-4 xl:grid-cols-2">
-        <WorkQueue queue={todo} zh={zh} isMobile={isMobile} onOpen={setOpenId} onNavigate={onNavigate} sectionRef={pendingRef} pending />
-        <WorkQueue queue={mine} zh={zh} isMobile={isMobile} onOpen={setOpenId} onNavigate={onNavigate} />
+        <WorkQueue queue={todo} kindFilter={todoKind} onKindFilterChange={setTodoKind} zh={zh} isMobile={isMobile} onOpen={setOpenId} onNavigate={onNavigate} sectionRef={pendingRef} pending />
+        <WorkQueue queue={mine} kindFilter={mineKind} onKindFilterChange={setMineKind} zh={zh} isMobile={isMobile} onOpen={setOpenId} onNavigate={onNavigate} />
       </div>
       {openId && <RequestDetailDialog requestId={openId} language={language} onClose={() => setOpenId(null)} onChanged={reloadAll} onOpenRequest={setOpenId} />}
     </PageShell>

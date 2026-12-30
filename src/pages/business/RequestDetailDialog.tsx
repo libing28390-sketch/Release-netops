@@ -413,7 +413,7 @@ const ResultField: React.FC<{
   }
   return (
     <TextField label={label} value={typeof value === 'string' ? value : ''} onChange={onChange} disabled={disabled}
-      type={spec.kind === 'number' ? 'number' : 'text'} min={spec.kind === 'number' ? 1 : undefined} max={spec.kind === 'number' ? 180 : undefined}
+      type={spec.kind === 'number' ? 'number' : 'text'} min={spec.kind === 'number' ? 1 : undefined} max={spec.kind === 'number' ? 180 : undefined} step={spec.kind === 'number' ? 1 : undefined}
       multiline={spec.kind === 'textarea' || spec.kind === 'lines'} rows={spec.kind === 'lines' ? 3 : 2} helperText={spec.helper} />
   );
 };

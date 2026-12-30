@@ -1,20 +1,39 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from fastapi import APIRouter, Query, Body, HTTPException
 from database import get_db_connection
 from core.rbac import require_role
+from services.rack_scope_service import allowed_resource_scope, device_scope_predicate
 router = APIRouter()
 
 @router.get('/notifications')
 def list_notifications( limit: int = Query(default=30, ge=1, le=200),  user_id: str | None = Query(default=None),  user=require_role('Viewer'),):
-    """Build notification feed from recent jobs and playbook executions."""
+    """Build notification feed from recent jobs, playbooks, and scoped alerts."""
     actor_id = str(user.get('user_id') or user.get('id') or '')
+    actor_username = str(user.get('username') or '').strip()
+    is_admin = str(user.get('role') or '') == 'Administrator'
     if user_id and user_id != actor_id:
         raise HTTPException(status_code=403, detail='Cannot read another user notification state')
     user_id = actor_id
     conn = get_db_connection()
     try:
+        scope = allowed_resource_scope(conn, user, 'asset', 'view')
+        dev_pred, dev_params = device_scope_predicate(scope, device_alias='d')
+        scope_clauses = [dev_pred] if dev_pred else []
+        scope_values = list(dev_params)
+        if scope.tenant_id:
+            scope_clauses.append("COALESCE(d.tenant_id, 'tenant-default') = ?")
+            scope_values.append(scope.tenant_id)
+        scoped = bool(scope_clauses)
         notifications = []
-        jobs = conn.execute( 'SELECT id, task_name, status, created_at FROM jobs ORDER BY created_at DESC LIMIT ?',  (limit,)).fetchall()
+        if is_admin and not scoped:
+            jobs = conn.execute('SELECT id, task_name, status, created_at FROM jobs ORDER BY created_at DESC LIMIT ?', (limit,)).fetchall()
+        elif actor_username:
+            jobs = conn.execute(
+                "SELECT id, task_name, status, created_at FROM jobs WHERE created_by = ? ORDER BY created_at DESC LIMIT ?",
+                (actor_username, limit),
+            ).fetchall()
+        else:
+            jobs = []
         for job in jobs:
             status = (job['status'] or '').lower()
             severity = 'high' if status == 'failed' else ('low' if status == 'success' else 'medium')
@@ -28,7 +47,15 @@ def list_notifications( limit: int = Query(default=30, ge=1, le=200),  user_id: 
                 'time': job['created_at'],
                 'read': False,
             })
-        playbooks = conn.execute( 'SELECT id, scenario_name, status, created_at, dry_run FROM playbook_executions ORDER BY created_at DESC LIMIT ?',  (limit,)).fetchall()
+        if is_admin and not scoped:
+            playbooks = conn.execute('SELECT id, scenario_name, status, created_at, dry_run FROM playbook_executions ORDER BY created_at DESC LIMIT ?', (limit,)).fetchall()
+        elif actor_username:
+            playbooks = conn.execute(
+                "SELECT id, scenario_name, status, created_at, dry_run FROM playbook_executions WHERE created_by = ? ORDER BY created_at DESC LIMIT ?",
+                (actor_username, limit),
+            ).fetchall()
+        else:
+            playbooks = []
         for pb in playbooks:
             status = (pb['status'] or '').lower()
             severity = 'high' if status in ('failed', 'error') else ('low' if status in ('success', 'dry_run_complete') else 'medium')
@@ -43,14 +70,21 @@ def list_notifications( limit: int = Query(default=30, ge=1, le=200),  user_id: 
                 'time': pb['created_at'],
                 'read': False,
             })
+        if scoped:
+            alert_where = f"EXISTS (SELECT 1 FROM devices d WHERE d.id = a.device_id AND {' AND '.join(scope_clauses)})"
+            alert_params = (*scope_values, limit)
+        else:
+            alert_where = "TRUE"
+            alert_params = (limit,)
         alerts = conn.execute(
-            '''
-            SELECT id, source, severity, title, message, created_at, resolved_at
-            FROM alert_events
-            ORDER BY created_at DESC
+            f'''
+            SELECT a.id, a.source, a.severity, a.title, a.message, a.created_at, a.resolved_at
+            FROM alert_events a
+            WHERE {alert_where}
+            ORDER BY a.created_at DESC
             LIMIT ?
             ''',
-            (limit,)
+            alert_params,
         ).fetchall()
         for alert in alerts:
             resolved = bool(alert['resolved_at'])
@@ -63,12 +97,16 @@ def list_notifications( limit: int = Query(default=30, ge=1, le=200),  user_id: 
                 'time': alert['created_at'],
                 'read': False,
             })
-        read_ids = set()
-        if user_id:
-            rows = conn.execute( 'SELECT notification_id FROM notification_reads WHERE user_id = ?',  (user_id,)).fetchall()
-            read_ids = {r['notification_id'] for r in rows}
         notifications.sort(key=lambda x: x['time'] or '', reverse=True)
         merged = notifications[:limit]
+        read_ids = set()
+        if user_id and merged:
+            merged_ids = [item['id'] for item in merged]
+            rows = conn.execute(
+                'SELECT notification_id FROM notification_reads WHERE user_id = ? AND notification_id = ANY(?)',
+                (user_id, merged_ids),
+            ).fetchall()
+            read_ids = {r['notification_id'] for r in rows}
         for item in merged:
             item['read'] = item['id'] in read_ids
         return merged
@@ -85,7 +123,7 @@ def mark_notifications_read(payload: dict = Body(...), user=require_role('Viewer
         raise HTTPException(status_code=400, detail='user_id is required')
     if not isinstance(notification_ids, list) or not notification_ids:
         raise HTTPException(status_code=400, detail='notification_ids must be a non-empty array')
-    now = datetime.now().isoformat()
+    now = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
     conn = get_db_connection()
     try:
         conn.executemany(

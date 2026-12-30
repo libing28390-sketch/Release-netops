@@ -25,14 +25,14 @@ const lic = (overrides: Partial<SystemLicenseInfo> = {}): SystemLicenseInfo => (
   customer_id: 'acme',
   edition: 'Standard',
   expiration_date: null,
-  current_version: '1.11.0',
+  current_version: '1.11.1',
   modules: ['cmdb'],
   readonly_modules: [],
   ...overrides,
 });
 
 const sysInfo = (license: SystemLicenseInfo) => ({
-  version: '1.11.0',
+  version: '1.11.1',
   edition: license.edition,
   build_date: '2026-12-22',
   project_name: 'Nexora',

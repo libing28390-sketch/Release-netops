@@ -1,9 +1,8 @@
 import { DataTable } from '../../../components/DataTable';
 import React, { useCallback, useMemo } from 'react';
 import {
-  ClipboardList, RefreshCw, SlidersHorizontal,
-  BookmarkCheck, Bookmark, Copy, Star, Eye, Pencil, Trash2,
-  Clock, Zap, CheckCircle2, AlertTriangle, ChevronDown
+  RefreshCw, SlidersHorizontal,
+  BookmarkCheck, Bookmark, Copy, Star, Eye, Pencil, Trash2, ChevronDown
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import Pagination from '../../../components/Pagination';
@@ -76,6 +75,22 @@ interface Props {
   FEATURE_TODO_SUBTABS: boolean;
   DEFAULT_PAGE_SIZE: number;
 }
+
+const fmtWindowCompact = (start?: string, end?: string): string => {
+  if (!start) return '—';
+  const s = new Date(start);
+  if (!Number.isFinite(s.getTime())) return end ? `${start} – ${end}` : start;
+  const startLabel = fmtTime(start);
+  if (!end) return startLabel;
+  const e = new Date(end);
+  if (!Number.isFinite(e.getTime())) return `${startLabel} – ${end}`;
+  const sameDay = s.getFullYear() === e.getFullYear() && s.getMonth() === e.getMonth() && s.getDate() === e.getDate();
+  if (sameDay) {
+    const endClock = e.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+    return `${startLabel}–${endClock}`;
+  }
+  return `${startLabel} – ${fmtTime(end)}`;
+};
 
 export const ChangeOrderList: React.FC<Props> = ({
   language,
@@ -188,19 +203,22 @@ export const ChangeOrderList: React.FC<Props> = ({
     const failedRollbackStatuses = ['failed', 'rollback_in_progress', 'rolled_back'];
     const otherStatuses = ['draft', 'rejected', 'cancelled'];
     const cards = [
-      { key: 'total', value: summary.total, label: zh ? '全部' : 'Total', icon: ClipboardList, color: 'text-slate-700', iconBg: 'bg-slate-100', activeRing: 'ring-[var(--ui-accent)] bg-[var(--ui-accent-subtle)]', statuses: [] as string[], target: '' },
-      { key: 'reviewing', value: reviewingStatuses.reduce((sum, st) => sum + (s[st] || 0), 0), label: zh ? '审核中' : 'Reviewing', icon: Clock, color: 'text-amber-600', iconBg: 'bg-amber-50', activeRing: 'ring-amber-400 bg-amber-50/70', statuses: reviewingStatuses, target: pickTarget(reviewingStatuses, 'initial_review') },
-      { key: 'approved', value: s.approved || 0, label: zh ? '待实施' : 'Approved', icon: CheckCircle2, color: 'text-blue-600', iconBg: 'bg-blue-50', activeRing: 'ring-blue-400 bg-blue-50/70', statuses: ['approved'], target: 'approved' },
-      { key: 'implementing', value: (s.implementing || 0) + (s.executing || 0), label: zh ? '实施中' : 'Implementing', icon: Zap, color: 'text-cyan-600', iconBg: 'bg-cyan-50', activeRing: 'ring-cyan-400 bg-cyan-50/70', statuses: ['implementing', 'executing'], target: 'implementing' },
-      { key: 'completed', value: s.completed || 0, label: zh ? '已完成' : 'Completed', icon: CheckCircle2, color: 'text-emerald-600', iconBg: 'bg-emerald-50', activeRing: 'ring-emerald-400 bg-emerald-50/70', statuses: ['completed'], target: 'completed' },
-      { key: 'failed_rollback', value: failedRollbackStatuses.reduce((sum, st) => sum + (s[st] || 0), 0), label: zh ? '失败/回退' : 'Failed / Rollback', icon: AlertTriangle, color: 'text-violet-600', iconBg: 'bg-violet-50', activeRing: 'ring-violet-400 bg-violet-50/70', statuses: failedRollbackStatuses, target: pickTarget(failedRollbackStatuses, 'failed') },
+      { key: 'total', value: summary.total, label: zh ? '全部' : 'Total', color: 'text-slate-700', activeRing: 'ring-[var(--ui-accent)] bg-[var(--ui-accent-subtle)]', statuses: [] as string[], target: '' },
+      { key: 'reviewing', value: reviewingStatuses.reduce((sum, st) => sum + (s[st] || 0), 0), label: zh ? '审核中' : 'Reviewing', color: 'text-amber-600', activeRing: 'ring-amber-400 bg-amber-50/70', statuses: reviewingStatuses, target: pickTarget(reviewingStatuses, 'initial_review') },
+      { key: 'approved', value: s.approved || 0, label: zh ? '待实施' : 'Approved', color: 'text-blue-600', activeRing: 'ring-blue-400 bg-blue-50/70', statuses: ['approved'], target: 'approved' },
+      { key: 'implementing', value: (s.implementing || 0) + (s.executing || 0), label: zh ? '实施中' : 'Implementing', color: 'text-cyan-600', activeRing: 'ring-cyan-400 bg-cyan-50/70', statuses: ['implementing', 'executing'], target: 'implementing' },
+      { key: 'completed', value: s.completed || 0, label: zh ? '已完成' : 'Completed', color: 'text-emerald-600', activeRing: 'ring-emerald-400 bg-emerald-50/70', statuses: ['completed'], target: 'completed' },
     ];
+    const failedCount = failedRollbackStatuses.reduce((sum, st) => sum + (s[st] || 0), 0);
+    if (failedCount > 0 || failedRollbackStatuses.includes(statusFilter)) {
+      cards.push({ key: 'failed_rollback', value: failedCount, label: zh ? '失败/回退' : 'Failed / Rollback', color: 'text-violet-600', activeRing: 'ring-violet-400 bg-violet-50/70', statuses: failedRollbackStatuses, target: pickTarget(failedRollbackStatuses, 'failed') });
+    }
     const otherCount = otherStatuses.reduce((sum, st) => sum + (s[st] || 0), 0);
-    if (otherCount > 0) {
-      cards.push({ key: 'other', value: otherCount, label: zh ? '草稿/其他' : 'Draft / Other', icon: ClipboardList, color: 'text-slate-500', iconBg: 'bg-slate-100', activeRing: 'ring-slate-400 bg-slate-50', statuses: otherStatuses, target: pickTarget(otherStatuses, 'draft') });
+    if (otherCount > 0 || otherStatuses.includes(statusFilter)) {
+      cards.push({ key: 'other', value: otherCount, label: zh ? '草稿/其他' : 'Draft / Other', color: 'text-slate-500', activeRing: 'ring-slate-400 bg-slate-50', statuses: otherStatuses, target: pickTarget(otherStatuses, 'draft') });
     }
     return cards;
-  }, [summary, zh]);
+  }, [statusFilter, summary, zh]);
   const statusOptions = useMemo(() => {
     const entries = Object.entries(STATUS_META);
     if (viewTab === 'group_todo') return entries.filter(([k]) => k === 'initial_review' || k === 'final_review');
@@ -231,8 +249,7 @@ export const ChangeOrderList: React.FC<Props> = ({
                       : 'border-[var(--ui-border)] bg-[var(--ui-surface)] text-[var(--ui-fg-muted)] hover:border-[var(--ui-accent)]/50 hover:text-[var(--ui-fg)]'
                   }`}
                 >
-                  <card.icon size={12} className={card.color} />
-                  <span>{card.label}</span>
+                  <span className="font-medium">{card.label}</span>
                   <strong className={`tabular-nums ${card.color}`}>{card.value}</strong>
                 </button>
               );
@@ -341,7 +358,7 @@ export const ChangeOrderList: React.FC<Props> = ({
                     </select>
                   </div>
                 </div>
-                {/* Row 2: Date range filters */}
+                {/* Row 2: Created range + Quick presets + Clear */}
                 <div className="flex flex-wrap gap-3 items-end">
                   <div className="w-full min-w-0 sm:w-auto sm:min-w-[170px]">
                     <label className="block text-[11px] font-semibold text-[var(--ui-fg-muted)] mb-1">{zh ? '创建时间（从）' : 'Created From'}</label>
@@ -363,61 +380,17 @@ export const ChangeOrderList: React.FC<Props> = ({
                       className="w-full bg-[var(--ui-surface)] border border-[var(--ui-border)] rounded-xl px-3 py-2 text-xs outline-none focus:border-[var(--ui-accent)]"
                     />
                   </div>
-                  <div className="w-full min-w-0 sm:w-auto sm:min-w-[170px]">
-                    <label className="block text-[11px] font-semibold text-[var(--ui-fg-muted)] mb-1">{zh ? '完成时间（从）' : 'Completed From'}</label>
-                    <input
-                      type="datetime-local"
-                      value={completedFrom}
-                      onChange={e => { setCompletedFrom(e.target.value); setPage(1); }}
-                      title={zh ? '完成时间（从）' : 'Completed From'}
-                      className="w-full bg-[var(--ui-surface)] border border-[var(--ui-border)] rounded-xl px-3 py-2 text-xs outline-none focus:border-[var(--ui-accent)]"
-                    />
-                  </div>
-                  <div className="w-full min-w-0 sm:w-auto sm:min-w-[170px]">
-                    <label className="block text-[11px] font-semibold text-[var(--ui-fg-muted)] mb-1">{zh ? '完成时间（至）' : 'Completed To'}</label>
-                    <input
-                      type="datetime-local"
-                      value={completedTo}
-                      onChange={e => { setCompletedTo(e.target.value); setPage(1); }}
-                      title={zh ? '完成时间（至）' : 'Completed To'}
-                      className="w-full bg-[var(--ui-surface)] border border-[var(--ui-border)] rounded-xl px-3 py-2 text-xs outline-none focus:border-[var(--ui-accent)]"
-                    />
-                  </div>
-                </div>
-                {/* Row 3: Scheduled range + Quick presets + Clear */}
-                <div className="flex flex-wrap gap-3 items-end">
-                  <div className="w-full min-w-0 sm:w-auto sm:min-w-[170px]">
-                    <label className="block text-[11px] font-semibold text-[var(--ui-fg-muted)] mb-1">{zh ? '计划开始（从）' : 'Scheduled From'}</label>
-                    <input
-                      type="datetime-local"
-                      value={scheduledFrom}
-                      onChange={e => { setScheduledFrom(e.target.value); setPage(1); }}
-                      title={zh ? '计划开始（从）' : 'Scheduled From'}
-                      className="w-full bg-[var(--ui-surface)] border border-[var(--ui-border)] rounded-xl px-3 py-2 text-xs outline-none focus:border-[var(--ui-accent)]"
-                    />
-                  </div>
-                  <div className="w-full min-w-0 sm:w-auto sm:min-w-[170px]">
-                    <label className="block text-[11px] font-semibold text-[var(--ui-fg-muted)] mb-1">{zh ? '计划结束（至）' : 'Scheduled To'}</label>
-                    <input
-                      type="datetime-local"
-                      value={scheduledTo}
-                      onChange={e => { setScheduledTo(e.target.value); setPage(1); }}
-                      title={zh ? '计划结束（至）' : 'Scheduled To'}
-                      className="w-full bg-[var(--ui-surface)] border border-[var(--ui-border)] rounded-xl px-3 py-2 text-xs outline-none focus:border-[var(--ui-accent)]"
-                    />
-                  </div>
-                  {/* Quick date presets */}
                   <div>
-                    <label className="block text-[11px] font-semibold text-[var(--ui-fg-muted)] mb-1">{zh ? '快捷选择' : 'Quick Range'}</label>
+                    <label className="block text-[11px] font-semibold text-[var(--ui-fg-muted)] mb-1">{zh ? '快捷时间' : 'Quick Range'}</label>
                     <div className="flex flex-wrap gap-1.5">
                       {([
                         { label: zh ? '今天' : 'Today', days: 0 },
                         { label: zh ? '近7天' : '7d', days: 7 },
                         { label: zh ? '近30天' : '30d', days: 30 },
-                        { label: zh ? '近90天' : '90d', days: 90 },
                       ] as const).map(preset => (
                         <button
                           key={preset.days}
+                          type="button"
                           onClick={() => {
                             const now = new Date();
                             const to = formatLocalDateTimeInput(now);
@@ -435,9 +408,9 @@ export const ChangeOrderList: React.FC<Props> = ({
                       ))}
                     </div>
                   </div>
-                  {/* Clear all advanced filters */}
                   {advancedFilterCount > 0 && (
                     <button
+                      type="button"
                       onClick={() => {
                         setRequesterFilter(''); setAssigneeFilter(''); setBookmarkFilter(false);
                         setOrderTypeFilter('');
@@ -627,25 +600,22 @@ export const ChangeOrderList: React.FC<Props> = ({
               </MobileCardList>
             </div>
           ) : (
-            <DataTable unstyled exportConfig={{ filename: 'change-orders', language: zh ? 'zh' : 'en', disabled: loading || total === 0, exportData: exportAllOrders }} className="nx-data-table min-w-[1100px] text-[13px]">
+            <DataTable unstyled exportConfig={{ filename: 'change-orders', language: zh ? 'zh' : 'en', disabled: loading || total === 0, exportData: exportAllOrders }} className="nx-data-table w-full text-[13px]">
               <thead className="sticky top-0 z-10 bg-[var(--ui-surface-muted)] border-b border-[var(--ui-border)]">
                 <tr className="text-[var(--ui-fg-muted)] text-xs">
-                  <th className="text-left px-3 py-2.5 font-semibold whitespace-nowrap">{zh ? '工单号' : 'Order #'}</th>
-                  <th className="text-left px-3 py-2.5 font-semibold whitespace-nowrap">{zh ? '标题' : 'Title'}</th>
-                  <th className="text-left px-3 py-2.5 font-semibold whitespace-nowrap">{zh ? '类型' : 'Type'}</th>
-                  <th className="text-left px-3 py-2.5 font-semibold whitespace-nowrap">{zh ? '优先级' : 'Priority'}</th>
-                  <th className="text-center px-3 py-2.5 font-semibold whitespace-nowrap">{zh ? '状态' : 'Status'}</th>
+                  <th className="text-left px-4 py-2.5 font-semibold whitespace-nowrap">{zh ? '工单' : 'Change Order'}</th>
+                  <th className="text-left px-3 py-2.5 font-semibold whitespace-nowrap">{zh ? '状态' : 'Status'}</th>
                   <th className="text-left px-3 py-2.5 font-semibold whitespace-nowrap">{zh ? '当前处理' : 'Current handling'}</th>
-                  <th className="text-left px-3 py-2.5 font-semibold whitespace-nowrap">{zh ? '申请人' : 'Requester'}</th>
                   <th className="text-left px-3 py-2.5 font-semibold whitespace-nowrap">{zh ? '实施窗口' : 'Change window'}</th>
-                  <th className="text-left px-3 py-2.5 font-semibold whitespace-nowrap">{zh ? '创建时间' : 'Created'}</th>
-                  <TableActionHeader className="text-right px-3 py-2.5 font-semibold whitespace-nowrap">{zh ? '操作' : 'Actions'}</TableActionHeader>
+                  <th className="text-left px-3 py-2.5 font-semibold whitespace-nowrap">{zh ? '申请人 / 创建' : 'Requester / Created'}</th>
+                  <TableActionHeader className="text-right px-4 py-2.5 font-semibold whitespace-nowrap">{zh ? '操作' : 'Actions'}</TableActionHeader>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--ui-border)]">
                 {orders.map((order) => {
                   const sm = STATUS_META[order.status] || STATUS_META.draft;
                   const pm = PRIORITY_META[order.priority] || PRIORITY_META.medium;
+                  const showPriorityTag = order.priority === 'critical' || order.priority === 'high';
                   const responsibility = describeCurrentResponsibility(order, language);
                   const handlingHint = describeHandlingHint(order, language);
                   const showWindowPill = ['approved', 'implementing', 'executing'].includes(order.status) && Boolean(order.scheduled_start);
@@ -653,65 +623,57 @@ export const ChangeOrderList: React.FC<Props> = ({
                   const windowExpired = order.status === 'approved' && windowState === 'ended';
                   return (
                     <tr key={order.id} onClick={() => openDetail(order)} className="cursor-pointer transition-colors hover:bg-[var(--ui-surface-muted)]" >
+                      <td className="max-w-[360px] px-4 py-2.5">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <button type="button" className="truncate text-left font-medium text-[var(--ui-fg)] hover:text-[var(--ui-accent)]" title={order.title} onClick={(event) => { event.stopPropagation(); openDetail(order); }}>
+                            {order.title || (zh ? '未命名工单' : 'Untitled order')}
+                          </button>
+                          {showPriorityTag && (
+                            <span className={`shrink-0 inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold leading-none ${pm.bg} ${pm.color}`}>
+                              {priorityLabel(order.priority, language)}
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-0.5 flex items-center gap-2 text-[11px] text-[var(--ui-fg-muted)]">
+                          <span className="inline-flex items-center gap-1 font-mono font-medium">
+                            {bookmarkedIds.has(order.id) && <Star size={10} className="text-amber-400 fill-amber-400 flex-shrink-0" />}
+                            {order.order_number}
+                          </span>
+                          <span className="opacity-40">·</span>
+                          <span className="truncate">{typeLabel(order.order_type, language)}</span>
+                        </div>
+                      </td>
                       <td className="px-3 py-2.5 whitespace-nowrap">
-                        <span className="inline-flex items-center gap-1 font-mono text-xs font-semibold tracking-wide text-[var(--ui-fg-muted)]">
-                          {bookmarkedIds.has(order.id) && <Star size={10} className="text-amber-400 fill-amber-400 flex-shrink-0" />}
-                          {order.order_number}
-                        </span>
-                      </td>
-                      <td className="max-w-[280px] px-3 py-2.5">
-                        <button type="button" className="block max-w-[280px] truncate text-left font-medium text-[var(--ui-fg)] hover:text-[var(--ui-accent)]" title={order.title} onClick={(event) => { event.stopPropagation(); openDetail(order); }}>
-                          {order.title || (zh ? '未命名工单' : 'Untitled order')}
-                        </button>
-                      </td>
-                      <td className="px-3 py-2.5 whitespace-nowrap text-xs text-[var(--ui-fg-muted)]">
-                        {typeLabel(order.order_type, language)}
-                      </td>
-                      <td className="px-3 py-2.5 whitespace-nowrap">
-                        <span className={`inline-flex items-center px-2 py-0.5 rounded-lg text-xs font-medium ${pm.bg} ${pm.color}`}>
-                          {priorityLabel(order.priority, language)}
-                        </span>
-                      </td>
-                      <td className="px-3 py-2.5 text-center whitespace-nowrap">
-                        <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium ring-1 ${sm.bg} ${sm.ring}`}>
-                          <span className={`w-1.5 h-1.5 rounded-full ${sm.dot}`} />
-                          {statusLabel(order.status, language)}
-                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium ring-1 ${sm.bg} ${sm.ring}`}>
+                            <span className={`w-1.5 h-1.5 rounded-full ${sm.dot}`} />
+                            {statusLabel(order.status, language)}
+                          </span>
+                          {windowExpired && (
+                            <span className="inline-flex items-center rounded-full bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-rose-700 ring-1 ring-rose-200">
+                              {zh ? '已过期' : 'Expired'}
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="px-3 py-2.5">
-                        <div className="max-w-[160px] truncate text-[13px] font-medium text-[var(--ui-fg)]" title={responsibility.owner}>{responsibility.owner}</div>
-                        {handlingHint && (
-                          <div className={`mt-0.5 text-xs ${windowExpired ? 'font-medium text-rose-600' : 'text-[var(--ui-fg-muted)]'}`}>{handlingHint}</div>
+                        <div className="max-w-[170px] truncate text-[13px] font-medium text-[var(--ui-fg)]" title={responsibility.owner}>{responsibility.owner}</div>
+                        {handlingHint && !windowExpired && (
+                          <div className="mt-0.5 max-w-[170px] truncate text-[11px] text-[var(--ui-fg-muted)]" title={handlingHint}>{handlingHint}</div>
                         )}
                       </td>
-                      <td className="px-3 py-2.5 whitespace-nowrap text-xs text-[var(--ui-fg-muted)]">
-                        {order.requester_username || '—'}
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-2.5 text-xs text-[var(--ui-fg-muted)]">
+                      <td className="whitespace-nowrap px-3 py-2.5 text-xs text-[var(--ui-fg-muted)] tabular-nums">
                         {order.scheduled_start ? (
-                          <div className="space-y-0.5">
-                            <time dateTime={order.scheduled_start} title={fmtDate(order.scheduled_start)} className="block tabular-nums">{fmtTime(order.scheduled_start)}</time>
-                            <div className="flex items-center gap-1.5">
-                              <time dateTime={order.scheduled_end} title={order.scheduled_end ? fmtDate(order.scheduled_end) : undefined} className="tabular-nums">{zh ? '至 ' : 'to '}{order.scheduled_end ? fmtTime(order.scheduled_end) : '—'}</time>
-                              {showWindowPill && windowState !== 'invalid' && (
-                                <span className={`inline-flex items-center rounded-full px-1.5 py-0.5 text-[10px] font-semibold leading-none ${
-                                  windowState === 'ended'
-                                    ? 'bg-rose-50 text-rose-700 ring-1 ring-rose-200'
-                                    : windowState === 'open'
-                                      ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200'
-                                      : 'bg-slate-100 text-slate-600 ring-1 ring-slate-200'
-                                }`}>
-                                  {windowState === 'ended' ? (zh ? '已过期' : 'Expired') : windowState === 'open' ? (zh ? '窗口内' : 'In window') : (zh ? '未开始' : 'Not started')}
-                                </span>
-                              )}
-                            </div>
-                          </div>
+                          <time dateTime={order.scheduled_start} title={`${fmtDate(order.scheduled_start)}${order.scheduled_end ? ` — ${fmtDate(order.scheduled_end)}` : ''}`}>
+                            {fmtWindowCompact(order.scheduled_start, order.scheduled_end)}
+                          </time>
                         ) : '—'}
                       </td>
-                      <td className="px-3 py-2.5 whitespace-nowrap text-xs text-[var(--ui-fg-muted)] tabular-nums">
-                        <time dateTime={order.created_at} title={fmtDate(order.created_at)}>{fmtTime(order.created_at)}</time>
+                      <td className="px-3 py-2.5 whitespace-nowrap">
+                        <div className="text-xs font-medium text-[var(--ui-fg)]">{order.requester_username || '—'}</div>
+                        <time dateTime={order.created_at} title={fmtDate(order.created_at)} className="mt-0.5 block text-[11px] text-[var(--ui-fg-muted)] tabular-nums">{fmtTime(order.created_at)}</time>
                       </td>
-                      <TableActionCell className="px-3 py-2.5 text-right whitespace-nowrap">
+                      <TableActionCell className="px-4 py-2.5 text-right whitespace-nowrap">
                         <ActionIconGroup label={zh ? '工单操作' : 'Change order actions'}>
                           <ActionIconButton
                             icon={Eye}

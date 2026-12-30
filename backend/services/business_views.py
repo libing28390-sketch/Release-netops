@@ -93,7 +93,8 @@ def list_requests(user: dict, *, kind: str = "", scope: str = "all", state: str 
         "LEFT JOIN ticket_assignment_groups g ON g.id = cs.group_id "
         "LEFT JOIN users au ON au.id = cs.assignee_id "
         "LEFT JOIN resource_check_results res ON res.request_id = r.id AND res.validity <> 'superseded' "
-        "LEFT JOIN service_request_relations rel ON rel.child_request_id = r.id AND rel.relation_type = 'activation_from_check' "
+        "LEFT JOIN service_request_relations rel ON rel.child_request_id = r.id "
+        "AND rel.relation_type = 'activation_from_check' AND rel.revoked_at IS NULL "
         "LEFT JOIN service_requests parent ON parent.id = rel.parent_request_id "
     )
     count_base = "FROM service_requests r " + (cs_join if scope == "todo" else "")
@@ -199,7 +200,8 @@ def enrich_detail(conn, detail: dict) -> dict:
             detail["check_result"] and detail["check_result"]["state"] == "conditions_pending" and approver
             and row and row["requester_id"] != viewer and _member(conn, approver["group_id"], viewer))
         detail["can_reserve"] = bool(
-            detail["workflow_state"] not in ("rejected", "cancelled", "terminated", "consumed")
+            detail["workflow_state"] not in ("completed", "consumed", "rejected", "cancelled", "terminated")
+            and row and row["requester_id"] != viewer
             and any(s.get("action_kind") == "check" and _member(conn, s["group_id"], viewer) for s in steps))
         detail["reservations"] = [_row(r) for r in conn.execute(
             "SELECT id, resource_type, resource_id, quantity, mode, state, expires_at, failure_reason "
@@ -246,8 +248,10 @@ def list_templates(user: dict) -> list[dict]:
                 "FROM workflow_template_steps s "
                 "LEFT JOIN ticket_assignment_groups g ON g.id = s.group_id "
                 "LEFT JOIN ("
-                "SELECT group_id, COUNT(*) AS member_count "
-                "FROM ticket_assignment_group_members GROUP BY group_id"
+                "SELECT m.group_id, COUNT(*) AS member_count "
+                "FROM ticket_assignment_group_members m "
+                "JOIN users u ON u.id = m.user_id AND u.status = 'active' "
+                "GROUP BY m.group_id"
                 ") mc ON mc.group_id = s.group_id "
                 "WHERE s.version_id = ANY(?) "
                 "ORDER BY s.version_id, s.ordinal",
@@ -287,10 +291,15 @@ def workbench_summary(user: dict, *, include_services: bool) -> dict:
     conn = get_db_connection()
     try:
         pending = conn.execute(
-            "SELECT COUNT(*) AS n FROM service_request_steps s JOIN service_requests r ON r.id = s.request_id "
-            "JOIN ticket_assignment_group_members gm ON gm.group_id = s.group_id AND gm.user_id = ? "
-            "WHERE r.tenant_id = ? AND s.state IN ('ready', 'in_progress') AND r.requester_id <> ? "
-            "AND (s.assignee_id IS NULL OR s.assignee_id = ?)", (uid, tenant_id, uid, uid)).fetchone()["n"]
+            "SELECT COUNT(DISTINCT r.id) AS n FROM service_requests r "
+            "JOIN LATERAL (SELECT s.id, s.group_id, s.assignee_id "
+            "FROM service_request_steps s WHERE s.request_id = r.id AND s.state IN ('ready', 'in_progress') "
+            "ORDER BY s.ordinal LIMIT 1) cs ON TRUE "
+            "JOIN ticket_assignment_group_members gm ON gm.group_id = cs.group_id AND gm.user_id = ? "
+            f"WHERE r.tenant_id = ? AND r.business_kind <> 'legacy' AND r.workflow_state NOT IN ({marks}) "
+            "AND r.requester_id <> ? AND (cs.assignee_id IS NULL OR cs.assignee_id = ?)",
+            tuple([uid, tenant_id] + list(CLOSED_STATES) + [uid, uid]),
+        ).fetchone()["n"]
         params: list[Any] = [tenant_id]
         visible = _visibility(user, params)
         counts = {r["business_kind"]: int(r["n"]) for r in conn.execute(
@@ -324,13 +333,16 @@ def update_customer(user: dict, customer_id: str, *, name: str, contact_name: st
         row = conn.execute("SELECT id FROM business_customers WHERE id = ? AND tenant_id = ? FOR UPDATE",  (customer_id, tenant_id)).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Customer not found")
+        clean_name = name.strip()[:200]
+        if not clean_name:
+            raise HTTPException(status_code=422, detail="Customer name cannot be blank")
         conn.execute(
             "UPDATE business_customers SET name = ?, contact_name = ?, contact_phone = ?, status = ?, updated_at = now() "
-            "WHERE id = ?", (name.strip()[:200], contact_name.strip()[:100], contact_phone.strip()[:32], status, customer_id))
+            "WHERE id = ?", (clean_name, contact_name.strip()[:100], contact_phone.strip()[:32], status, customer_id))
         log_audit_event(event_type="CUSTOMER_UPDATE", category="business", severity="low", status="success",
-                        summary=f"Updated customer {name.strip()[:200]}", actor_id=_uid(user),
+                        summary=f"Updated customer {clean_name}", actor_id=_uid(user),
                         actor_username=user.get("username"), actor_role=user.get("role"), target_type="customer",
-                        target_id=customer_id, target_name=name.strip()[:200], tenant_id=tenant_id, conn=conn)
+                        target_id=customer_id, target_name=clean_name, tenant_id=tenant_id, conn=conn)
         conn.commit()
         updated = conn.execute("SELECT id, customer_code, name, status, contact_name, contact_phone FROM business_customers "  "WHERE id = ?", (customer_id,)).fetchone()
     except BaseException:

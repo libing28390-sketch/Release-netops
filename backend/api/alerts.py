@@ -707,7 +707,10 @@ def delete_alert_email_profile(profile_id: str, user=require_role('Administrator
     with _db() as conn:
         row = _require_writable_smtp_profile(conn, tid, profile_id)
         d_name, d_en = str(row.get('display_name') or row.get('name') or 'SMTP'), bool(row.get('enabled'))
-        shared_exists = bool(conn.execute("SELECT 1 FROM notification_smtp_configs WHERE tenant_id = 'tenant-default' LIMIT 1").fetchone())
+        shared_exists = (
+            tid != 'tenant-default'
+            and bool(conn.execute("SELECT 1 FROM notification_smtp_configs WHERE tenant_id = 'tenant-default' LIMIT 1").fetchone())
+        )
         conn.execute('DELETE FROM notification_smtp_configs WHERE tenant_id = ? AND id = ?', (tid, profile_id))
         rem = conn.execute('SELECT COUNT(*) AS count FROM notification_smtp_configs WHERE tenant_id = ?', (tid,)).fetchone()
         if shared_exists and int(rem['count'] or 0) == 0:
@@ -815,7 +818,9 @@ def test_alert_email_channel(payload: dict = Body(default={}), user=require_role
         if not row:
             raise HTTPException(status_code=400, detail='SMTP is not configured')
         rec = str(payload.get('recipient') or '').strip() or _lookup_user_email(conn, user, tenant_scoped=False)
-    return _run_smtp_test_send(dict(row), rec, user)
+        if not _EMAIL_ADDRESS_RE.fullmatch(rec):
+            raise HTTPException(status_code=400, detail='recipient must be a valid email address' if payload.get('recipient') is not None else 'Administrator email is not configured')
+    return _run_smtp_test_send(row, rec, user)
 def _raise_unsupported_metric(exc: alert_rule_service.UnsupportedMetricTypeError) -> None:
     raise HTTPException(status_code=400, detail={'message': str(exc), 'metric_type': exc.metric_type, 'supported_metric_types': exc.supported_metric_types}) from exc
 def _mutate_rule(fn, *, payload: dict, user: dict, operation: str, rule_id: str, event_type: str, summary_prefix: str, not_found_check: bool = False) -> dict:

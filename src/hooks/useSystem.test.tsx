@@ -12,7 +12,7 @@ describe('useSystem feature gating', () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue({
       ok: true,
       json: async () => ({
-        version: '1.11.0',
+        version: '1.11.1',
         edition,
         build_date: '2026-12-22',
         project_name: 'Nexora',
@@ -25,7 +25,7 @@ describe('useSystem feature gating', () => {
           customer_id: 'test',
           edition,
           expiration_date: null,
-          current_version: '1.11.0',
+          current_version: '1.11.1',
           modules,
         },
       }),

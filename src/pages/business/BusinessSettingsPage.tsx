@@ -20,7 +20,7 @@ import {
 } from '../Tickets/api';
 import type { TicketAssignmentMember } from '../Tickets/types';
 import { businessApi, classifyFailure, type AssignmentGroup, type BusinessKind, type LoadFailure, type TemplateStepRow, type WorkflowTemplateRow } from './api';
-import { BUSINESS_DIALOG_CLASS, FailureState, InlineError, LoadingState, Notice, PageShell } from './components';
+import { BUSINESS_DIALOG_CLASS, FailureState, InlineError, LoadingState, Notice, PageShell, StaleNotice } from './components';
 import { formatDateTime, resultFieldLabel, stepLabel } from './labels';
 import { useAdminSubmit, type AdminPageProps } from './adminForms';
 
@@ -80,7 +80,7 @@ const BusinessSettingsPage: React.FC<AdminPageProps> = ({ language, showToast })
       setTemplates(tpl.items);
       setGroups(grp.items);
       const firstUsable = grp.items.find((g) => g.member_count > 0);
-      setQuickGroupId((prev) => prev || firstUsable?.id || '');
+      setQuickGroupId((prev) => (grp.items.some((g) => g.id === prev && g.member_count > 0) ? prev : firstUsable?.id || ''));
       setFailure(null);
     } catch (error) {
       if (seq !== loadSeq.current || controller.signal.aborted || (error as { name?: string })?.name === 'AbortError') return;
@@ -151,7 +151,8 @@ const BusinessSettingsPage: React.FC<AdminPageProps> = ({ language, showToast })
           </div>
         }
       />
-      {failure && <FailureState failure={failure} zh={zh} onRetry={() => void load()} />}
+      {failure && !templates && <FailureState failure={failure} zh={zh} onRetry={() => void load()} />}
+      {failure && templates && <StaleNotice zh={zh} onRetry={() => void load()} />}
       {!failure && !templates && <LoadingState zh={zh} />}
       {templates && (
         <>
@@ -339,9 +340,15 @@ const PublishDialog: React.FC<{
     return { ...step, group_id: existing?.group_id || '', due_minutes: existing?.due_minutes ?? null };
   }));
   const usable = groups.filter((g) => g.member_count > 0);
+  const usableOptions = usable.map((g) => ({ value: g.id, label: `${g.name}（${g.member_count} ${zh ? '人' : 'members'}）` }));
   const options = groups.map((g) => ({ value: g.id, label: `${g.name}（${g.member_count} ${zh ? '人' : 'members'}）` }));
+  const invalidDue = steps.some((s) => s.due_minutes !== null && (!Number.isInteger(s.due_minutes) || s.due_minutes < 1 || s.due_minutes > 525600));
   const { busy, error, submit: publish } = useAdminSubmit(
-    steps.some((s) => !s.group_id) && (zh ? '每个步骤都要选择责任组。' : 'Choose a group for every step.'),
+    steps.some((s) => !s.group_id)
+      ? (zh ? '每个步骤都要选择责任组。' : 'Choose a group for every step.')
+      : invalidDue
+        ? (zh ? '时限必须为 1 至 525600 之间的整数分钟。' : 'Due minutes must be an integer between 1 and 525600.')
+        : false,
     async () => {
       const result = await businessApi.publishTemplate({ template_key: base.template_key, name: name.trim() || base.name, business_kind: kind, steps });
       onPublished(result.version);
@@ -364,7 +371,7 @@ const PublishDialog: React.FC<{
             language={zh ? 'zh' : 'en'}
             disabled={busy}
             placeholder={zh ? '选择后自动填充下方全部节点' : 'Fill all steps below'}
-            options={options}
+            options={usableOptions}
             onChange={(value) => {
               setBatchGroupId(value);
               if (value) setSteps((all) => all.map((s) => ({ ...s, group_id: value })));
@@ -393,8 +400,8 @@ const PublishDialog: React.FC<{
             <SelectField label={zh ? '责任组' : 'Group'} value={step.group_id} language={zh ? 'zh' : 'en'} disabled={busy} options={options}
               placeholder={zh ? '选择责任组' : 'Select group'}
               onChange={(value) => setSteps((all) => all.map((s, i) => (i === index ? { ...s, group_id: value } : s)))} />
-            <TextField label={zh ? '时限（分钟）' : 'Due (min)'} type="number" min={1} value={step.due_minutes ? String(step.due_minutes) : ''} disabled={busy}
-              onChange={(value) => setSteps((all) => all.map((s, i) => (i === index ? { ...s, due_minutes: value ? Number(value) : null } : s)))} />
+            <TextField label={zh ? '时限（分钟）' : 'Due (min)'} type="number" min={1} max={525600} step={1} value={step.due_minutes != null ? String(step.due_minutes) : ''} disabled={busy}
+              onChange={(value) => setSteps((all) => all.map((s, i) => (i === index ? { ...s, due_minutes: value.trim() === '' ? null : Number(value) } : s)))} />
           </li>
         ))}
       </ol>
@@ -538,36 +545,42 @@ const BusinessGroupManagerDialog: React.FC<{
   };
 
   const addMember = async () => {
-    if (!selectedId || !addUserId || busy) return;
+    const targetGroupId = selectedId;
+    if (!targetGroupId || !addUserId || busy || busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setError('');
     try {
-      await addTicketAssignmentGroupMember(selectedId, addUserId);
+      await addTicketAssignmentGroupMember(targetGroupId, addUserId);
       setAddUserId('');
-      const nextMembers = await getTicketAssignmentGroupMembers(selectedId);
-      setMembers(nextMembers);
+      const nextMembers = await getTicketAssignmentGroupMembers(targetGroupId);
+      if (selectedId === targetGroupId) setMembers(nextMembers);
       onChanged();
       showToast(zh ? '成员已添加' : 'Member added', 'success');
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   };
 
   const removeMember = async (userId: string) => {
-    if (!selectedId || !userId || busy) return;
+    const targetGroupId = selectedId;
+    if (!targetGroupId || !userId || busy || busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setError('');
     try {
-      await removeTicketAssignmentGroupMember(selectedId, userId);
-      const nextMembers = await getTicketAssignmentGroupMembers(selectedId);
-      setMembers(nextMembers);
+      await removeTicketAssignmentGroupMember(targetGroupId, userId);
+      const nextMembers = await getTicketAssignmentGroupMembers(targetGroupId);
+      if (selectedId === targetGroupId) setMembers(nextMembers);
       onChanged();
       showToast(zh ? '成员已移除' : 'Member removed', 'success');
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   };
@@ -603,6 +616,7 @@ const BusinessGroupManagerDialog: React.FC<{
                 <li key={g.id} className="shrink-0 md:shrink">
                   <button
                     type="button"
+                    disabled={busy}
                     onClick={() => selectGroup(g)}
                     className={`flex min-h-[44px] items-center justify-between gap-2 whitespace-nowrap rounded-md px-3 py-2 text-left text-xs transition md:min-h-0 md:w-full md:px-2.5 ${
                       selectedId === g.id

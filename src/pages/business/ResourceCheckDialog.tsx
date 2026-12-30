@@ -97,7 +97,8 @@ export const ResourceCheckDialog: React.FC<{ language: string; onClose: () => vo
   const [customerTotal, setCustomerTotal] = useState<number | null>(null);
   const [customerLookupFailed, setCustomerLookupFailed] = useState(false);
   const [showOptional, setShowOptional] = useState(false);
-  const [idempotencyKey] = useState(newIdempotencyKey);
+  const [idempotencyKey, setIdempotencyKey] = useState(newIdempotencyKey);
+  const attemptedSubmitRef = useRef(false);
   const optionalFilledCount = [form.access_type, form.sla, form.requirements].filter((v) => v.trim()).length;
   const singleSite = form.business_type === 'internet';
   useEffect(() => {
@@ -115,7 +116,13 @@ export const ResourceCheckDialog: React.FC<{ language: string; onClose: () => vo
     return () => controller.abort();
   }, []);
   const customerId = useMemo( () => customers.find((c) => c.name === form.customer_name.trim())?.id ?? null, [customers, form.customer_name], );
-  const set = (key: keyof CheckFormState) => (value: string) => setForm((current) => ({ ...current, [key]: value }));
+  const set = (key: keyof CheckFormState) => (value: string) => {
+    if (attemptedSubmitRef.current) {
+      attemptedSubmitRef.current = false;
+      setIdempotencyKey(newIdempotencyKey());
+    }
+    setForm((current) => ({ ...current, [key]: value }));
+  };
   // The shared controls associate helper text but don't expose input refs.
   useLayoutEffect(() => {
     const invalid = fields.current?.querySelectorAll<HTMLElement>('.check-field-invalid');
@@ -126,8 +133,12 @@ export const ResourceCheckDialog: React.FC<{ language: string; onClose: () => vo
   const openCalendar = () => {
     const el = nativeDateRef.current;
     if (!el) return;
-    if (typeof el.showPicker === 'function') el.showPicker();
-    else el.click();
+    try {
+      if (typeof el.showPicker === 'function') el.showPicker();
+      else el.click();
+    } catch {
+      el.click();
+    }
   };
   const submit = async () => {
     if (submittingRef.current || busy) return;
@@ -137,6 +148,7 @@ export const ResourceCheckDialog: React.FC<{ language: string; onClose: () => vo
       setAttempts(count => count + 1);
       return;
     }
+    attemptedSubmitRef.current = true;
     submittingRef.current = true;
     setBusy(true);
     setError('');

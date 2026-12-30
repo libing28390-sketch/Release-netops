@@ -1645,7 +1645,7 @@ const CmdbManagementTab: React.FC<Props> = ({ language, cmdbPage, currentUser })
           </div>
         )}
       />
-      <div className="min-h-0 min-w-0 flex-1 overflow-auto px-3 pt-3 pb-[calc(0.75rem+var(--safe-bottom))] sm:px-6 sm:py-5" style={{ background: 'rgba(248, 250, 252, 0.5)' }}>
+      <div className="min-h-0 min-w-0 flex-1 overflow-auto bg-[var(--app-bg)] px-3 pt-3 pb-[calc(0.75rem+var(--safe-bottom))] sm:px-6 sm:py-5">
         {error && <div role="alert" className="mb-4 flex items-center gap-2 rounded-2xl border border-rose-200/60 bg-rose-50/70 px-4 py-3 text-sm text-rose-600"><ShieldAlert size={16} /><span className="flex-1">{error}</span><button type="button" onClick={() => setError('')} aria-label={zh ? '关闭错误' : 'Dismiss error'}><X size={15} /></button></div>}
         {notice && <div className="mb-4 flex items-center gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700"><Check size={16} /><span className="flex-1">{notice}</span><button type="button" onClick={() => setNotice('')} aria-label={zh ? '关闭提示' : 'Dismiss notification'}><X size={16} /></button></div>}
         {(tab === 'interfaces' || tab === 'devices') && (interfaceJobStatus?.job_id || interfaceJobSummary?.job_id || interfaceSyncing) && (

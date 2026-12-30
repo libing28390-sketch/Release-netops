@@ -114,6 +114,14 @@ const CONFIG_VENDOR_PLATFORM_OPTIONS: Record<string, Array<{ value: string; labe
   Custom: toOpts([['custom', 'Custom platform']]),
 };
 const CONFIG_VENDOR_OPTIONS = Object.keys(CONFIG_VENDOR_PLATFORM_OPTIONS);
+const CONFIG_PLATFORM_LABEL_MAP: Record<string, string> = Object.fromEntries(
+  Object.values(CONFIG_VENDOR_PLATFORM_OPTIONS).flat().map((opt) => [opt.value, opt.label]),
+);
+const formatPlatformName = (platform: string, fallback?: (p: string) => string) => {
+  const key = String(platform || '').trim();
+  if (!key) return '';
+  return CONFIG_PLATFORM_LABEL_MAP[key] || fallback?.(key) || key;
+};
 const RISK_LABELS: Record<string, [string, string]> = { none: ['无风险', 'None'], low: ['低风险', 'Low'], medium: ['中风险', 'Medium'], high: ['高风险', 'High'], critical: ['严重风险', 'Critical'] };
 
 const PREVIEW_TABS: Array<{ id: PreviewTab; zh: string; en: string; icon: React.ReactNode }> = [
@@ -125,10 +133,15 @@ const PREVIEW_TABS: Array<{ id: PreviewTab; zh: string; en: string; icon: React.
 ];
 
 const CATEGORIES = ['vlan', 'interface', 'routing', 'ospf', 'bgp', 'acl', 'qos', 'snmp', 'ntp', 'aaa', 'security', 'system', 'other'];
-const FilterSelect: React.FC<{ value: string; onChange: (v: string) => void; allLabel: string; options: string[]; cls?: string }> = ({ value, onChange, allLabel, options, cls = filterSelectClass }) => (
+type FilterSelectOption = string | { value: string; label: string };
+const FilterSelect: React.FC<{ value: string; onChange: (v: string) => void; allLabel: string; options: FilterSelectOption[]; cls?: string }> = ({ value, onChange, allLabel, options, cls = filterSelectClass }) => (
   <select value={value} onChange={(e) => onChange(e.target.value)} className={cls}>
     <option value="all">{allLabel}</option>
-    {options.map((o) => <option key={o} value={o}>{o}</option>)}
+    {options.map((o) => {
+      const optValue = typeof o === 'string' ? o : o.value;
+      const optLabel = typeof o === 'string' ? o : o.label;
+      return <option key={optValue} value={optValue}>{optLabel}</option>;
+    })}
   </select>
 );
 const renderVarOpts = (options?: Array<string | { value: string; label?: string }>) => (options || []).map((opt) => {
@@ -207,7 +220,7 @@ const TemplateLibraryCard = React.memo<TemplateLibraryCardProps>(({ template, se
       <button type="button" onClick={() => onSelect(template.id)} className="w-full p-3 pr-9 text-left">
         <div className="flex items-center gap-1.5">
           <span className={`rounded px-1.5 py-0.5 text-[9px] font-black ring-1 ${brand.chip}`}>{template.vendor || 'Custom'}</span>
-          {template.platform_family && <span className="max-w-24 truncate rounded bg-slate-100 px-1.5 py-0.5 text-[9px] font-bold text-slate-500">{template.platform_family}</span>}
+          {template.platform_family && <span className="max-w-28 truncate rounded bg-slate-100 px-1.5 py-0.5 text-[9px] font-bold text-slate-500" title={template.platform_family}>{formatPlatformName(template.platform_family)}</span>}
           <span className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${official ? 'bg-blue-50 text-blue-700' : 'bg-violet-50 text-violet-700'}`}>{official ? (zh ? '官方' : 'Official') : (zh ? '自定义' : 'Custom')}</span>
         </div>
         <p className="mt-2 truncate text-[13px] font-black text-slate-800">{template.name}</p>
@@ -222,7 +235,7 @@ const TemplateLibraryCard = React.memo<TemplateLibraryCardProps>(({ template, se
 });
 TemplateLibraryCard.displayName = 'TemplateLibraryCard';
 
-const PlatformSettingsTab: React.FC<PlatformSettingsTabProps> = ({t, language, configTemplates, selectedTemplateId, onSelectTemplateIdChange, showToast,}) => {
+const PlatformSettingsTab: React.FC<PlatformSettingsTabProps> = ({t, language, configTemplates, selectedTemplateId, onSelectTemplateIdChange, getPlatformLabel, showToast,}) => {
   const zh = language === 'zh';
   const isMobile = useIsMobile();
   const [mobilePane, setMobilePane] = useState<'library' | 'params' | 'preview'>('library');
@@ -483,7 +496,7 @@ const PlatformSettingsTab: React.FC<PlatformSettingsTabProps> = ({t, language, c
     const normalized = keyword.trim().toLowerCase();
     return templates.filter((tpl) => {
       if (normalized) {
-        const hay = [tpl.id, tpl.code, tpl.name, tpl.description, tpl.vendor, tpl.platform_family, tpl.category, tpl.content, ...parseJson<string[]>(tpl.tags_json, [])].join(' ').toLowerCase();
+        const hay = [tpl.id, tpl.code, tpl.name, tpl.description, tpl.vendor, tpl.platform_family, formatPlatformName(tpl.platform_family || '', getPlatformLabel), tpl.category, tpl.content, ...parseJson<string[]>(tpl.tags_json, [])].join(' ').toLowerCase();
         if (!hay.includes(normalized)) return false;
       }
       if (vendorFilter !== 'all' && (tpl.vendor || 'Custom') !== vendorFilter) return false;
@@ -500,11 +513,17 @@ const PlatformSettingsTab: React.FC<PlatformSettingsTabProps> = ({t, language, c
   const distinct = useCallback((key: keyof ConfigTemplate) => Array.from(new Set(templates.map((i) => String(i[key] || '')).filter(Boolean))).sort(), [templates]);
   const vendorOptions = useMemo(() => Array.from(new Set([...CONFIG_VENDOR_OPTIONS, ...templates.map((i) => String(i.vendor || '')).filter(Boolean)])).sort(), [templates]);
   const platformOptions = useMemo(() => {
-    const cat = vendorFilter !== 'all' ? (CONFIG_VENDOR_PLATFORM_OPTIONS[vendorFilter] || []).map((i) => i.value) : [];
-    const tpl = templates.filter((i) => vendorFilter === 'all' || String(i.vendor || '') === vendorFilter).map((i) => String(i.platform_family || '')).filter(Boolean);
-    return Array.from(new Set([...cat, ...tpl])).sort();
-  }, [templates, vendorFilter]);
-  useEffect(() => { if (platformFilter !== 'all' && !platformOptions.includes(platformFilter)) setPlatformFilter('all'); }, [platformFilter, platformOptions]);
+    const codes = Array.from(new Set(
+      templates
+        .filter((i) => vendorFilter === 'all' || String(i.vendor || '') === vendorFilter)
+        .map((i) => String(i.platform_family || '').trim())
+        .filter(Boolean),
+    ));
+    return codes
+      .map((value) => ({ value, label: formatPlatformName(value, getPlatformLabel) }))
+      .sort((a, b) => a.label.localeCompare(b.label, 'en'));
+  }, [getPlatformLabel, templates, vendorFilter]);
+  useEffect(() => { if (platformFilter !== 'all' && !platformOptions.some((o) => o.value === platformFilter)) setPlatformFilter('all'); }, [platformFilter, platformOptions]);
   const activeFilterCount = [vendorFilter, platformFilter, categoryFilter, sourceFilter, statusFilter].filter((v) => v !== 'all').length;
   const clearFilters = useCallback(() => {
     setVendorFilter('all'); setPlatformFilter('all'); setCategoryFilter('all');

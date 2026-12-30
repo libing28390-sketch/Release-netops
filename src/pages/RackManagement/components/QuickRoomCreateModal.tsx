@@ -133,6 +133,9 @@ const computeNextFloorName = (existingNames: string[]): string => {
 
 interface CustomRackGroupDraft { id: string; prefix: string; rowLabel: string; count: number; totalU: number; widthMm: number; depthMm: number; powerKw: number;}
 
+const MAX_RACKS_PER_ROOM = 64;
+const MAX_CUSTOM_RACK_GROUPS = 16;
+
 const DEFAULT_CUSTOM_RACK_GROUPS: CustomRackGroupDraft[] = [
   { id: 'grp-1', prefix: 'NET', rowLabel: 'A', count: 4, totalU: 42, widthMm: 600, depthMm: 1000, powerKw: 5 },
   { id: 'grp-2', prefix: 'SRV', rowLabel: 'B', count: 4, totalU: 47, widthMm: 800, depthMm: 1200, powerKw: 10 },
@@ -300,9 +303,10 @@ export const QuickRoomCreateModal: React.FC<QuickRoomCreateModalProps> = ({open,
       customRackGroups.reduce( (sum, g) => sum + Math.max(0, Math.floor(Number(g.count) || 0)) * Math.max(0, Number(g.powerKw) || 0), 0,),
     [customRackGroups],
   );
+  const customOverLimit = presetId === 'custom' && customTotalRacks > MAX_RACKS_PER_ROOM;
   const addCustomRackGroup = (template?: Partial<Omit<CustomRackGroupDraft, 'id'>>) => {
     setCustomRackGroups((prev) => {
-      if (prev.length >= 12) return prev;
+      if (prev.length >= MAX_CUSTOM_RACK_GROUPS) return prev;
       const nextRow = String.fromCharCode(65 + (prev.length % 26));
       return [
         ...prev,
@@ -397,6 +401,10 @@ export const QuickRoomCreateModal: React.FC<QuickRoomCreateModalProps> = ({open,
       setError(zh ? '请输入大于 0 的机房宽×深尺寸（米）' : 'Enter valid positive room width and depth');
       return;
     }
+    if (presetId === 'custom' && customTotalRacks > MAX_RACKS_PER_ROOM) {
+      setError(zh ? `自定义机柜总数 (${customTotalRacks}) 超过单机房上限 ${MAX_RACKS_PER_ROOM} 台，请调整数量后再创建` : `Total custom racks (${customTotalRacks}) exceeds the per-room limit of ${MAX_RACKS_PER_ROOM}`);
+      return;
+    }
     setSubmitting(true);
     setError('');
     try {
@@ -461,7 +469,7 @@ export const QuickRoomCreateModal: React.FC<QuickRoomCreateModalProps> = ({open,
         if (e.target === e.currentTarget && !submitting) onClose();
       }}
     >
-      <div className="flex max-h-[92dvh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border shadow-2xl" style={{ background: 'var(--card-bg)', borderColor: 'var(--card-border)' }} >
+      <div className="flex max-h-[92dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border shadow-2xl" style={{ background: 'var(--card-bg)', borderColor: 'var(--card-border)' }} >
         <div className="flex items-center justify-between border-b px-5 py-3.5" style={{ borderColor: 'var(--card-border)' }} >
           <div className="flex items-center gap-2">
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-cyan-500/15 text-cyan-600 dark:text-cyan-400"> <Sparkles size={16} /> </div>
@@ -892,10 +900,10 @@ export const QuickRoomCreateModal: React.FC<QuickRoomCreateModalProps> = ({open,
               </div>
               <div>
                 <div className="flex flex-wrap items-center justify-between gap-1.5 mb-2">
-                  <span className="text-[11px] font-semibold" style={{ color: 'var(--heading-text)' }}>
+                  <span className={`text-[11px] font-semibold ${customOverLimit ? 'text-rose-600 dark:text-rose-400' : ''}`} style={customOverLimit ? undefined : { color: 'var(--heading-text)' }}>
                     {zh
-                      ? `自定义机柜分组（共 ${customTotalRacks} 台 / 上限 64 台${customTotalPowerKw > 0 ? ` · ${customTotalPowerKw.toFixed(1)} kW` : ''}）`
-                      : `Custom Rack Groups (${customTotalRacks}/64 racks${customTotalPowerKw > 0 ? ` · ${customTotalPowerKw.toFixed(1)} kW` : ''})`}
+                      ? `自定义机柜分组（共 ${customTotalRacks} 台 / 上限 ${MAX_RACKS_PER_ROOM} 台${customTotalPowerKw > 0 ? ` · ${customTotalPowerKw.toFixed(1)} kW` : ''}${customOverLimit ? '，已超限' : ''}）`
+                      : `Custom Rack Groups (${customTotalRacks}/${MAX_RACKS_PER_ROOM} racks${customTotalPowerKw > 0 ? ` · ${customTotalPowerKw.toFixed(1)} kW` : ''}${customOverLimit ? ' — over limit' : ''})`}
                   </span>
                   <div className="flex flex-wrap items-center gap-1">
                     <button
@@ -1025,7 +1033,7 @@ export const QuickRoomCreateModal: React.FC<QuickRoomCreateModalProps> = ({open,
               <Server size={12} className="text-cyan-500" />
               {(() => {
                 const roomCountTotal = Math.max(1, totalConfiguredRooms);
-                const perRoomRacks = presetId === 'custom' ? Math.min(64, customTotalRacks) : Number(rackCountInput) || 0;
+                const perRoomRacks = presetId === 'custom' ? customTotalRacks : Number(rackCountInput) || 0;
                 const totalRacks = perRoomRacks * roomCountTotal;
                 return zh
                   ? `将创建 ${activeTargetFloorNames.length} 个楼层 · ${totalConfiguredRooms} 个机房${totalRacks > 0 ? `，共排布 ${totalRacks} 台机柜` : ''}`
@@ -1044,7 +1052,7 @@ export const QuickRoomCreateModal: React.FC<QuickRoomCreateModalProps> = ({open,
               </button>
               <button
                 type="submit"
-                disabled={submitting}
+                disabled={submitting || customOverLimit}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-cyan-500 disabled:opacity-50"
               >
                 <Sparkles size={13} />

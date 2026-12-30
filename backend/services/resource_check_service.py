@@ -215,7 +215,7 @@ def confirm_conditions(conn, user: dict, check_request_id: str, *, note: str) ->
     uid = str(user.get("id") or user.get("user_id") or "")
     approver_group = conn.execute(
         "SELECT group_id FROM service_request_steps WHERE request_id = ? AND action_kind = 'approve' "
-        "ORDER BY attempt DESC LIMIT 1", (check_request_id,)).fetchone()
+        "ORDER BY ordinal DESC, attempt DESC LIMIT 1", (check_request_id,)).fetchone()
     if request["requester_id"] == uid or not approver_group or not legacy._is_group_member(conn, approver_group["group_id"], uid):
         raise HTTPException(status_code=403, detail={"code": "NOT_APPROVER", "message": "Only the approving group can confirm conditions"})
     if not str(note or "").strip():
@@ -251,10 +251,14 @@ def request_reservations(user: dict, check_request_id: str, items: list[dict]) -
         request = conn.execute("SELECT * FROM service_requests WHERE id = ? AND business_kind = 'resource_check' FOR UPDATE",  (check_request_id,)).fetchone()
         if not request:
             raise HTTPException(status_code=404, detail="Resource check not found")
-        if request["workflow_state"] in {"rejected", "cancelled", "terminated"}:
+        if request["workflow_state"] in {"completed", "consumed", "rejected", "cancelled", "terminated"}:
             raise HTTPException(status_code=409, detail={"code": "STATE_NOT_ALLOWED", "message": "The check is closed"})
+        if request["requester_id"] == uid:
+            raise HTTPException(status_code=403, detail={"code": "NOT_CHECK_GROUP", "message": "Requesters cannot reserve resources on their own check"})
         member = conn.execute(
-            "SELECT 1 FROM service_request_steps s JOIN ticket_assignment_group_members gm ON gm.group_id = s.group_id "
+            "SELECT 1 FROM service_request_steps s "
+            "JOIN ticket_assignment_group_members gm ON gm.group_id = s.group_id "
+            "JOIN users u ON u.id = gm.user_id AND COALESCE(u.status, 'active') = 'active' "
             "WHERE s.request_id = ? AND gm.user_id = ? AND s.action_kind = 'check' LIMIT 1", (check_request_id, uid)).fetchone()
         if not member:
             raise HTTPException(status_code=403, detail={"code": "NOT_CHECK_GROUP", "message": "Only checking groups reserve resources"})

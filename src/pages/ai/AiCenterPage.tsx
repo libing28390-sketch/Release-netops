@@ -117,8 +117,8 @@ export const AiCenterPage: React.FC<AiCenterPageProps> = ({ activeSubTab }) => {
   const activeTab = resolution.kind === 'page' ? resolution.tab : '';
   const isCopilot = activeTab === 'copilot';
   return (
-    <div className={`box-border flex h-full min-h-0 w-full min-w-0 flex-1 flex-col p-3 sm:p-6 ${isCopilot ? 'overflow-hidden' : 'overflow-y-auto'}`}>
-      <div className="mx-auto flex min-h-0 w-full max-w-[1680px] flex-1 flex-col">
+    <div className={`box-border flex h-full min-h-0 w-full min-w-0 flex-1 flex-col ${isCopilot ? 'overflow-hidden p-3 sm:p-4' : 'overflow-y-auto px-3 py-3 sm:px-6 sm:py-5'}`}>
+      <div className="flex min-h-0 w-full flex-1 flex-col">
         {resolution.kind === 'forbidden' ? (
           <EmptyState
             icon={ShieldOff}

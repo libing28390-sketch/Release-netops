@@ -339,6 +339,7 @@ def evaluate_device_health( device: dict[str, Any],  alert_stats: dict[str, int]
         'collection_last_success_at': collection_data.get('collection_last_success_at'),
         'collection_failures': collection_data.get('collection_failures') or [],
         'data_confidence': data_confidence,
+        'health_metrics_available': health_metrics_available,
         'health_score_available': health_evaluable,
         'health_status': health_status,
         'health_score': health_score,

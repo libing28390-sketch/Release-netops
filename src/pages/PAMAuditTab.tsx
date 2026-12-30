@@ -371,7 +371,7 @@ const PAMAuditTab: React.FC<PAMAuditTabProps> = ({language, showToast, scope = '
           </div>
         }
       />
-      <div className="flex-1 overflow-auto px-3 py-3 sm:px-6 sm:py-5 pb-[calc(0.75rem+var(--safe-bottom))] sm:pb-5" style={{ background: 'rgba(248, 250, 252, 0.5)' }}>
+      <div className="flex-1 overflow-auto bg-[var(--app-bg)] px-3 py-3 sm:px-6 sm:py-5 pb-[calc(0.75rem+var(--safe-bottom))] sm:pb-5">
       {/* ── Table ── */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
           {filteredSessions.length === 0 && !loading ? (

@@ -284,25 +284,25 @@ export const businessApi = {
   listRequests: (params: { kind?: BusinessKind | ''; scope?: RequestScope; state?: string; search?: string; page?: number; page_size?: number }, signal?: AbortSignal) =>
     apiRequest<Paged<BusinessRequestRow>>(`/api/business/requests${qs(params)}`, { signal }),
   getRequest: (id: string, signal?: AbortSignal) => apiRequest<BusinessRequestDetail>(`/api/business/requests/${encodeURIComponent(id)}`, { signal }),
-  act: (id: string, body: { action: string; expected_version: number; reason?: string; result?: Record<string, unknown> }) =>
-    apiRequest(`/api/business/requests/${encodeURIComponent(id)}/actions`, json('POST', body, { 'Idempotency-Key': newIdempotencyKey() })),
+  act: (id: string, body: { action: string; expected_version: number; reason?: string; result?: Record<string, unknown> }, idempotencyKey?: string) =>
+    apiRequest(`/api/business/requests/${encodeURIComponent(id)}/actions`, json('POST', body, { 'Idempotency-Key': idempotencyKey || newIdempotencyKey() })),
   createCheck: (body: ResourceCheckInput, idempotencyKey: string) =>
     apiRequest<{ id: string; request_number: string }>('/api/business/resource-checks', json('POST', body, { 'Idempotency-Key': idempotencyKey })),
   reserve: (id: string, items: { resource_type: string; resource_id: string; quantity?: number }[]) =>
     apiRequest<{ items: Reservation[] }>(`/api/business/resource-checks/${encodeURIComponent(id)}/reservations`, json('POST', { items })),
   confirmConditions: (id: string, note: string) =>
     apiRequest(`/api/business/resource-checks/${encodeURIComponent(id)}/conditions-met`, json('POST', { note })),
-  startActivation: (id: string, body: { approved_revision: number; contract_ref?: string; order_ref?: string }) =>
+  startActivation: (id: string, body: { approved_revision: number; contract_ref?: string; order_ref?: string }, idempotencyKey?: string) =>
     apiRequest<{ id: string; request_number: string }>(`/api/business/resource-checks/${encodeURIComponent(id)}/activations`,
-      json('POST', body, { 'Idempotency-Key': `act-${id}-${body.approved_revision}` })),
+      json('POST', body, { 'Idempotency-Key': idempotencyKey || newIdempotencyKey() })),
   linkChangeOrder: (id: string, orderNumber: string) =>
     apiRequest(`/api/business/activations/${encodeURIComponent(id)}/change-orders`, json('POST', { order_number: orderNumber })),
-  workbenchSummary: () => apiRequest<WorkbenchSummary>('/api/business/workbench/summary'),
+  workbenchSummary: (signal?: AbortSignal) => apiRequest<WorkbenchSummary>('/api/business/workbench/summary', { signal }),
   // sales
   myServices: (params: { search?: string; page?: number; page_size?: number }, signal?: AbortSignal) =>
     apiRequest<Paged<MyServiceItem>>(`/api/business/my-services${qs(params)}`, { signal }),
-  myServiceQuality: (id: string, range: string) =>
-    apiRequest<{ points: QualityPoint[] }>(`/api/business/my-services/${encodeURIComponent(id)}/quality${qs({ range })}`),
+  myServiceQuality: (id: string, range: string, signal?: AbortSignal) =>
+    apiRequest<{ points: QualityPoint[] }>(`/api/business/my-services/${encodeURIComponent(id)}/quality${qs({ range })}`, { signal }),
   myServiceChanges: (id: string, signal?: AbortSignal) =>
     apiRequest<{ items: ServiceChangeRow[] }>(`/api/business/my-services/${encodeURIComponent(id)}/changes`, { signal }),
   // administrators

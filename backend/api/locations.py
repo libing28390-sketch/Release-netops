@@ -4,7 +4,7 @@ from contextlib import contextmanager
 import logging
 from typing import Any, Optional
 from fastapi import APIRouter, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from core.rbac import require_role
 from core.read_cache import RACK_CACHE_TTL_SECONDS, invalidate_read_cache, read_cache
 from core.tenant_policy import tenant_id_for_write
@@ -59,6 +59,13 @@ class QuickRoomCreate(BaseModel):
     rack_prefix: str = Field(default="R", max_length=32)
     rack_total_u: int = Field(default=42, ge=6, le=60)
     custom_racks: list[CustomRackGroupInput] = Field(default_factory=list, max_length=16)
+
+    @model_validator(mode="after")
+    def _validate_custom_rack_total(self) -> "QuickRoomCreate":
+        total = sum(int(g.count) for g in self.custom_racks)
+        if total > 64:
+            raise ValueError(f"Total custom racks ({total}) exceeds per-room limit (64)")
+        return self
 class LocationUpdate(BaseModel):
     expected_revision: Optional[int] = Field(default=None, ge=1)
     name: Optional[str] = Field(default=None, min_length=1, max_length=128)
@@ -168,11 +175,9 @@ def _populate_room_racks( conn, body: QuickRoomCreate, *, site_id: str, site_nam
             grp_row = (grp.row_label or "").strip() or chr(ord("A") + (g_idx % 26))
             for item_i in range(grp.count):
                 if count >= 64:
-                    break
+                    raise location_service.LocationError("CUSTOM_RACKS_LIMIT_EXCEEDED", "Total custom racks exceeds per-room limit (64)", status_code=400)
                 row_groups.setdefault(g_idx, []).append({ "name": f"{grp_prefix}-{grp_row}{item_i + 1:02d}", "row": grp_row, "total_u": grp.total_u, "width_mm": grp.width_mm, "depth_mm": grp.depth_mm, "power_capacity_watts": grp.power_capacity_watts, "description": (grp.description or "").strip(), })
                 count += 1
-            if count >= 64:
-                break
         start_y = max(1.5, (body.depth_m - ((max(1, len(row_groups)) - 1) * aisle_y + 1.1)) / 2.0 + 0.55)
         for r_order, (_, grp_items) in enumerate(sorted(row_groups.items())):
             widths_m = [max(0.4, round(it["width_mm"] / 1000.0, 2)) for it in grp_items]

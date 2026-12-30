@@ -385,7 +385,7 @@ def read_business_customers(
 @router.get("/business/my-services")
 def read_my_services(
     search: str = Query(default="", max_length=100),
-    status: str = Query(default="", max_length=16),
+    status: str = Query(default="", max_length=16, pattern="^(|active|inactive|retired)$"),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
     user=require_permission("business_service", "view"),
@@ -461,25 +461,35 @@ def record_service_change(service_id: str, body: ServiceChangeCreate, user=requi
     actor_name = str(user.get("username") or user.get("display_name") or "admin")
 
     def work(conn):
+        from services.audit_service import log_audit_event
         svc = conn.execute(
-            "SELECT id FROM wan_services WHERE id = ? AND tenant_id = ?",
+            "SELECT id, service_code, name, contracted_down_bps, contracted_up_bps "
+            "FROM wan_services WHERE id = ? AND tenant_id = ? FOR UPDATE",
             (service_id, tenant_id),
         ).fetchone()
         if not svc:
             raise HTTPException(status_code=404, detail="Service not found")
-        prev = conn.execute(
-            """
-            SELECT after_down_bps, after_up_bps
-            FROM wan_service_change_ledger
-            WHERE tenant_id = ? AND service_id = ?
-            ORDER BY created_at DESC, id DESC
-            LIMIT 1
-            """,
-            (tenant_id, service_id),
-        ).fetchone()
-        before_down = prev["after_down_bps"] if prev else None
-        before_up = prev["after_up_bps"] if prev else None
+        before_down = svc["contracted_down_bps"]
+        before_up = svc["contracted_up_bps"]
+        if before_down is None and before_up is None:
+            prev = conn.execute(
+                """
+                SELECT after_down_bps, after_up_bps
+                FROM wan_service_change_ledger
+                WHERE tenant_id = ? AND service_id = ?
+                  AND (after_down_bps IS NOT NULL OR after_up_bps IS NOT NULL)
+                ORDER BY created_at DESC, id DESC
+                LIMIT 1
+                """,
+                (tenant_id, service_id),
+            ).fetchone()
+            if prev:
+                before_down = prev["after_down_bps"]
+                before_up = prev["after_up_bps"]
         change_id = f"chg-{uuid.uuid4().hex[:16]}"
+        clean_reason = body.reason.strip()
+        if not clean_reason:
+            raise HTTPException(status_code=422, detail="Change reason cannot be blank")
         conn.execute(
             """
             INSERT INTO wan_service_change_ledger (
@@ -491,13 +501,31 @@ def record_service_change(service_id: str, body: ServiceChangeCreate, user=requi
             (
                 change_id, tenant_id, service_id, body.change_type,
                 before_down, before_up, body.after_down_bps, body.after_up_bps,
-                body.effective_date.strip(), body.reason.strip(), body.ticket_ref.strip(),
+                body.effective_date.strip(), clean_reason, body.ticket_ref.strip(),
                 actor_id, actor_name,
             ),
         )
+        new_down = body.after_down_bps if body.after_down_bps is not None else svc["contracted_down_bps"]
+        new_up = body.after_up_bps if body.after_up_bps is not None else svc["contracted_up_bps"]
         conn.execute(
-            "UPDATE wan_services SET updated_at = CURRENT_TIMESTAMP, updated_by = ? WHERE id = ? AND tenant_id = ?",
-            (actor_name, service_id, tenant_id),
+            "UPDATE wan_services SET contracted_down_bps = ?, contracted_up_bps = ?, "
+            "updated_at = CURRENT_TIMESTAMP, updated_by = ? WHERE id = ? AND tenant_id = ?",
+            (new_down, new_up, actor_name, service_id, tenant_id),
+        )
+        log_audit_event(
+            event_type="BUSINESS_SERVICE_CHANGE",
+            category="business",
+            severity="low",
+            status="success",
+            summary=f"Recorded {body.change_type} change for {svc['service_code'] or service_id}",
+            actor_id=actor_id,
+            actor_username=actor_name,
+            actor_role=user.get("role"),
+            target_type="wan_service",
+            target_id=service_id,
+            target_name=svc["name"] or service_id,
+            tenant_id=tenant_id,
+            conn=conn,
         )
         row = conn.execute(
             """
