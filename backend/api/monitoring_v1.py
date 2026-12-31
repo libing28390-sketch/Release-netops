@@ -1257,7 +1257,13 @@ def _load_compile_inputs(conn, collector_id: str, user: Any = None) -> CompileIn
     aliases, cred_by_id = {str(i["id"]): opaque_auth_alias(str(i["id"])) for i in credentials if i.get("id")}, {str(i.get("id") or ""): i for i in credentials}
     snmp_devices, missing_creds = [], []
     for device in devices:
-        if str(device.get("role") or "").lower() == "server" or "server" in str(device.get("device_category") or "").lower(): continue
+        is_server_dev = str(device.get("role") or "").lower() == "server" or "server" in str(device.get("device_category") or "").lower()
+        if is_server_dev:
+            # Allow agentless SNMP-capable servers/appliances (ESXi, Synology NAS, NVR, storage)
+            # into SNMP collection whenever explicit SNMP credentials are configured.
+            has_explicit_snmp = bool(str(device.get("snmp_credential_id") or "").strip() or str(device.get("snmp_community") or "").strip())
+            if not has_explicit_snmp or device.get("snmp_collection_enabled") is False:
+                continue
         if not (explicit_cid := str(device.get("collector_id") or "").strip()):
             if is_primary: device["collector_id"] = PRIMARY_LOCAL_COLLECTOR_ID
             elif collector_site_id and collector_site_id in ({str(device.get("site_id") or "").strip(), str(device.get("site") or "").strip()} - {""}): device["collector_id"] = collector_id

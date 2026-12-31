@@ -1460,6 +1460,59 @@ def build_postgres_performance_dashboard():
         make_query_variable("datname", "数据库", f'label_values(pg_stat_statements_calls_total{{{ej}}}, datname)'),
         make_query_variable("db_user", "数据库用户", f'label_values(pg_stat_statements_calls_total{{{ej},datname=~"$datname"}}, user)'),
     ], time_from="now-1h", description="展示 postgres_exporter 的 pg_stat_statements counters 与数据库级 shared buffer 命中率。Top SQL 按 查询 ID 识别，不使用或展示 SQL 文本。")
+def build_snmp_hardware_appliances_dashboard():
+    f = 'job="network_snmp",site_name=~"$site",hostname=~"$device"'
+    cpu_by = f'avg by (site_name, hostname) (hrProcessorLoad{{{f}}})'
+    storage_pct = f'100 * (hrStorageUsed{{{f}}} / (hrStorageSize{{{f}}} > 0))'
+    in_bps = f'sum by (site_name, hostname) (rate(ifHCInOctets{{{f}}}[5m]) * 8)'
+    out_bps = f'sum by (site_name, hostname) (rate(ifHCOutOctets{{{f}}}[5m]) * 8)'
+    stor_xf = _organize(
+        {"site_name": "站点", "hostname": "设备", "hrStorageDescr": "存储/分区", "Value": "使用率 (%)"},
+        ("site_name", "hostname", "hrStorageDescr", "Value"),
+        ("Time", "__name__", "job", "instance", "hrStorageIndex", "asset_id", "device_id", "tenant_id", "site_id", "vendor", "platform", "role", "snmp_module"),
+    )
+    disk_xf = _organize(
+        {"site_name": "站点", "hostname": "设备", "diskID": "磁盘", "Value": "状态/温度"},
+        ("site_name", "hostname", "diskID", "Value"),
+        ("Time", "__name__", "job", "instance", "diskIndex", "asset_id", "device_id", "tenant_id", "site_id", "vendor", "platform", "role", "snmp_module"),
+    )
+    raid_xf = _organize(
+        {"site_name": "站点", "hostname": "设备", "raidName": "RAID 卷", "Value": "状态"},
+        ("site_name", "hostname", "raidName", "Value"),
+        ("Time", "__name__", "job", "instance", "raidIndex", "asset_id", "device_id", "tenant_id", "site_id", "vendor", "platform", "role", "snmp_module"),
+    )
+    syno_status_map = _val_map({"1": ("正常", HEALTHY_COLOR), "2": ("异常", CRITICAL_COLOR), "4": ("分区异常", CRITICAL_COLOR), "5": ("损毁", CRITICAL_COLOR), "11": ("降级", WARNING_COLOR), "12": ("损毁", CRITICAL_COLOR)})
+    pct_steps = _steps((HEALTHY_COLOR, None), (WARNING_COLOR, 75), (CRITICAL_COLOR, 90))
+    panels = [
+        row_panel(900, "无 Agent 硬件与存储概览（ESXi / 群晖 / NVR / 存储）", 0),
+        stat_panel(1, "已采集硬件/存储数", f'count(count by (hostname) (hrSystemUptime{{{f}}} or synologySystemStatus{{{f}}}))', 0, 1, 6, 4, unit="none", color=INFO_COLOR, description="当前通过 HOST-RESOURCES-MIB 或 SYNOLOGY-MIB 采集到指标的设备数。"),
+        stat_panel(2, "平均 CPU 利用率", f'avg({cpu_by})', 6, 1, 6, 4, unit="percent", thresholds=pct_steps, description="基于 HOST-RESOURCES-MIB hrProcessorLoad 计算的平均 CPU 利用率。"),
+        stat_panel(3, "最高存储/硬盘使用率", f'max({storage_pct})', 12, 1, 6, 4, unit="percent", thresholds=pct_steps, description="基于 hrStorageUsed / hrStorageSize 计算的最高磁盘/存储池使用率。"),
+        stat_panel(4, "群晖异常盘 / RAID 数", f'(count(synologyDiskStatus{{{f}}} > 2) or vector(0)) + (count(synologyRaidStatus{{{f}}} > 1) or vector(0))', 18, 1, 6, 4, unit="none", thresholds=_steps((HEALTHY_COLOR, None), (CRITICAL_COLOR, 1)), description="群晖磁盘状态异常（>2）或 RAID 卷非正常（>1）的数量。"),
+        row_panel(901, "通用资源趋势（CPU / 磁盘容量 / 网口流量）", 6),
+        _list_ts(5, "CPU 利用率趋势", _targets((cpu_by, "{{hostname}}")), 0, 7, 12, 8, unit="percent", legend_calcs=["lastNotNull", "max"]),
+        _list_ts(6, "网口总进出流量", _targets((in_bps, "{{hostname}} 入向"), (out_bps, "{{hostname}} 出向")), 12, 7, 12, 8, unit="bps", legend_calcs=["lastNotNull", "max"]),
+        table_panel(7, "存储 / 硬盘分区使用率 Top 20", f'topk(20, {storage_pct})', 0, 15, 24, 8, unit="percent", value_col_name="使用率 (%)", transformations=stor_xf, description="展示 ESXi、群晖 NAS、NVR 硬盘录像机与存储的各分区/内存池使用率。"),
+        row_panel(902, "群晖 NAS 专属硬件健康（SYNOLOGY-MIB）", 24),
+        _list_ts(8, "群晖机箱与硬盘温度趋势", _targets((f'synologyTemperature{{{f}}}', "{{hostname}} 机箱"), (f'synologyDiskTemperature{{{f}}}', "{{hostname}} {{diskID}}")), 0, 25, 12, 8, unit="celsius", legend_calcs=["lastNotNull", "max"]),
+        table_panel(9, "群晖磁盘健康状态", f'synologyDiskStatus{{{f}}}', 12, 25, 12, 8, value_col_name="状态/温度", transformations=disk_xf, value_mappings=syno_status_map, description="1=正常，2=已初始化，3=未初始化，4=系统分区故障，5=损毁。"),
+        table_panel(10, "群晖 RAID 卷健康状态", f'synologyRaidStatus{{{f}}}', 0, 33, 12, 7, value_col_name="状态", transformations=raid_xf, value_mappings=syno_status_map, description="1=正常，11=降级，12=损毁。"),
+        _list_ts(11, "群晖 RAID 卷剩余空间", _targets((f'synologyRaidFreeSize{{{f}}}', "{{hostname}} {{raidName}}")), 12, 33, 12, 7, unit="bytes", legend_calcs=["lastNotNull", "min"]),
+    ]
+    return _dashboard(
+        "nexora-snmp-hardware-appliances",
+        "16 存储与无 Agent 硬件监控（SNMP）",
+        panels,
+        ["nexora", "snmp", "storage", "esxi", "synology", "nvr"],
+        [
+            make_query_variable("site", "站点", 'label_values(up{job="network_snmp"}, site_name)'),
+            make_query_variable("device", "设备", 'label_values(up{job="network_snmp",site_name=~"$site"}, hostname)'),
+        ],
+        time_from="now-6h",
+        description="面向 ESXi、群晖 NAS、NVR 硬盘录像机与存储设备的无 Agent SNMP 监控：覆盖 HOST-RESOURCES-MIB（CPU/内存/硬盘容量）、IF-MIB 网口流量与 SYNOLOGY-MIB（磁盘/温度/RAID）。",
+    )
+
+
 # 11. Internet Probe Quality Dashboard
 def build_outbound_probe_quality_dashboard():
     panels, avail_t, rtt_t = [row_panel(900, "1h / 24h 拨测概览", 0)], [], []
@@ -1955,6 +2008,7 @@ NOC_V3_DASHBOARD_DESCRIPTIONS = {
     "nexora-outbound-probe-quality": "系统级出向探测，展示 ICMP、HTTP、TCP 和 DNS 的可用率、响应时延及历史趋势。",
     "nexora-alert-operations": "告警运营效率与通知触达复盘：全面量化未恢复告警分布、24 小时告警生命周期、通知投递成功率及 MTTA/MTTR 响应处置效率。",
     "nexora-postgres-performance": "PostgreSQL 数据库核心性能透视：聚焦 SQL 调用速率、执行耗时、共享缓冲区 缓存命中率及慢查询 查询 ID Top10 排行。",
+    "nexora-snmp-hardware-appliances": "面向 ESXi、群晖 NAS、NVR 硬盘录像机与存储的无 Agent SNMP 监控：CPU、硬盘/存储池使用率、网口流量及群晖磁盘/温度/RAID 健康。",
 }
 NOC_V3_PANEL_DESCRIPTIONS = {
     # 01 网络总览
@@ -2366,6 +2420,7 @@ def build_dashboard_catalog(frontend_navigation=None):
         "nexora-alert-operations": ("nexora-alert-operations.json", build_alert_operations_dashboard),
         "nexora-postgres-performance": ( "nexora-postgres-performance.json",  build_postgres_performance_dashboard,),
         "nexora-telemetry-realtime": ( "nexora-telemetry-realtime.json",  build_telemetry_dashboard,),
+        "nexora-snmp-hardware-appliances": ( "nexora-snmp-hardware-appliances.json",  build_snmp_hardware_appliances_dashboard,),
     }
     try:
         with PRESENTATION_CONFIG_PATH.open(encoding="utf-8") as source:

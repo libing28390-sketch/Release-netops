@@ -704,6 +704,37 @@ export const AssetModal: React.FC<AssetModalProps> = ({
                 disabled={isEditMode && !canCorrectProductionIdentity}
                 helper={canCorrectProductionIdentity ? (zh ? '已投产设备允许手工更正 IP；不能与其它资产重复。' : 'Production assets allow manual IP corrections and must remain unique.') : undefined}
               />
+              {isDumbDevice && form.connection_method === 'snmp_only' && monitoringAllowed && (
+                <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-2.5 rounded-xl border border-cyan-500/20 bg-slate-50/70 p-3 dark:bg-slate-800/40">
+                  <div>
+                    <Field
+                      label={zh ? 'SNMP 团体字 (Community)' : 'SNMP Community'}
+                      value={form.snmp_community}
+                      onChange={v => setForm(f => ({ ...f, snmp_community: v }))}
+                      placeholder={snmpCommunityConfigured ? (zh ? '已安全存储，留空保持不变' : 'Configured; leave empty to keep') : (zh ? '例如：public' : 'e.g. public')}
+                    />
+                    {snmpCommunityConfigured && <p className="mt-1 text-[11px] text-emerald-600">✓ {zh ? '已配置（不会回显明文）' : 'Configured (value is not revealed)'}</p>}
+                  </div>
+                  <Field label={zh ? 'SNMP 端口' : 'SNMP Port'} value={form.snmp_port} onChange={v => setForm(f => ({ ...f, snmp_port: v }))} placeholder="161" />
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs text-black/40 mb-0.5">{zh ? '或绑定已有 SNMP 凭据（v2c / v3）' : 'Or bind existing SNMP credential (v2c / v3)'}</label>
+                    <select
+                      value={form.snmp_credential_id || ''}
+                      onChange={e => setForm(f => ({ ...f, snmp_credential_id: e.target.value }))}
+                      className="w-full bg-white border border-black/8 rounded-lg px-2.5 py-1.5 text-xs text-black/65 focus:outline-none focus:border-[#00bceb]/25"
+                    >
+                      <option value="">{zh ? '使用上方本地 Community' : 'Use local Community above'}</option>
+                      {snmpCredentials.map(c => (
+                        <option key={c.id} value={c.id}>
+                          {c.credential_name} ({String(c.credential_type || '').toLowerCase() === 'snmpv3'
+                            ? `SNMPv3 ${c.snmp_security_level || 'authPriv'}`
+                            : 'SNMPv2c'})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              )}
               {(!isDumbDevice || form.connection_method === 'tcp_probe') && (
                 <Field
                   label={isDumbDevice ? (zh ? 'TCP 探活端口' : 'TCP Probe Port') : (zh ? '主通道端口' : 'Primary channel port')}
@@ -1155,7 +1186,7 @@ export const AssetModal: React.FC<AssetModalProps> = ({
                     </div>
                   </div>
                 )}
-                {form.asset_type === 'network_device' && (
+                {(form.asset_type === 'network_device' || form.asset_type === 'server') && (
                   <>
                     <div className="flex items-center gap-1.5 mt-2 mb-1">
                       <Wifi size={12} className="text-[#00bceb]/60" />
@@ -1179,7 +1210,7 @@ export const AssetModal: React.FC<AssetModalProps> = ({
                         <span className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform ${form.snmp_collection_enabled === false ? 'translate-x-0.5' : 'translate-x-[18px]'}`} />
                       </button>
                     </div>
-                    {(!isEditMode || editingAsset?.device_id) && (
+                    {form.asset_type === 'network_device' && (!isEditMode || editingAsset?.device_id) && (
                       <label className="mb-2 block text-xs font-semibold text-gray-700">
                         {zh ? '光模块收发功率' : 'Optical Rx/Tx power'}
                         <select

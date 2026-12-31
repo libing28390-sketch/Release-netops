@@ -761,6 +761,39 @@ services:
     restart: unless-stopped
     logging: *container-logging
 
+  node-exporter:
+    image: prom/node-exporter:v1.9.1
+    container_name: nexora-node-exporter
+    mem_limit: ${NODE_EXPORTER_MEM_LIMIT:-128m}
+    cpus: "${NODE_EXPORTER_CPUS:-0.5}"
+    pids_limit: 64
+    pid: host
+    command:
+      - "--path.procfs=/host/proc"
+      - "--path.sysfs=/host/sys"
+      - "--path.rootfs=/rootfs"
+      - "--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc|rootfs/var/lib/docker/containers|rootfs/var/lib/docker/overlay2|rootfs/run/docker/netns|rootfs/var/lib/docker/aufs)($$|/)"
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /:/rootfs:ro,rslave
+    expose:
+      - "9100"
+    networks:
+      - monitoring_internal
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    restart: unless-stopped
+    logging: *container-logging
+    healthcheck:
+      test: ["CMD", "wget", "-Y", "off", "-qO-", "http://127.0.0.1:9100/metrics"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
   grafana:
     image: grafana/grafana:12.4.18
     container_name: nexora-grafana

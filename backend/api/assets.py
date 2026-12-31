@@ -775,7 +775,7 @@ _VENDOR_PLATFORM_RULES: tuple[tuple[str, set[str], str], ...] = (
     ('山石', {'hillstone_stoneos'}, 'hillstone_stoneos'),
     ('dptech', {'dptech', 'dptech_ios', 'dptech_conplat', 'dptech_conplat_fw', 'conplat'}, 'dptech_conplat'),
 )
-_SERVER_PLATFORMS = {'linux', 'ubuntu', 'centos', 'debian', 'redhat', 'windows', 'windows_server', 'esxi'}
+_SERVER_PLATFORMS = {'linux', 'ubuntu', 'centos', 'debian', 'redhat', 'windows', 'windows_server', 'esxi', 'synology', 'nas', 'storage', 'nvr', 'dvr', 'ups', 'snmp_hardware'}
 _PLATFORM_ALIASES = {
     **dict.fromkeys((
         'huawei yunshan os', 'huawei_yunshan_os', 'yunshan', 'yunshanos', 'yunshan_os', 'yunshan os',
@@ -1881,7 +1881,7 @@ _IMPORT_STATIC_LISTS = (
     ('orig', 'AssetOrigins', ['新设备', '存量设备'], False),
     ('life', 'LifecycleStates', ['待投产', '已投产', '维护中', '已退役'], False),
     ('sv', 'ServerVendors', ['Dell', 'HP', 'Lenovo', 'Inspur', 'Huawei', 'Generic Server'], False),
-    ('sp', 'ServerPlatforms', ['Linux (Generic)', 'Ubuntu', 'CentOS', 'Debian', 'Red Hat (RHEL)', 'Windows Server', 'VMware ESXi'], False),
+    ('sp', 'ServerPlatforms', ['Linux (Generic)', 'Ubuntu', 'CentOS', 'Debian', 'Red Hat (RHEL)', 'Windows Server', 'VMware ESXi', 'Synology NAS (DSM)', 'NVR / DVR (SNMP)', 'Storage / SNMP Hardware'], False),
     ('sc', 'ServerCategories', ['机架式服务器', '刀片服务器', '塔式服务器', '高密度服务器', 'GPU服务器', '存储服务器', '虚拟化宿主机', '其他服务器'], False),
     ('sr', 'ServerRoles', ['业务服务器', '数据库服务器', 'Web服务器', '文件服务器', '中间件服务器', '虚拟化宿主机', '存储服务器', '备份服务器', '其他服务器'], False),
     ('mp', 'MgmtProtocols', ['SSH', 'NETCONF', 'HTTP', 'HTTPS', 'NONE'], False),

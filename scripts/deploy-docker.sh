@@ -1274,6 +1274,7 @@ required_images() {
         "victoriametrics/victoria-metrics:v1.159.0" \
         "victoriametrics/vmagent:v1.159.0" \
         "prom/snmp-exporter:v0.31.0" \
+        "prom/node-exporter:v1.9.1" \
         "quay.io/prometheuscommunity/postgres-exporter:v0.20.1" \
         "grafana/grafana:12.4.18"
     if [[ "${NETOPS_REDIS_ENABLED:-1}" != "0" ]]; then

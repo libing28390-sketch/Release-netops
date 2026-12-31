@@ -29,7 +29,8 @@ export const GRAFANA_DASHBOARD_NAVIGATION = {
       "labelEn": "Hosts",
       "dashboardUids": [
         "nexora-linux-metrics",
-        "nexora-windows-metrics"
+        "nexora-windows-metrics",
+        "nexora-snmp-hardware-appliances"
       ]
     },
     {
@@ -140,6 +141,16 @@ export const GRAFANA_DASHBOARD_NAVIGATION = {
       "descZh": "Windows CPU、物理内存、逻辑磁盘读写延迟、网络适配器与远程桌面会话",
       "descEn": "Windows CPU, physical memory, logical disk latency, NIC throughput & RDP sessions",
       "icon": "Monitor",
+      "defaultTimeRange": "6h",
+      "categoryId": "hosts"
+    },
+    {
+      "uid": "nexora-snmp-hardware-appliances",
+      "titleZh": "16 存储与无 Agent 硬件（SNMP）",
+      "titleEn": "16 Storage & Agentless Hardware (SNMP)",
+      "descZh": "ESXi、群晖 NAS、NVR 硬盘录像机与存储的 CPU、硬盘/存储池容量、网口流量与群晖磁盘/温度/RAID 健康",
+      "descEn": "Agentless SNMP metrics for ESXi, Synology NAS, NVR & storage: CPU, disk/pool usage, NIC traffic & Synology disk/RAID health",
+      "icon": "HardDrive",
       "defaultTimeRange": "6h",
       "categoryId": "hosts"
     },

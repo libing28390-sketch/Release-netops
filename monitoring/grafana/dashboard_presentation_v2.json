@@ -107,6 +107,15 @@
             "description_en": "Windows CPU, physical memory, logical disk latency, NIC throughput & RDP sessions",
             "icon": "Monitor",
             "default_time_range": "6h"
+          },
+          {
+            "uid": "nexora-snmp-hardware-appliances",
+            "title_zh": "16 存储与无 Agent 硬件（SNMP）",
+            "title_en": "16 Storage & Agentless Hardware (SNMP)",
+            "description_zh": "ESXi、群晖 NAS、NVR 硬盘录像机与存储的 CPU、硬盘/存储池容量、网口流量与群晖磁盘/温度/RAID 健康",
+            "description_en": "Agentless SNMP metrics for ESXi, Synology NAS, NVR & storage: CPU, disk/pool usage, NIC traffic & Synology disk/RAID health",
+            "icon": "HardDrive",
+            "default_time_range": "6h"
           }
         ]
       },
@@ -12063,6 +12072,461 @@
               "mode": "multi",
               "sort": "desc"
             }
+          }
+        }
+      }
+    },
+    "nexora-snmp-hardware-appliances": {
+      "title": "16 存储与无 Agent 硬件监控（SNMP）",
+      "panels": {
+        "900": {
+          "title": "无 Agent 硬件与存储概览（ESXi / 群晖 / NVR / 存储）",
+          "type": "row"
+        },
+        "1": {
+          "title": "已采集硬件/存储数",
+          "type": "stat",
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "noValue": "暂无采集数据",
+              "color": {
+                "mode": "thresholds"
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "#3B82F6",
+                    "value": null
+                  }
+                ]
+              },
+              "mappings": [
+                {
+                  "type": "special",
+                  "options": {
+                    "match": "null",
+                    "result": {
+                      "text": "暂无采集数据",
+                      "color": "#64748B"
+                    }
+                  }
+                },
+                {
+                  "type": "special",
+                  "options": {
+                    "match": "nan",
+                    "result": {
+                      "text": "暂无采集数据",
+                      "color": "#64748B"
+                    }
+                  }
+                }
+              ]
+            },
+            "overrides": []
+          }
+        },
+        "2": {
+          "title": "平均 CPU 利用率",
+          "type": "stat",
+          "fieldConfig": {
+            "defaults": {
+              "unit": "percent",
+              "noValue": "暂无采集数据",
+              "color": {
+                "mode": "thresholds"
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "#22C55E",
+                    "value": null
+                  },
+                  {
+                    "color": "#F59E0B",
+                    "value": 75
+                  },
+                  {
+                    "color": "#F43F5E",
+                    "value": 90
+                  }
+                ]
+              },
+              "mappings": [
+                {
+                  "type": "special",
+                  "options": {
+                    "match": "null",
+                    "result": {
+                      "text": "暂无采集数据",
+                      "color": "#64748B"
+                    }
+                  }
+                },
+                {
+                  "type": "special",
+                  "options": {
+                    "match": "nan",
+                    "result": {
+                      "text": "暂无采集数据",
+                      "color": "#64748B"
+                    }
+                  }
+                }
+              ]
+            },
+            "overrides": []
+          }
+        },
+        "3": {
+          "title": "最高存储/硬盘使用率",
+          "type": "stat",
+          "fieldConfig": {
+            "defaults": {
+              "unit": "percent",
+              "noValue": "暂无采集数据",
+              "color": {
+                "mode": "thresholds"
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "#22C55E",
+                    "value": null
+                  },
+                  {
+                    "color": "#F59E0B",
+                    "value": 75
+                  },
+                  {
+                    "color": "#F43F5E",
+                    "value": 90
+                  }
+                ]
+              },
+              "mappings": [
+                {
+                  "type": "special",
+                  "options": {
+                    "match": "null",
+                    "result": {
+                      "text": "暂无采集数据",
+                      "color": "#64748B"
+                    }
+                  }
+                },
+                {
+                  "type": "special",
+                  "options": {
+                    "match": "nan",
+                    "result": {
+                      "text": "暂无采集数据",
+                      "color": "#64748B"
+                    }
+                  }
+                }
+              ]
+            },
+            "overrides": []
+          }
+        },
+        "4": {
+          "title": "群晖异常盘 / RAID 数",
+          "type": "stat",
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "noValue": "暂无采集数据",
+              "color": {
+                "mode": "thresholds"
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "#22C55E",
+                    "value": null
+                  },
+                  {
+                    "color": "#F43F5E",
+                    "value": 1
+                  }
+                ]
+              },
+              "mappings": [
+                {
+                  "type": "special",
+                  "options": {
+                    "match": "null",
+                    "result": {
+                      "text": "暂无采集数据",
+                      "color": "#64748B"
+                    }
+                  }
+                },
+                {
+                  "type": "special",
+                  "options": {
+                    "match": "nan",
+                    "result": {
+                      "text": "暂无采集数据",
+                      "color": "#64748B"
+                    }
+                  }
+                }
+              ]
+            },
+            "overrides": []
+          }
+        },
+        "901": {
+          "title": "通用资源趋势（CPU / 磁盘容量 / 网口流量）",
+          "type": "row"
+        },
+        "5": {
+          "title": "CPU 利用率趋势",
+          "type": "timeseries",
+          "fieldConfig": {
+            "defaults": {
+              "unit": "percent",
+              "noValue": "暂无采集数据",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "smooth",
+                "lineWidth": 2,
+                "fillOpacity": 18,
+                "gradientMode": "opacity",
+                "showPoints": "never"
+              }
+            },
+            "overrides": []
+          }
+        },
+        "6": {
+          "title": "网口总进出流量",
+          "type": "timeseries",
+          "fieldConfig": {
+            "defaults": {
+              "unit": "bps",
+              "noValue": "暂无采集数据",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "smooth",
+                "lineWidth": 2,
+                "fillOpacity": 18,
+                "gradientMode": "opacity",
+                "showPoints": "never"
+              }
+            },
+            "overrides": []
+          }
+        },
+        "7": {
+          "title": "存储 / 硬盘分区使用率 Top 20",
+          "type": "table",
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "noValue": "暂无采集数据",
+              "color": {
+                "mode": "thresholds"
+              },
+              "custom": {
+                "filterable": true
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "使用率 (%)"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "percent"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "902": {
+          "title": "群晖 NAS 专属硬件健康（SYNOLOGY-MIB）",
+          "type": "row"
+        },
+        "8": {
+          "title": "群晖机箱与硬盘温度趋势",
+          "type": "timeseries",
+          "fieldConfig": {
+            "defaults": {
+              "unit": "celsius",
+              "noValue": "暂无采集数据",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "smooth",
+                "lineWidth": 2,
+                "fillOpacity": 18,
+                "gradientMode": "opacity",
+                "showPoints": "never"
+              }
+            },
+            "overrides": []
+          }
+        },
+        "9": {
+          "title": "群晖磁盘健康状态",
+          "type": "table",
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "noValue": "暂无采集数据",
+              "color": {
+                "mode": "thresholds"
+              },
+              "custom": {
+                "filterable": true
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "状态/温度"
+                },
+                "properties": [
+                  {
+                    "id": "mappings",
+                    "value": [
+                      {
+                        "type": "value",
+                        "options": {
+                          "1": {
+                            "text": "正常",
+                            "color": "#22C55E"
+                          },
+                          "2": {
+                            "text": "异常",
+                            "color": "#F43F5E"
+                          },
+                          "4": {
+                            "text": "分区异常",
+                            "color": "#F43F5E"
+                          },
+                          "5": {
+                            "text": "损毁",
+                            "color": "#F43F5E"
+                          },
+                          "11": {
+                            "text": "降级",
+                            "color": "#F59E0B"
+                          },
+                          "12": {
+                            "text": "损毁",
+                            "color": "#F43F5E"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "10": {
+          "title": "群晖 RAID 卷健康状态",
+          "type": "table",
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "noValue": "暂无采集数据",
+              "color": {
+                "mode": "thresholds"
+              },
+              "custom": {
+                "filterable": true
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "状态"
+                },
+                "properties": [
+                  {
+                    "id": "mappings",
+                    "value": [
+                      {
+                        "type": "value",
+                        "options": {
+                          "1": {
+                            "text": "正常",
+                            "color": "#22C55E"
+                          },
+                          "2": {
+                            "text": "异常",
+                            "color": "#F43F5E"
+                          },
+                          "4": {
+                            "text": "分区异常",
+                            "color": "#F43F5E"
+                          },
+                          "5": {
+                            "text": "损毁",
+                            "color": "#F43F5E"
+                          },
+                          "11": {
+                            "text": "降级",
+                            "color": "#F59E0B"
+                          },
+                          "12": {
+                            "text": "损毁",
+                            "color": "#F43F5E"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "11": {
+          "title": "群晖 RAID 卷剩余空间",
+          "type": "timeseries",
+          "fieldConfig": {
+            "defaults": {
+              "unit": "bytes",
+              "noValue": "暂无采集数据",
+              "color": {
+                "mode": "palette-classic"
+              },
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "smooth",
+                "lineWidth": 2,
+                "fillOpacity": 18,
+                "gradientMode": "opacity",
+                "showPoints": "never"
+              }
+            },
+            "overrides": []
           }
         }
       }

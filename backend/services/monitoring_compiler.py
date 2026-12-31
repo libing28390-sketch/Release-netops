@@ -691,6 +691,9 @@ def render_target_snapshot(assignments: Iterable[Mapping[str, Any]], *, collecto
         output.append({"targets": [_snmp_exporter_target(target, _normalize_snmp_port(a.get("snmp_port")))], "labels": labels})
     return sorted(output, key=lambda i: (i["labels"].get("nexora_asset_id", ""), i["labels"].get("nexora_module", "")))
 
+_AGENTLESS_SNMP_PLATFORMS = frozenset({"esxi", "vmware", "synology", "dsm", "nas", "storage", "nvr", "dvr", "ups", "snmp_hardware"})
+
+
 def render_server_targets(servers: Iterable[Mapping[str, Any]] = ()) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     linux_map: dict[str, tuple[tuple[int, int, str], dict[str, Any]]] = {}
     win_map: dict[str, tuple[tuple[int, int, str], dict[str, Any]]] = {}
@@ -700,6 +703,8 @@ def render_server_targets(servers: Iterable[Mapping[str, Any]] = ()) -> tuple[li
         if not ip:
             continue
         plat = str(s.get("platform") or s.get("os") or s.get("os_type") or "").strip().lower()
+        if plat in _AGENTLESS_SNMP_PLATFORMS:
+            continue
         is_win = "windows" in plat or "win" in plat
         addr = f"{f'[{ip}]' if ':' in ip and not (ip.startswith('[') and ip.endswith(']')) else ip}:{9182 if is_win else 9100}"
         tenant_id, asset_id, site_id = str(s.get("tenant_id") or "tenant-default").strip(), str(s.get("id") or s.get("asset_id") or "").strip(), str(s.get("site_id") or "").strip()
@@ -809,9 +814,29 @@ def render_vmagent_config(snapshot_path: str = "/etc/nexora-collector/runtime/vm
         {"action": "labeldrop", "regex": "nexora_auth|nexora_.*"},
         {"target_label": "__address__", "replacement": "snmp-exporter:9116"},
     ]
+    linux_job: dict[str, Any] = {
+        "job_name": "linux_servers",
+        "scrape_interval": "15s",
+        "scrape_timeout": "10s",
+        "metrics_path": "/metrics",
+        "file_sd_configs": [{"files": ["/etc/nexora-collector/runtime/vmagent/targets/*linux*.yml", "/etc/nexora-collector/runtime/vmagent/targets/*server*.yml"]}],
+    }
+    if collector_id == "collector-local":
+        linux_job["static_configs"] = [
+            {
+                "targets": ["node-exporter:9100"],
+                "labels": {
+                    "hostname": "nexora-host",
+                    "site_name": "本机平台",
+                    "role": "server",
+                    "os": "linux",
+                    "asset_id": "nexora-local-host",
+                },
+            }
+        ]
     scrape_configs: list[dict[str, Any]] = [
         {"job_name": "network_snmp", "scrape_timeout": f"{SNMP_COLLECTION_TIMEOUT_SECONDS}s", "file_sd_configs": [{"files": [snapshot_path]}], "metrics_path": "/snmp", "relabel_configs": relabels, "metric_relabel_configs": _profile_metric_relabel_configs(interface_profiles)},
-        {"job_name": "linux_servers", "scrape_interval": "15s", "scrape_timeout": "10s", "metrics_path": "/metrics", "file_sd_configs": [{"files": ["/etc/nexora-collector/runtime/vmagent/targets/*linux*.yml", "/etc/nexora-collector/runtime/vmagent/targets/*server*.yml"]}]},
+        linux_job,
         {"job_name": "windows_servers", "scrape_interval": "15s", "scrape_timeout": "10s", "metrics_path": "/metrics", "file_sd_configs": [{"files": ["/etc/nexora-collector/runtime/vmagent/targets/*windows*.yml"]}]},
     ]
     if collector_id == "collector-local":
