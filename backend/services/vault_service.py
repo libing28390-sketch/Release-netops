@@ -322,7 +322,12 @@ def resolve_device_credentials(
                 (db_admin_creds.get('encrypted_password') if admin_bound and db_admin_creds
                  else (db_creds.get('encrypted_password') if normal_bound and db_creds else device.get('admin_password')))
             ) or '',
-            'snmp_community': decrypt_credential( db_snmp_creds.get('snmp_community')  or db_creds.get('snmp_community')  or device.get('snmp_community')) or '',
+            'snmp_community': decrypt_credential(
+                db_snmp_creds.get('snmp_community')
+                or (db_creds.get('snmp_community') if normal_bound else None)
+                or device.get('snmp_community')
+                or db_creds.get('snmp_community')
+            ) or '',
             'snmp_server': str( db_snmp_creds.get('snmp_server')  or db_creds.get('snmp_server')  or device.get('snmp_server')  or '').strip(),
         }
     # Vault-backed records still need the same shared-vs-device-local

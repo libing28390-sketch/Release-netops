@@ -396,7 +396,7 @@ services:
     logging: *container-logging
 
   victoriametrics:
-    image: victoriametrics/victoria-metrics:v1.103.0
+    image: victoriametrics/victoria-metrics:v1.159.0
     container_name: nexora-victoriametrics
     mem_limit: ${VICTORIAMETRICS_MEM_LIMIT:-1536m}
     cpus: "${VICTORIAMETRICS_CPUS:-2.0}"
@@ -475,7 +475,7 @@ services:
       start_period: 120s
 
   snmp-exporter:
-    image: prom/snmp-exporter:v0.26.0
+    image: prom/snmp-exporter:v0.31.0
     container_name: nexora-snmp-exporter
     # Review #37: the control plane (UID 1000) writes runtime snmp.yml with
     # mode 0600; run the exporter as the same UID so it can read the file.
@@ -534,7 +534,7 @@ services:
     logging: *container-logging
 
   vmagent:
-    image: victoriametrics/vmagent:v1.103.0
+    image: victoriametrics/vmagent:v1.159.0
     container_name: nexora-vmagent
     mem_limit: ${VMAGENT_MEM_LIMIT:-384m}
     cpus: "${VMAGENT_CPUS:-1.0}"
@@ -589,7 +589,7 @@ services:
       retries: 5
 
   telemetry-vmagent:
-    image: victoriametrics/vmagent:v1.103.0
+    image: victoriametrics/vmagent:v1.159.0
     container_name: nexora-telemetry-vmagent
     profiles: ["telemetry"]
     mem_limit: ${TELEMETRY_VMAGENT_MEM_LIMIT:-512m}
@@ -762,7 +762,7 @@ services:
     logging: *container-logging
 
   grafana:
-    image: grafana/grafana:12.1.0
+    image: grafana/grafana:12.4.18
     container_name: nexora-grafana
     mem_limit: ${GRAFANA_MEM_LIMIT:-384m}
     cpus: "${GRAFANA_CPUS:-1.0}"
@@ -885,7 +885,7 @@ services:
       retries: 3
 
   redis:
-    image: redis:7.4.2-alpine
+    image: redis:7.4.11-alpine
     container_name: nexora-redis
     # Keep room above REDIS_MAXMEMORY for AOF persistence and client buffers.
     mem_limit: ${REDIS_MEM_LIMIT:-512m}
@@ -989,7 +989,7 @@ services:
   # `weed mini` is intentionally isolated on the internal Compose network;
   # expose it only when an operator explicitly needs the S3 endpoint.
   seaweedfs:
-    image: chrislusf/seaweedfs:latest
+    image: chrislusf/seaweedfs:4.59
     profiles: ["object-storage"]
     container_name: nexora-seaweedfs
     mem_limit: ${SEAWEEDFS_MEM_LIMIT:-512m}

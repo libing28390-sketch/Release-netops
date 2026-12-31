@@ -146,6 +146,9 @@ class NetmikoDriver(BaseDriver):
             'cisco_xe': 'cisco_ios',
             'nxos': 'cisco_nxos',
             'nexus': 'cisco_nxos',
+            'cisco_iosxr': 'cisco_xr',
+            'iosxr': 'cisco_xr',
+            'asa': 'cisco_asa',
             'h3c': 'h3c_comware',
             'comware': 'h3c_comware',
             'huawei': 'huawei_vrp',
@@ -188,6 +191,8 @@ class NetmikoDriver(BaseDriver):
         mapping = {
             'cisco_ios':    'cisco_ios',
             'cisco_nxos':   'cisco_nxos',
+            'cisco_xr':     'cisco_xr',
+            'cisco_asa':    'cisco_asa',
             'huawei_vrp':   'huawei',
             'h3c_comware':  'hp_comware',
             'h3c_comware_v3': 'hp_comware',

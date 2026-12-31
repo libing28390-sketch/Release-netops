@@ -1,4 +1,4 @@
-# Docker Compose 部署
+﻿# Docker Compose 部署
 
 适合 Linux 服务器 / 生产环境。一套 compose 拉起 PostgreSQL + 后端 + Nginx + Redis + 告警通知 Worker + VictoriaMetrics + vmagent + Grafana，宿主机无需安装 Node.js / Python。
 
@@ -12,7 +12,7 @@
 | `.dockerignore` | 构建上下文忽略规则（必须在根目录才生效） |
 | `nginx/` | Nginx 配置与 SSL 证书目录 |
 
-`docker-compose.yml` 内置 Redis 7.4.2 Alpine 服务，默认随标准 Docker 栈启动；Redis 容器和主应用统一读取 `TZ`，未设置时使用 `Asia/Shanghai`。Redis DB 0 用于 IP 定位等可重建缓存，不能替代 PostgreSQL 的任务状态或事实数据；Redis DB 1 通过独立的受限 ACL 账号 `alert-broker` 承载告警通知队列。标准完整部署（默认模式）始终启用 `redis`；仅在 `--mode pilot` 试点部署模式下支持通过 `NETOPS_REDIS_ENABLED=0` 关闭 Redis。
+`docker-compose.yml` 内置 Redis 7.4.11 Alpine 服务，默认随标准 Docker 栈启动；Redis 容器和主应用统一读取 `TZ`，未设置时使用 `Asia/Shanghai`。Redis DB 0 用于 IP 定位等可重建缓存，不能替代 PostgreSQL 的任务状态或事实数据；Redis DB 1 通过独立的受限 ACL 账号 `alert-broker` 承载告警通知队列。标准完整部署（默认模式）始终启用 `redis`；仅在 `--mode pilot` 试点部署模式下支持通过 `NETOPS_REDIS_ENABLED=0` 关闭 Redis。
 
 告警通知经 PostgreSQL outbox、共享 Redis（DB 1，`alert-broker` ACL 隔离）与单容器 `alert-notify-worker` 处理。通过 `scripts/deploy-docker.sh install` 安装时，脚本会自动生成 `ALERT_NOTIFICATION_BROKER_PASSWORD` 并写入 `.env`；仅直接手工编辑 `.env` 运行 `docker compose` 时需自行生成 URL 安全随机值（如 `openssl rand -hex 32`），空值会令 Compose 配置校验失败。
 
@@ -360,7 +360,7 @@ bash scripts/deploy-docker.sh save-images \
 nexora-netops:latest
 nexora-nginx:latest
 nexora-postgres:latest
-redis:7.4.2-alpine
+redis:7.4.11-alpine
 ```
 
 镜像归档不会包含 Compose 文件、运行时环境变量、SSL 证书或数据库数据。请将以下内容传到离线服务器：
@@ -409,7 +409,7 @@ docker compose up -d --no-build --pull never --remove-orphans
 | `db` | 本地 `docker/postgres/Dockerfile` 构建的 `nexora-postgres:latest`（pgvector + pg_trgm） | 内部 5432 |
 | `netops` | 本地 `Dockerfile` 构建的 `nexora-netops:latest` | 内部 8003 |
 | `nginx` | 本地 `nginx/Dockerfile` 构建的 `nexora-nginx:latest` | 对外 80 / 443 |
-| `redis` | `redis:7.4.2-alpine`（DB 0 缓存 + DB 1 告警队列） | 内部 6379 |
+| `redis` | `redis:7.4.11-alpine`（DB 0 缓存 + DB 1 告警队列） | 内部 6379 |
 | `alert-notify-worker` | 与 `netops` 同镜像 | 内部任务消费 |
 | `guacamole` / `guacd`（可选） | `guacamole/guacamole:1.6.0` / `guacamole/guacd:1.6.0`（`remote-desktop` profile） | 内部 8080 / 4822 |
 

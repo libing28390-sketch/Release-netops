@@ -165,7 +165,13 @@ def _indexed_column(column: _ColumnRead, parser) -> tuple[dict[int, Any], bool]:
         indexed[index] = parsed
     return indexed, valid
 
-def _parent_chain_is_valid(index: int, classes: Mapping[int, int | None], parents: Mapping[int, int | None]) -> bool:
+def _parent_chain_is_valid(
+    index: int,
+    classes: Mapping[int, int | None],
+    parents: Mapping[int, int | None],
+    *,
+    allowed_virtual_chassis_parents: set[int] | None = None,
+) -> bool:
     seen = {index}
     current = index
     while True:
@@ -179,9 +185,11 @@ def _parent_chain_is_valid(index: int, classes: Mapping[int, int | None], parent
         parent_class = classes.get(parent)
         if parent_class is None:
             return False
-        # Nested class-3 chassis rows are not independent physical members.
+        # Nested class-3 chassis rows are not independent physical members,
+        # except direct physical chassis members inside a verified Cisco VSS container.
         if parent_class == 3:
-            return False
+            if not (allowed_virtual_chassis_parents and current == index and parent in allowed_virtual_chassis_parents):
+                return False
         seen.add(parent)
         current = parent
 
@@ -432,9 +440,39 @@ async def read_chassis_serials(ip: str, settings: Mapping[str, Any], *, vendor: 
         diagnostics.append("entity_serial_walk_incomplete")
     elif not serial_rows_valid:
         diagnostics.append("entity_serial_rows_invalid_or_duplicated")
+    cisco = vendor_key in {"cisco", "思科"}
+    vss_virtual_containers: set[int] = set()
+    if cisco and class_parent_columns_complete and serial_column.complete and serial_rows_valid:
+        # Cisco Catalyst 4500/6500 VSS exposes a top-level virtual Switch System
+        # (class=3, parent=0) containing >=2 direct physical member chassis (class=3)
+        # with distinct valid serial numbers. Promote those physical members instead
+        # of collapsing the VSS to a single logical container.
+        direct_chassis_children: dict[int, list[int]] = defaultdict(list)
+        for idx in discovered_indices:
+            p_idx = parent_rows.get(idx)
+            if p_idx is not None and p_idx > 0 and class_rows.get(p_idx) == 3 and parent_rows.get(p_idx) == 0:
+                direct_chassis_children[p_idx].append(idx)
+        for root_idx, child_indices in direct_chassis_children.items():
+            if len(child_indices) < 2:
+                continue
+            child_serials: list[str] = []
+            for c_idx in child_indices:
+                if c_idx not in serial_rows:
+                    continue
+                c_state, c_sn = _serial(serial_rows[c_idx], serial_column.octets.get(str(c_idx)))
+                if c_state == "valid":
+                    child_serials.append(c_sn.casefold())
+            if len(child_serials) == len(child_indices) and len(set(child_serials)) == len(child_indices):
+                vss_virtual_containers.add(root_idx)
+        if vss_virtual_containers:
+            discovered_indices = [idx for idx in discovered_indices if idx not in vss_virtual_containers]
     relation_valid: dict[int, bool] = {}
     for index in discovered_indices:
-        relation_valid[index] = ( class_parent_columns_complete  and index in parent_rows  and _parent_chain_is_valid(index, class_rows, parent_rows))
+        relation_valid[index] = (
+            class_parent_columns_complete
+            and index in parent_rows
+            and _parent_chain_is_valid(index, class_rows, parent_rows, allowed_virtual_chassis_parents=vss_virtual_containers)
+        )
     discovery_complete = ( class_parent_columns_complete  and all(relation_valid.values())  and consistency not in {"changed", "restarted"})
     standard_serials: dict[int, tuple[str, str]] = {}
     for index in discovered_indices:

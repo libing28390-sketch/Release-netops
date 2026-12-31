@@ -758,7 +758,7 @@ def _platform_from_vendor(vendor: str, asset_type: str = 'network_device') -> st
         return 'linux'
     return 'cisco_iosxe'
 _VENDOR_PLATFORM_RULES: tuple[tuple[str, set[str], str], ...] = (
-    ('cisco', {'cisco', 'ios', 'iosxe', 'cisco_ios', 'cisco_iosxe', 'cisco_xe', 'cisco_nxos', 'nxos', 'nexus'}, 'cisco_ios'),
+    ('cisco', {'cisco', 'ios', 'iosxe', 'cisco_ios', 'cisco_iosxe', 'cisco_xe', 'cisco_nxos', 'nxos', 'nexus', 'cisco_xr', 'cisco_iosxr', 'iosxr', 'cisco_asa', 'asa'}, 'cisco_ios'),
     ('huawei', {'huawei', 'huawei_vrp', 'huawei_vrpv8', 'huawei_yunshan', 'vrp', 'ce', 'ce_vrp', 'ne'}, 'huawei_vrp'),
     ('华为', {'huawei', 'huawei_vrp', 'huawei_vrpv8', 'huawei_yunshan', 'vrp', 'ce', 'ce_vrp', 'ne'}, 'huawei_vrp'),
     ('h3c', {'h3c_comware'}, 'h3c_comware'),
@@ -1041,10 +1041,11 @@ _DEVICE_DIRECT_SYNC_MAP: tuple[tuple[str, str], ...] = (
 
 def _sync_device_from_asset(conn, asset_id: str, body, changed_fields: set[str] | None = None) -> None:
     """Push basic-info changes from asset to its linked device row."""
-    row = conn.execute('SELECT id, credential_id, admin_credential_id, snmp_credential_id FROM devices WHERE asset_id = ?', (asset_id,)).fetchone()
+    row = conn.execute('SELECT id, hostname, credential_id, admin_credential_id, snmp_credential_id FROM devices WHERE asset_id = ?', (asset_id,)).fetchone()
     if not row:
         return
     device_id, credential_id, admin_credential_id = row['id'], row['credential_id'], row['admin_credential_id']
+    effective_hostname = str(getattr(body, 'hostname', None) or row['hostname'] or '').strip()
     username, pwd, enable_pwd, community = (getattr(body, k, None) for k in ('username', 'password', 'enable_password', 'snmp_community'))
     normal_username, normal_pwd, admin_username, admin_pwd = (getattr(body, k, None) for k in ('normal_username', 'normal_password', 'admin_username', 'admin_password'))
     _sync = lambda fields: changed_fields is None or bool(changed_fields & fields)
@@ -1074,7 +1075,8 @@ def _sync_device_from_asset(conn, asset_id: str, body, changed_fields: set[str] 
     if sync_admin:
         admin_credential_id = _sync_role_binding(getattr(body, 'admin_credential_id', None), admin_credential_id, 'admin_credential_id', 'admin', False)
     input_snmp_id = getattr(body, 'snmp_credential_id', None)
-    if sync_snmp and input_snmp_id is not None and str(input_snmp_id or '').strip() != str(row['snmp_credential_id'] or '').strip():
+    snmp_id_changed = input_snmp_id is not None and str(input_snmp_id or '').strip() != str(row['snmp_credential_id'] or '').strip()
+    if sync_snmp and snmp_id_changed:
         if input_snmp_id and (cred_row := _fetch_credential_row(conn, input_snmp_id, 'id, credential_name, snmp_community')):
             enc_snmp = _safe_encrypt_snmp_community(decrypt_credential(cred_row['snmp_community']) or str(cred_row['snmp_community'] or '').strip())
             conn.execute('UPDATE devices SET snmp_credential_id = ?, snmp_community = ? WHERE id = ?', (cred_row['id'], enc_snmp, device_id))
@@ -1082,16 +1084,24 @@ def _sync_device_from_asset(conn, asset_id: str, body, changed_fields: set[str] 
         elif not input_snmp_id:
             conn.execute("UPDATE devices SET snmp_credential_id = '' WHERE id = ?", (device_id,))
             conn.execute("UPDATE physical_assets SET snmp_credential_id = '' WHERE id = ?", (asset_id,))
+    elif sync_snmp and community not in (None, '') and str(row['snmp_credential_id'] or '').strip():
+        # Operator explicitly entered a new manual SNMP community without binding a new SNMP credential:
+        # detach the stale snmp_credential_id so resolve_device_credentials uses the updated community.
+        conn.execute("UPDATE devices SET snmp_credential_id = '' WHERE id = ?", (device_id,))
+        conn.execute("UPDATE physical_assets SET snmp_credential_id = '' WHERE id = ?", (asset_id,))
     if sync_primary and credential_id:
-        cred_row = conn.execute('SELECT credential_name, username, encrypted_password, enable_password, snmp_community FROM credentials WHERE id = ?', (credential_id,)).fetchone()
-        if cred_row and ((cred_row['credential_name'] or '').startswith(f"cred-{body.hostname or ''}-") or (cred_row['credential_name'] or '').startswith('cred-device-')):
-            local_password = normal_pwd if normal_pwd is not None else pwd
-            conn.execute('UPDATE credentials SET username = ?, encrypted_password = ?, enable_password = ?, snmp_community = ? WHERE id = ?', (
-                normal_username if normal_username is not None else cred_row['username'],
-                _safe_encrypt(local_password) if local_password not in (None, '') else cred_row['encrypted_password'],
-                _safe_encrypt(enable_pwd) if enable_pwd not in (None, '') else cred_row['enable_password'],
-                _safe_encrypt_snmp_community(community) if community not in (None, '') else cred_row['snmp_community'], credential_id,
-            ))
+        cred_row = conn.execute('SELECT credential_name, account_role, username, encrypted_password, enable_password, snmp_community FROM credentials WHERE id = ?', (credential_id,)).fetchone()
+        if cred_row:
+            from services.vault_service import credential_is_shared
+            is_local_cred = not credential_is_shared(conn, credential_id, dict(cred_row), device_hostname=effective_hostname)
+            if is_local_cred:
+                local_password = normal_pwd if normal_pwd is not None else pwd
+                conn.execute('UPDATE credentials SET username = ?, encrypted_password = ?, enable_password = ?, snmp_community = ? WHERE id = ?', (
+                    normal_username if normal_username is not None else cred_row['username'],
+                    _safe_encrypt(local_password) if local_password not in (None, '') else cred_row['encrypted_password'],
+                    _safe_encrypt(enable_pwd) if enable_pwd not in (None, '') else cred_row['enable_password'],
+                    _safe_encrypt_snmp_community(community) if community not in (None, '') else cred_row['snmp_community'], credential_id,
+                ))
     elif sync_primary and not admin_credential_id and any(v not in (None, '') for v in (normal_username, normal_pwd, username, pwd, enable_pwd, community)):
         credential_id = _create_device_local_credential(conn, hostname=body.hostname or 'device', device_id=device_id, username=normal_username or username or '', password=normal_pwd or (pwd or ''), enable_password=enable_pwd or '', snmp_community=community or '')
         conn.execute('UPDATE devices SET credential_id = ? WHERE id = ?', (credential_id, device_id))

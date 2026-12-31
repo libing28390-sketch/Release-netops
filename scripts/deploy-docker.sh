@@ -1260,10 +1260,10 @@ required_images() {
             "nexora-nginx:latest" \
             "nexora-postgres:latest"
         if [[ "${NETOPS_REDIS_ENABLED:-1}" != "0" ]]; then
-            printf '%s\n' "redis:7.4.2-alpine"
+            printf '%s\n' "redis:7.4.11-alpine"
         fi
         if storage_backend_is_s3; then
-            printf '%s\n' "chrislusf/seaweedfs:latest"
+            printf '%s\n' "chrislusf/seaweedfs:4.59"
         fi
         return 0
     fi
@@ -1271,13 +1271,13 @@ required_images() {
         "nexora-netops:latest" \
         "nexora-nginx:latest" \
         "nexora-postgres:latest" \
-        "victoriametrics/victoria-metrics:v1.103.0" \
-        "victoriametrics/vmagent:v1.103.0" \
-        "prom/snmp-exporter:v0.26.0" \
+        "victoriametrics/victoria-metrics:v1.159.0" \
+        "victoriametrics/vmagent:v1.159.0" \
+        "prom/snmp-exporter:v0.31.0" \
         "quay.io/prometheuscommunity/postgres-exporter:v0.20.1" \
-        "grafana/grafana:12.1.0"
+        "grafana/grafana:12.4.18"
     if [[ "${NETOPS_REDIS_ENABLED:-1}" != "0" ]]; then
-        printf '%s\n' "redis:7.4.2-alpine"
+        printf '%s\n' "redis:7.4.11-alpine"
     fi
     if remote_desktop_is_enabled; then
         printf '%s\n' "guacamole/guacamole:1.6.0" "guacamole/guacd:1.6.0"
@@ -1376,7 +1376,7 @@ reset_data() {
     configure_compose_files
     compose down -v --remove-orphans --rmi local
     # Explicit image tags are not always covered by --rmi local.
-    local local_images=(nexora-netops nexora-nginx nexora-postgres redis:7.4.2-alpine)
+    local local_images=(nexora-netops nexora-nginx nexora-postgres redis:7.4.11-alpine)
     docker image rm -f "${local_images[@]}" >/dev/null 2>&1 || true
     rm -f nginx/ssl/netops.crt nginx/ssl/netops.key
     log "NetOps Docker data reset complete"

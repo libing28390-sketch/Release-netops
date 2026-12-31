@@ -19,13 +19,15 @@ PLATFORM_CODE_RE = re.compile(r"^[a-z][a-z0-9_]{2,63}$")
 TEMPLATE_CODE_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 _ACTION_CODE_RE = re.compile(r"[a-z][a-z0-9_]{2,63}")
 ALLOWED_CONNECTION_DRIVERS = {
-    "netmiko", "scrapli", "mock", "cisco_ios", "huawei_vrp", "hp_comware",
+    "netmiko", "scrapli", "mock", "cisco_ios", "cisco_xe", "cisco_nxos", "cisco_xr", "cisco_asa",
+    "huawei_vrp", "hp_comware",
     "juniper_junos", "arista_eos", "zte_zxros", "ruijie_os", "dptech_ios", "maipu",
     "raisecom_ros", "hillstone_stoneos",
 }
 CONNECTION_DRIVER_TO_IMPLEMENTATION = {
     d: "netmiko" for d in (
-        "cisco_ios", "huawei_vrp", "hp_comware", "juniper_junos", "arista_eos",
+        "cisco_ios", "cisco_xe", "cisco_nxos", "cisco_xr", "cisco_asa",
+        "huawei_vrp", "hp_comware", "juniper_junos", "arista_eos",
         "zte_zxros", "ruijie_os", "dptech_ios", "maipu", "raisecom_ros", "hillstone_stoneos",
     )
 }
@@ -75,6 +77,10 @@ SYSTEM_PROFILES: tuple[dict[str, Any], ...] = tuple(
     {"platform_code": c, "name_zh": zh, "name_en": en, "vendor": v, "connection_driver": d, "parser_platform": p}
     for c, zh, en, v, d, p in (
         ("cisco_ios", "Cisco IOS", "Cisco IOS", "Cisco", "cisco_ios", "cisco_ios"),
+        ("cisco_xe", "Cisco IOS-XE", "Cisco IOS-XE", "Cisco", "cisco_xe", "cisco_xe"),
+        ("cisco_nxos", "Cisco NX-OS", "Cisco NX-OS", "Cisco", "cisco_nxos", "cisco_nxos"),
+        ("cisco_xr", "Cisco IOS-XR", "Cisco IOS-XR", "Cisco", "cisco_xr", "cisco_xr"),
+        ("cisco_asa", "Cisco ASA", "Cisco ASA", "Cisco", "cisco_asa", "cisco_asa"),
         ("huawei_vrp", "Huawei VRP", "Huawei VRP", "Huawei", "huawei_vrp", "huawei_vrp"),
         ("huawei_yunshan", "华为 YunShan OS", "Huawei YunShan OS", "Huawei", "huawei_vrp", "huawei_yunshan"),
         ("huawei_vrp5", "华为 VRP V5", "Huawei VRP V5", "Huawei", "huawei_vrp", "huawei_vrp"),
@@ -114,7 +120,9 @@ SYSTEM_PROFILES: tuple[dict[str, Any], ...] = tuple(
     )
 )
 PLATFORM_ALIASES = {
-    "cisco": "cisco_ios", "ios": "cisco_ios", "huawei": "huawei_vrp", "vrp": "huawei_vrp",
+    "cisco": "cisco_ios", "ios": "cisco_ios", "cisco_iosxe": "cisco_xe", "iosxe": "cisco_xe", "ios-xe": "cisco_xe",
+    "nxos": "cisco_nxos", "nexus": "cisco_nxos", "cisco_iosxr": "cisco_xr", "iosxr": "cisco_xr", "ios-xr": "cisco_xr",
+    "asa": "cisco_asa", "huawei": "huawei_vrp", "vrp": "huawei_vrp",
     "yunshan": "huawei_yunshan", "yunshanos": "huawei_yunshan", "yunshan os": "huawei_yunshan",
     "yunshan_os": "huawei_yunshan", "huawei_yunshan_os": "huawei_yunshan", "huawei yunshan os": "huawei_yunshan",
     "华为云杉": "huawei_yunshan", "华为 yunshan os（云杉）": "huawei_yunshan", "华为 yunshan os (云杉)": "huawei_yunshan",
@@ -129,6 +137,9 @@ PLATFORM_ALIASES = {
 PLATFORM_CATALOG_METADATA: dict[str, dict[str, str]] = {
     code: {"catalog_vendor": v, "platform_family": f, "version": ver}
     for code, v, f, ver in (
+        ("cisco_ios", "cisco", "cisco_ios", "common"), ("cisco_xe", "cisco", "cisco_xe", "common"),
+        ("cisco_nxos", "cisco", "cisco_nxos", "common"), ("cisco_xr", "cisco", "cisco_xr", "common"),
+        ("cisco_asa", "cisco", "cisco_asa", "common"),
         ("huawei_vrp", "huawei", "huawei_vrp", "v5"), ("huawei_yunshan", "huawei", "huawei_yunshan", "common"),
         ("huawei_vrp5", "huawei", "huawei_vrp", "v5"), ("huawei_vrp8", "huawei", "huawei_vrp", "v8"),
         ("huawei_vrp_unknown", "huawei", "huawei_vrp", "unknown"),
@@ -286,6 +297,16 @@ PROFILE_ACTION_COMMANDS: dict[str, dict[str, str]] = {
     "ruijie_rgos_v12": dict(_RUIJIE_STP_CMDS),
     "ruijie_rgos_v11": dict(_RUIJIE_STP_CMDS),
 }
+PLATFORM_ACTION_COMMANDS["cisco_xe"] = dict(PLATFORM_ACTION_COMMANDS["cisco_ios"])
+PLATFORM_ACTION_COMMANDS["cisco_nxos"] = {
+    **PLATFORM_ACTION_COMMANDS["cisco_ios"],
+    "get_interface_brief": "show interface brief",
+    "get_link_aggregation": "show port-channel summary",
+    "get_cpu": "show system resources",
+    "get_memory": "show system resources",
+}
+PLATFORM_ACTION_COMMANDS["cisco_xr"] = dict(PLATFORM_ACTION_COMMANDS["cisco_ios"])
+PLATFORM_ACTION_COMMANDS["cisco_asa"] = dict(PLATFORM_ACTION_COMMANDS["cisco_ios"])
 _SENSITIVE_OUTPUT_PATTERNS = (
     re.compile(r"(\b(?:password|passwd|secret|community(?:\s+name)?|token|api[-_ ]?key|private[-_ ]?key)\s*[:=]?\s*)([^\s,;]+)", re.IGNORECASE),
     re.compile(r"(\bsnmp-server\s+community\s+)([^\s]+)", re.IGNORECASE),
@@ -295,7 +316,7 @@ _ACTION_PARAMETER_RE = re.compile(r"\{\{\s*([a-z][a-z0-9_]*)\s*\}\}")
 _ACTION_PARAMETER_VALUE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$")
 _ALLOWED_COMMAND_PREFIXES_BY_DRIVER = {
     "juniper_junos": {"show"},
-    **{d: {"show", "get"} for d in ("cisco_ios", "arista_eos", "zte_zxros", "ruijie_os", "dptech_ios", "hillstone_stoneos", "maipu")},
+    **{d: {"show", "get"} for d in ("cisco_ios", "cisco_xe", "cisco_nxos", "cisco_xr", "cisco_asa", "arista_eos", "zte_zxros", "ruijie_os", "dptech_ios", "hillstone_stoneos", "maipu")},
     **{d: {"display", "dis", "show", "get"} for d in ("huawei_vrp", "hp_comware")},
     **{d: {"show", "display", "get"} for d in ("netmiko", "scrapli", "mock")},
 }
@@ -786,8 +807,66 @@ def _copy_release_actions(conn, source_actions, target_release_id: str, now: str
             (str(uuid.uuid4()), target_release_id, action["action_code"], action["command"], action["field_contract_json"], action["command_checksum"], now, now),
         )
 
+def ensure_missing_system_profiles(conn) -> int:
+    """Idempotently seed any newly added SYSTEM_PROFILES into an existing database."""
+    try:
+        existing_rows = conn.execute(
+            "SELECT platform_code FROM platform_profiles WHERE source = 'SYSTEM' AND tenant_id IS NULL"
+        ).fetchall()
+    except Exception:
+        return 0
+    existing_codes = {str((_row_dict(r) or {}).get("platform_code") or "").strip().lower() for r in existing_rows}
+    missing = [p for p in SYSTEM_PROFILES if str(p["platform_code"]).strip().lower() not in existing_codes]
+    if not missing:
+        return 0
+    now = _now()
+    inserted = 0
+    try:
+        for spec in missing:
+            code = str(spec["platform_code"]).strip().lower()
+            profile_id = f"system-profile-{code}"
+            release_id = f"system-release-{code}-v1"
+            driver = str(spec["connection_driver"])
+            parser_plat = str(spec["parser_platform"])
+            cmds = PLATFORM_ACTION_COMMANDS.get(code) or {}
+            safety_json = '{"allowed_prefixes": ["show", "display"], "read_only": true}'
+            rel_checksum = _checksum({"profile": code, "driver": driver, "parser": parser_plat, "commands": cmds})
+            conn.execute(
+                "INSERT INTO platform_profiles (id, tenant_id, platform_code, name_zh, name_en, vendor, connection_driver, parser_platform, source, status, description, current_release_id, created_by, created_at, updated_at, lock_version, adaptation_status, sample_status) "
+                "VALUES (?, NULL, ?, ?, ?, ?, ?, ?, 'SYSTEM', 'ACTIVE', '', NULL, 'system', ?, ?, 1, 'BASELINE', 'MISSING') ON CONFLICT DO NOTHING",
+                (profile_id, code, spec["name_zh"], spec["name_en"], spec["vendor"], driver, parser_plat, now, now),
+            )
+            conn.execute(
+                "INSERT INTO platform_releases (id, profile_id, release_number, status, connection_driver, parser_platform, safety_policy_json, checksum, validation_status, validation_result_json, created_by, submitted_by, approved_by, published_by, created_at, updated_at, lock_version) "
+                "VALUES (?, ?, 1, 'PUBLISHED', ?, ?, ?, ?, 'PASSED', '{\"seed\":true}', 'system', '', 'system', 'system', ?, ?, 1) ON CONFLICT DO NOTHING",
+                (release_id, profile_id, driver, parser_plat, safety_json, rel_checksum, now, now),
+            )
+            for action_code, cmd in sorted(cmds.items()):
+                act_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"nexora:system-action:{release_id}:{action_code}"))
+                conn.execute(
+                    "INSERT INTO platform_release_actions (id, release_id, action_code, command, field_contract_json, command_checksum, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, '{}', ?, ?, ?) ON CONFLICT DO NOTHING",
+                    (act_id, release_id, action_code, cmd, _checksum(cmd), now, now),
+                )
+            conn.execute(
+                "UPDATE platform_profiles SET current_release_id = ? WHERE id = ? AND current_release_id IS NULL",
+                (release_id, profile_id),
+            )
+            inserted += 1
+        conn.commit()
+    except Exception as exc:
+        logger.debug("ensure_missing_system_profiles skipped: %s", exc)
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        return 0
+    return inserted
+
+
 def list_profiles(user: dict[str, Any]) -> list[dict[str, Any]]:
     with _db_conn() as conn:
+        ensure_missing_system_profiles(conn)
         scope_sql, params = _profile_scope_clause(user)
         stats_sql, stats_params = _device_stats_join(conn, user)
         rows = conn.execute(

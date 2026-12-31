@@ -8,12 +8,12 @@
 |---|---|---|---|
 | `db` | `nexora-postgres:latest` | PostgreSQL 18、pgvector、pg_trgm | 不直接暴露 |
 | `netops` | `nexora-netops:latest` | FastAPI 后端和前端静态资源 | 内部 8003 |
-| `victoriametrics` | `victoriametrics/victoria-metrics:v1.103.0` | Prometheus-compatible 指标存储与查询 | 内部 8428 |
-| `vmagent` | `victoriametrics/vmagent:v1.103.0` | SNMP 指标抓取和 remote_write | 内部 8429 |
-| `snmp-exporter` | `prom/snmp-exporter:v0.26.0` | SNMP Exporter | 内部 9116 |
-| `grafana` | `grafana/grafana:12.1.0` | 全局监控大盘 | 同源 `/grafana/` |
+| `victoriametrics` | `victoriametrics/victoria-metrics:v1.159.0` | Prometheus-compatible 指标存储与查询 | 内部 8428 |
+| `vmagent` | `victoriametrics/vmagent:v1.159.0` | SNMP 指标抓取和 remote_write | 内部 8429 |
+| `snmp-exporter` | `prom/snmp-exporter:v0.31.0` | SNMP Exporter | 内部 9116 |
+| `grafana` | `grafana/grafana:12.4.18` | 全局监控大盘 | 同源 `/grafana/` |
 | `nginx` | `nexora-nginx:latest` | HTTPS、静态文件、API/WebSocket 代理 | 80、443 |
-| `redis`（可选） | `redis:7.4.2-alpine` | IP 定位共享缓存 | 内部 6379 |
+| `redis`（可选） | `redis:7.4.11-alpine` | IP 定位共享缓存 | 内部 6379 |
 
 后端镜像已经包含 Python 依赖、系统运行库和前端构建产物。目标服务器不需要安装 Node.js、Python、pip 或 npm。
 
@@ -98,7 +98,7 @@ bash scripts/deploy-docker.sh save-images \
 nexora-netops:latest
 nexora-nginx:latest
 nexora-postgres:latest
-redis:7.4.2-alpine
+redis:7.4.11-alpine
 ```
 
 然后生成镜像包和校验文件：
@@ -155,7 +155,7 @@ bash scripts/deploy-docker.sh load-images \
 如果 `.sha256` 与镜像包在同一目录，脚本会先校验，再执行 `docker load`：
 
 ```bash
-docker images nexora-netops nexora-nginx nexora-postgres redis:7.4.2-alpine
+docker images nexora-netops nexora-nginx nexora-postgres redis:7.4.11-alpine
 ```
 
 ### 5.3 仅使用本地镜像启动
@@ -245,7 +245,7 @@ bash scripts/deploy-docker.sh start-offline
 
 ```bash
 bash scripts/deploy-docker.sh load-images /data/packages/nexora-images.tar.gz
-docker images nexora-netops nexora-nginx nexora-postgres redis:7.4.2-alpine
+docker images nexora-netops nexora-nginx nexora-postgres redis:7.4.11-alpine
 ```
 
 ### 离线启动仍尝试拉取镜像

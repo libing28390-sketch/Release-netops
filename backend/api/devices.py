@@ -41,13 +41,16 @@ _VENDOR_PLATFORM_RULES = (
     (('dptech', 'conplat'), 'DPTech'), (('raisecom', 'ros'), 'Raisecom'),
 )
 _AUTOMATION_PLATFORM_VENDOR_MAP = {
-    'cisco_ios': 'Cisco', 'cisco_nxos': 'Cisco', 'cisco_iosxe': 'Cisco',
+    'cisco_ios': 'Cisco', 'cisco_xe': 'Cisco', 'cisco_nxos': 'Cisco', 'cisco_xr': 'Cisco', 'cisco_asa': 'Cisco', 'cisco_iosxe': 'Cisco',
     'huawei_vrp': 'Huawei', 'huawei_yunshan': 'Huawei',
     'h3c_comware': 'H3C', 'h3c_comware_v3': 'H3C', 'arista_eos': 'Arista', 'juniper_junos': 'Juniper',
 }
 _AUTOMATION_PLATFORM_ALIASES = {
-    **dict.fromkeys(('cisco', 'ios', 'iosxe', 'cisco_iosxe'), 'cisco_ios'),
+    **dict.fromkeys(('cisco', 'ios'), 'cisco_ios'),
+    **dict.fromkeys(('iosxe', 'cisco_iosxe', 'ios-xe'), 'cisco_xe'),
     **dict.fromkeys(('nxos', 'nexus'), 'cisco_nxos'),
+    **dict.fromkeys(('iosxr', 'cisco_iosxr', 'ios-xr'), 'cisco_xr'),
+    **dict.fromkeys(('asa',), 'cisco_asa'),
     **dict.fromkeys(('huawei', 'vrp', 'ce', 'ce_vrp', 'ne'), 'huawei_vrp'),
     **dict.fromkeys(('h3c', 'comware'), 'h3c_comware'),
     **dict.fromkeys(('juniper', 'junos'), 'juniper_junos'),
@@ -56,7 +59,10 @@ _AUTOMATION_PLATFORM_ALIASES = {
 }
 _AUTOMATION_PLATFORM_LABEL_ALIASES = {
     **dict.fromkeys(('思科 ios', 'cisco ios'), 'cisco_ios'),
+    **dict.fromkeys(('思科 ios-xe', 'cisco ios-xe', 'cisco ios xe'), 'cisco_xe'),
     **dict.fromkeys(('思科 nx-os', 'cisco nx-os'), 'cisco_nxos'),
+    **dict.fromkeys(('思科 ios-xr', 'cisco ios-xr', 'cisco ios xr'), 'cisco_xr'),
+    **dict.fromkeys(('思科 asa', 'cisco asa'), 'cisco_asa'),
     **dict.fromkeys(('华为 vrpv5', 'huawei vrpv5'), 'huawei_vrp'),
     **dict.fromkeys(('yunshan', 'yunshanos', 'yunshan os', 'huawei_yunshan_os', 'yunshan_os', 'huawei yunshan os', '华为 yunshan os（云杉）', '华为 yunshan os (云杉)', '华为 yunshanos'), 'huawei_yunshan'),
     **dict.fromkeys(('华三 comware v3', '华三 comware v5', '华三 comware v7', '华三 comware v9', 'h3c comware', 'h3c comware v3', 'h3c comware v5', 'h3c comware v7', 'h3c comware v9', 'hp_comware'), 'h3c_comware'),

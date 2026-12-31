@@ -189,7 +189,9 @@ const GlobalNavRail: React.FC<GlobalNavRailProps> = ({
   const { systemInfo, hasModule, isReadOnlyModule, isMinimalRecovery } = useSystem();
   const [appsOpen, setAppsOpen] = useState(false);
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [openSubId, setOpenSubId] = useState<string | null>(null);
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const navRef = useRef<HTMLElement>(null);
 
   const entitlements = useMemo(
     () => (typeof hasModule === 'function' ? { hasModule, isReadOnlyModule, isMinimalRecovery } : null),
@@ -238,17 +240,36 @@ const GlobalNavRail: React.FC<GlobalNavRailProps> = ({
     });
   }, [dcimPermissions, entitlements, navItems, role, currentUser]);
 
-  // Auto-expand the active module whenever the route changes.
+  // Auto-expand the active module and nested submenu whenever the route changes.
   useEffect(() => {
     if (isDashboard) {
       setExpandedId(null);
+      setOpenSubId(null);
       return;
     }
     const active = RAIL_GROUPS_DEF.flatMap((g) => g.items).find((item) =>
       item.matchPrefixes.some((p) => pathname === p || pathname.startsWith(p + '/')),
     );
     setExpandedId(active ? active.id : null);
+    if (active) {
+      const activeSub = getSubItems(active).find(
+        (child) => (child.children?.length ?? 0) > 0 && isChildActive(child, pathname),
+      );
+      setOpenSubId(activeSub ? activeSub.id : null);
+    } else {
+      setOpenSubId(null);
+    }
   }, [pathname, isDashboard]);
+
+  // Keep the active leaf item scrolled into view after route navigation.
+  useEffect(() => {
+    if (compact) return;
+    const frame = window.requestAnimationFrame(() => {
+      const activeEl = navRef.current?.querySelector<HTMLElement>('[aria-current="page"]');
+      activeEl?.scrollIntoView?.({ block: 'nearest' });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [pathname, compact, expandedId, openSubId]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -297,7 +318,7 @@ const GlobalNavRail: React.FC<GlobalNavRailProps> = ({
           <Layers3 size={28} />
           <span>{brandName}</span>
         </button>
-        <nav>
+        <nav ref={navRef}>
           <button
             type="button"
             className="nx-rail-item"
@@ -340,34 +361,54 @@ const GlobalNavRail: React.FC<GlobalNavRailProps> = ({
                           const nested = (child.children || []).filter((n) =>
                             canViewNavItem(n, role, currentUser, entitlements),
                           );
+                          const hasNested = nested.length > 0;
+                          const nestedOpen = hasNested && openSubId === child.id;
+                          const nestedHasActive = hasNested && nested.some((sub) => isChildActive(sub, pathname));
+                          const childIsCurrent = !nestedHasActive && (pathname === child.path || (!hasNested && isChildActive(child, pathname)));
                           const groupHdr = zh ? child.groupLabel : (child.groupLabelEn || child.groupLabel);
                           return (
                             <React.Fragment key={child.id}>
                               {groupHdr && <span className="nx-rail-sublabel">{groupHdr}</span>}
                               <button
                                 type="button"
-                                className="nx-rail-subitem"
-                                aria-current={pathname === child.path || (!nested.length && isChildActive(child, pathname)) ? 'page' : undefined}
+                                className={`nx-rail-subitem${hasNested ? ' has-children' : ''}${nestedHasActive ? ' is-subparent-active' : ''}`}
+                                aria-current={childIsCurrent ? 'page' : undefined}
+                                aria-expanded={hasNested ? nestedOpen : undefined}
                                 title={childLabel}
-                                onClick={() => onNavigate(child.path)}
+                                onClick={() => {
+                                  if (hasNested) {
+                                    const nextOpen = openSubId !== child.id;
+                                    setOpenSubId(nextOpen ? child.id : null);
+                                    if (nextOpen && !isChildActive(child, pathname)) {
+                                      onNavigate(child.path);
+                                    }
+                                  } else {
+                                    onNavigate(child.path);
+                                  }
+                                }}
                               >
                                 <span>{childLabel}</span>
+                                {hasNested && <ChevronRight size={12} className={`nx-rail-chevron${nestedOpen ? ' is-open' : ''}`} />}
                               </button>
-                              {nested.length > 0 && isChildActive(child, pathname) && nested.map((sub) => {
-                                const subLabel = zh ? sub.label : (sub.labelEn || sub.label);
-                                return (
-                                  <button
-                                    key={sub.id}
-                                    type="button"
-                                    className="nx-rail-subitem is-child"
-                                    aria-current={isChildActive(sub, pathname) ? 'page' : undefined}
-                                    title={subLabel}
-                                    onClick={() => onNavigate(sub.path)}
-                                  >
-                                    <span>{subLabel}</span>
-                                  </button>
-                                );
-                              })}
+                              {nestedOpen && (
+                                <div className="nx-rail-childlist">
+                                  {nested.map((sub) => {
+                                    const subLabel = zh ? sub.label : (sub.labelEn || sub.label);
+                                    return (
+                                      <button
+                                        key={sub.id}
+                                        type="button"
+                                        className="nx-rail-subitem is-child"
+                                        aria-current={isChildActive(sub, pathname) ? 'page' : undefined}
+                                        title={subLabel}
+                                        onClick={() => onNavigate(sub.path)}
+                                      >
+                                        <span>{subLabel}</span>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
                             </React.Fragment>
                           );
                         })}
