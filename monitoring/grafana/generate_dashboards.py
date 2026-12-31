@@ -1349,8 +1349,28 @@ def build_linux_dashboard():
         ), 12, 20, 12, 8, unit="bps", color_overrides=[timeseries_color_override("byRegexp", ".*接收.*", INBOUND_COLOR), timeseries_color_override("byRegexp", ".*发送.*", OUTBOUND_COLOR)]),
         table_panel(13, "主机 TCP 活跃连接数 Top 10", f'topk(10, sum by (hostname) (node_netstat_Tcp_CurrEstab{{{s}}}))', 0, 28, 12, 8, unit="none", transformations=clean_organize_transformation("活跃连接数")),
         _list_ts(14, "系统进程调度与阻塞情况", _targets((f'node_procs_running{{{s}}}', "{{site_name}} / {{hostname}} 正在运行进程数"), (f'node_procs_blocked{{{s}}}', "{{site_name}} / {{hostname}} 阻塞/等待I/O进程数")), 12, 28, 12, 8, unit="short"),
+        _list_ts(15, "TCP 连接状态分布（Socket / Netstat）", _targets(
+            (f'node_netstat_Tcp_CurrEstab{{{s}}}', "{{site_name}} / {{hostname}} ESTABLISHED"),
+            (f'node_sockstat_TCP_tw{{{s}}}', "{{site_name}} / {{hostname}} TIME_WAIT"),
+            (f'node_sockstat_TCP_inuse{{{s}}}', "{{site_name}} / {{hostname}} TCP InUse"),
+            (f'node_sockstat_TCP_alloc{{{s}}}', "{{site_name}} / {{hostname}} TCP Alloc"),
+            (f'node_sockstat_TCP_orphan{{{s}}}', "{{site_name}} / {{hostname}} TCP Orphan"),
+        ), 0, 36, 12, 8, unit="short"),
+        _list_ts(16, "网卡错包与丢包速率（包/秒）", _targets(
+            (f'sum by (site_name, hostname, device) (rate(node_network_receive_errs_total{{{s},device!~"lo|docker.*|veth.*|br-.*"}}[5m]))', "{{site_name}} / {{hostname}} - {{device}} 接收错包"),
+            (f'sum by (site_name, hostname, device) (rate(node_network_transmit_errs_total{{{s},device!~"lo|docker.*|veth.*|br-.*"}}[5m]))', "{{site_name}} / {{hostname}} - {{device}} 发送错包"),
+            (f'sum by (site_name, hostname, device) (rate(node_network_receive_drop_total{{{s},device!~"lo|docker.*|veth.*|br-.*"}}[5m]))', "{{site_name}} / {{hostname}} - {{device}} 接收丢包"),
+            (f'sum by (site_name, hostname, device) (rate(node_network_transmit_drop_total{{{s},device!~"lo|docker.*|veth.*|br-.*"}}[5m]))', "{{site_name}} / {{hostname}} - {{device}} 发送丢包"),
+        ), 12, 36, 12, 8, unit="pps"),
+        _list_ts(17, "磁盘读写 IOPS（次/秒）", _targets(
+            (f'sum by (site_name, hostname, device) (rate(node_disk_reads_completed_total{{{s},device!~"loop.*|ram.*"}}[5m]))', "{{site_name}} / {{hostname}} - {{device}} 读 IOPS"),
+            (f'sum by (site_name, hostname, device) (rate(node_disk_writes_completed_total{{{s},device!~"loop.*|ram.*"}}[5m]))', "{{site_name}} / {{hostname}} - {{device}} 写 IOPS"),
+        ), 0, 44, 12, 8, unit="iops"),
+        _list_ts(18, "磁盘 I/O 繁忙度 / 利用率 (%)", _targets(
+            (f'sum by (site_name, hostname, device) (rate(node_disk_io_time_seconds_total{{{s},device!~"loop.*|ram.*"}}[5m])) * 100', "{{site_name}} / {{hostname}} - {{device}} IO 利用率 (%)"),
+        ), 12, 44, 12, 8, unit="percent"),
     ]
-    panels = normalize_summary_cards(insert_section_rows(panels, [("Linux 主机概览", 0), ("CPU 与内存", 4), ("系统负载与磁盘 I/O", 12), ("磁盘空间、网络与会话", 20)]))
+    panels = normalize_summary_cards(insert_section_rows(panels, [("Linux 主机概览", 0), ("CPU 与内存", 4), ("系统负载与磁盘 I/O", 12), ("磁盘空间、网络与会话", 20), ("网络质量、TCP 状态与磁盘 IOPS", 36)]))
     return _dashboard("nexora-linux-metrics", "07 Linux 服务器监控", panels, ["nexora", "server", "linux", "metrics"], [
         make_query_variable("site", "站点", 'query_result(count by (site_name) (up{job="linux_servers"}))', regex='/.*site_name="([^"]+)".*/'),
         make_query_variable("device", "服务器", 'query_result(count by (hostname) (up{job="linux_servers",site_name=~"$site"}))', regex='/.*hostname="([^"]+)".*/'),

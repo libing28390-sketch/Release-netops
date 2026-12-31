@@ -202,7 +202,7 @@ compose_service_args() {
     fi
     printf '%s\n' \
         db netops redis alert-notify-worker \
-        postgres-exporter victoriametrics snmp-exporter vmagent grafana nginx \
+        postgres-exporter victoriametrics snmp-exporter node-exporter vmagent grafana nginx \
         docker-socket-proxy cadvisor
     if remote_desktop_is_enabled; then
         printf '%s\n' guacamole guacd
@@ -216,7 +216,7 @@ verify_no_pilot_sidecars_running() {
     is_pilot_mode || return 0
     local svc
     local -a forbidden=(
-        victoriametrics snmp-exporter postgres-exporter vmagent
+        victoriametrics snmp-exporter node-exporter postgres-exporter vmagent
         docker-socket-proxy cadvisor grafana alert-notify-worker
         wan-probe-worker embedding-sidecar telemetry-vmagent
         telemetry-collector guacamole guacd

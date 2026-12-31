@@ -550,8 +550,10 @@ services:
       - http_proxy=
       - https_proxy=
       - all_proxy=
-      - NO_PROXY=localhost,127.0.0.1,netops,netops-scheduler,victoriametrics,snmp-exporter,postgres-exporter,vmagent,grafana,cadvisor
-      - no_proxy=localhost,127.0.0.1,netops,netops-scheduler,victoriametrics,snmp-exporter,postgres-exporter,vmagent,grafana,cadvisor
+      - NO_PROXY=localhost,127.0.0.1,host.docker.internal,netops,netops-scheduler,victoriametrics,snmp-exporter,postgres-exporter,vmagent,grafana,cadvisor
+      - no_proxy=localhost,127.0.0.1,host.docker.internal,netops,netops-scheduler,victoriametrics,snmp-exporter,postgres-exporter,vmagent,grafana,cadvisor
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     command:
       - "-promscrape.config=/etc/nexora-collector/runtime/vmagent/scrape.yml"
       # Also covers existing runtime artifacts until their next publication.
@@ -768,7 +770,9 @@ services:
     cpus: "${NODE_EXPORTER_CPUS:-0.5}"
     pids_limit: 64
     pid: host
+    network_mode: host
     command:
+      - "--web.listen-address=:${NODE_EXPORTER_PORT:-19100}"
       - "--path.procfs=/host/proc"
       - "--path.sysfs=/host/sys"
       - "--path.rootfs=/rootfs"
@@ -777,10 +781,6 @@ services:
       - /proc:/host/proc:ro
       - /sys:/host/sys:ro
       - /:/rootfs:ro,rslave
-    expose:
-      - "9100"
-    networks:
-      - monitoring_internal
     cap_drop:
       - ALL
     security_opt:
@@ -789,7 +789,7 @@ services:
     restart: unless-stopped
     logging: *container-logging
     healthcheck:
-      test: ["CMD", "wget", "-Y", "off", "-qO-", "http://127.0.0.1:9100/metrics"]
+      test: ["CMD", "wget", "-Y", "off", "-qO-", "http://127.0.0.1:${NODE_EXPORTER_PORT:-19100}/metrics"]
       interval: 30s
       timeout: 5s
       retries: 3

@@ -2533,6 +2533,287 @@
           ]
         }
       ]
+    },
+    {
+      "id": 904,
+      "title": "网络质量、TCP 状态与磁盘 IOPS",
+      "type": "row",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 24
+      },
+      "panels": []
+    },
+    {
+      "id": 15,
+      "title": "TCP 连接状态分布（Socket / Netstat）",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 25
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "暂无采集数据",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 18,
+            "gradientMode": "opacity",
+            "showPoints": "never",
+            "spanNulls": true
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "max",
+            "mean"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "expr": "node_netstat_Tcp_CurrEstab{job=\"linux_servers\",site_name=~\"$site\",hostname=~\"$device\"}",
+          "legendFormat": "{{site_name}} / {{hostname}} ESTABLISHED",
+          "refId": "A"
+        },
+        {
+          "expr": "node_sockstat_TCP_tw{job=\"linux_servers\",site_name=~\"$site\",hostname=~\"$device\"}",
+          "legendFormat": "{{site_name}} / {{hostname}} TIME_WAIT",
+          "refId": "B"
+        },
+        {
+          "expr": "node_sockstat_TCP_inuse{job=\"linux_servers\",site_name=~\"$site\",hostname=~\"$device\"}",
+          "legendFormat": "{{site_name}} / {{hostname}} TCP InUse",
+          "refId": "C"
+        },
+        {
+          "expr": "node_sockstat_TCP_alloc{job=\"linux_servers\",site_name=~\"$site\",hostname=~\"$device\"}",
+          "legendFormat": "{{site_name}} / {{hostname}} TCP Alloc",
+          "refId": "D"
+        },
+        {
+          "expr": "node_sockstat_TCP_orphan{job=\"linux_servers\",site_name=~\"$site\",hostname=~\"$device\"}",
+          "legendFormat": "{{site_name}} / {{hostname}} TCP Orphan",
+          "refId": "E"
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "title": "网卡错包与丢包速率（包/秒）",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 25
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "pps",
+          "noValue": "暂无采集数据",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 18,
+            "gradientMode": "opacity",
+            "showPoints": "never",
+            "spanNulls": true
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "max",
+            "mean"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum by (site_name, hostname, device) (rate(node_network_receive_errs_total{job=\"linux_servers\",site_name=~\"$site\",hostname=~\"$device\",device!~\"lo|docker.*|veth.*|br-.*\"}[$__rate_interval]))",
+          "legendFormat": "{{site_name}} / {{hostname}} - {{device}} 接收错包",
+          "refId": "A"
+        },
+        {
+          "expr": "sum by (site_name, hostname, device) (rate(node_network_transmit_errs_total{job=\"linux_servers\",site_name=~\"$site\",hostname=~\"$device\",device!~\"lo|docker.*|veth.*|br-.*\"}[$__rate_interval]))",
+          "legendFormat": "{{site_name}} / {{hostname}} - {{device}} 发送错包",
+          "refId": "B"
+        },
+        {
+          "expr": "sum by (site_name, hostname, device) (rate(node_network_receive_drop_total{job=\"linux_servers\",site_name=~\"$site\",hostname=~\"$device\",device!~\"lo|docker.*|veth.*|br-.*\"}[$__rate_interval]))",
+          "legendFormat": "{{site_name}} / {{hostname}} - {{device}} 接收丢包",
+          "refId": "C"
+        },
+        {
+          "expr": "sum by (site_name, hostname, device) (rate(node_network_transmit_drop_total{job=\"linux_servers\",site_name=~\"$site\",hostname=~\"$device\",device!~\"lo|docker.*|veth.*|br-.*\"}[$__rate_interval]))",
+          "legendFormat": "{{site_name}} / {{hostname}} - {{device}} 发送丢包",
+          "refId": "D"
+        }
+      ]
+    },
+    {
+      "id": 17,
+      "title": "磁盘读写 IOPS（次/秒）",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 33
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "iops",
+          "noValue": "暂无采集数据",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 18,
+            "gradientMode": "opacity",
+            "showPoints": "never",
+            "spanNulls": true
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "max",
+            "mean"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum by (site_name, hostname, device) (rate(node_disk_reads_completed_total{job=\"linux_servers\",site_name=~\"$site\",hostname=~\"$device\",device!~\"loop.*|ram.*\"}[$__rate_interval]))",
+          "legendFormat": "{{site_name}} / {{hostname}} - {{device}} 读 IOPS",
+          "refId": "A"
+        },
+        {
+          "expr": "sum by (site_name, hostname, device) (rate(node_disk_writes_completed_total{job=\"linux_servers\",site_name=~\"$site\",hostname=~\"$device\",device!~\"loop.*|ram.*\"}[$__rate_interval]))",
+          "legendFormat": "{{site_name}} / {{hostname}} - {{device}} 写 IOPS",
+          "refId": "B"
+        }
+      ]
+    },
+    {
+      "id": 18,
+      "title": "磁盘 I/O 繁忙度 / 利用率 (%)",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 33
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "noValue": "暂无采集数据",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 18,
+            "gradientMode": "opacity",
+            "showPoints": "never",
+            "spanNulls": true
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "max",
+            "mean"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum by (site_name, hostname, device) (rate(node_disk_io_time_seconds_total{job=\"linux_servers\",site_name=~\"$site\",hostname=~\"$device\",device!~\"loop.*|ram.*\"}[$__rate_interval])) * 100",
+          "legendFormat": "{{site_name}} / {{hostname}} - {{device}} IO 利用率 (%)",
+          "refId": "A"
+        }
+      ]
     }
   ],
   "refresh": "1m",

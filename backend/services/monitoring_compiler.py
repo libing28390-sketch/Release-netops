@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import hashlib
 import ipaddress
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -822,9 +823,10 @@ def render_vmagent_config(snapshot_path: str = "/etc/nexora-collector/runtime/vm
         "file_sd_configs": [{"files": ["/etc/nexora-collector/runtime/vmagent/targets/*linux*.yml", "/etc/nexora-collector/runtime/vmagent/targets/*server*.yml"]}],
     }
     if collector_id == "collector-local":
+        node_exporter_port = str(os.getenv("NODE_EXPORTER_PORT", "19100")).strip() or "19100"
         linux_job["static_configs"] = [
             {
-                "targets": ["node-exporter:9100"],
+                "targets": [f"host.docker.internal:{node_exporter_port}"],
                 "labels": {
                     "hostname": "nexora-host",
                     "site_name": "本机平台",
