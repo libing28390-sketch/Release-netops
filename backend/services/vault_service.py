@@ -437,7 +437,12 @@ def snmpv3_profile_configuration_error(profile: Mapping[str, Any]) -> str:
         return "auth_protocol_unsupported"
     if level_key == "authpriv" and not priv_password:
         return "priv_password_missing"
-    if level_key == "authpriv" and priv_protocol.casefold() not in {"aes", "aes-128", "des"}:
+    if level_key == "authpriv" and priv_protocol.casefold() not in {
+        "aes", "aes-128", "aes128",
+        "aes192", "aes-192", "aes192c",
+        "aes256", "aes-256", "aes256c",
+        "des",
+    }:
         return "priv_protocol_unsupported"
     return ""
 

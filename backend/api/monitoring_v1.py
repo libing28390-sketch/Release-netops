@@ -1236,6 +1236,34 @@ def _load_compile_inputs(conn, collector_id: str, user: Any = None) -> CompileIn
     collector_record = _dict(conn.execute("SELECT id, site_id, collector_type, enabled FROM monitoring_collectors WHERE id = ?", (collector_id,)).fetchone()) or {"id": collector_id, "site_id": ""}
     is_primary, collector_site_id = str(collector_id or "").strip() == PRIMARY_LOCAL_COLLECTOR_ID, str(collector_record.get("site_id") or "").strip()
     devices = [_dict(r) for r in conn.execute(f"SELECT d.*, COALESCE(profile.verification_status, '') AS snmp_profile_verification_status, {_SITE_NAME_SQL} AS site_name FROM devices d LEFT JOIN snmp_metric_profiles profile ON profile.id = d.snmp_metric_profile_id {_SITE_JOIN_SQL} WHERE d.status IS NULL OR LOWER(d.status) IN ('online', 'offline')").fetchall()]
+    linked_asset_ids = {str(d.get("asset_id") or "").strip() for d in devices if str(d.get("asset_id") or "").strip()}
+    dumb_sql = (
+        "SELECT pa.id, pa.id AS asset_id, pa.hostname, pa.management_ip AS ip_address, "
+        "COALESCE(pa.vendor, '') AS vendor, COALESCE(pa.model, '') AS model, "
+        "COALESCE(pa.device_category, '') AS device_category, "
+        "CASE WHEN LOWER(COALESCE(pa.device_category, '')) IN ('nvr', 'dvr', 'ups', 'esxi', 'synology', 'nas', 'storage') "
+        "THEN LOWER(pa.device_category) ELSE 'snmp_hardware' END AS platform, "
+        "'dumb_device' AS role, 'online' AS status, "
+        "COALESCE(pa.snmp_credential_id, '') AS snmp_credential_id, "
+        "COALESCE(pa.snmp_community, '') AS snmp_community, "
+        "COALESCE(pa.snmp_port, 161) AS snmp_port, "
+        "COALESCE(pa.site_id, '') AS site_id, "
+        "COALESCE(NULLIF(s.site_name, ''), NULLIF(s.site_code, ''), '') AS site_name, "
+        "'tenant-default' AS tenant_id, '' AS snmp_profile_verification_status "
+        "FROM physical_assets pa LEFT JOIN sites s ON s.id = pa.site_id "
+        "WHERE pa.asset_type = 'dumb_device' "
+        "AND LOWER(COALESCE(pa.connection_method, '')) = 'snmp_only' "
+        "AND COALESCE(pa.management_ip, '') <> '' "
+        "AND (pa.status IS NULL OR LOWER(pa.status) IN ('active', 'in_production', 'online', 'offline'))"
+    )
+    try:
+        for row in conn.execute(dumb_sql).fetchall():
+            it = _dict(row)
+            if str(it.get("asset_id") or "").strip() not in linked_asset_ids:
+                devices.append(it)
+    except Exception as exc:
+        conn.rollback()
+        logger.warning("[CollectorCompile] Failed to query snmp_only dumb_device targets: %s", exc, exc_info=True)
     _attach_device_tag_ids(conn, devices)
     servers: list[dict[str, Any]] = []
     if is_primary or collector_site_id:
