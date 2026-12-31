@@ -1,20 +1,20 @@
 # Docker Compose 部署
 
-适合 Linux 服务器 / 生产环境。一套 compose 拉起 PostgreSQL + 后端 + Nginx + VictoriaMetrics + vmagent + Grafana，脚本默认同时纳入 Redis sidecar，宿主机无需安装 Node.js / Python。
+适合 Linux 服务器 / 生产环境。一套 compose 拉起 PostgreSQL + 后端 + Nginx + Redis + 告警通知 Worker + VictoriaMetrics + vmagent + Grafana，宿主机无需安装 Node.js / Python。
 
 ## 入口文件（仓库根目录）
 
 | 文件 | 作用 |
 |------|------|
-| `docker-compose.yml` | 编排带 pgvector/pg_trgm 的 PostgreSQL 18 + 后端 + Nginx |
+| `docker-compose.yml` | 编排带 pgvector/pg_trgm 的 PostgreSQL 18 + 后端 + Nginx + Redis + 监控与可选组件 |
 | `docker/postgres/Dockerfile` | 基于 pgvector 的 PostgreSQL 镜像（包含 pg_trgm） |
-| `Dockerfile` | 后端镜像构建（含前端容器内编译） |
+| `Dockerfile` | 多阶段后端镜像构建（含前端容器内编译） |
 | `.dockerignore` | 构建上下文忽略规则（必须在根目录才生效） |
 | `nginx/` | Nginx 配置与 SSL 证书目录 |
 
-`docker-compose.yml` 内置 Redis 7.4.2 Alpine 服务，默认随 Docker 栈启动；Redis 容器和主应用统一读取 `TZ`，未设置时使用 `Asia/Shanghai`。缓存 Redis 仅用于 IP 定位等可重建缓存，不能替代 PostgreSQL 的任务状态或事实数据。部署脚本可通过 `NETOPS_REDIS_ENABLED=0` 显式关闭缓存 Redis；告警通知使用单独的 `alert-redis` Broker，不受此开关影响。
+`docker-compose.yml` 内置 Redis 7.4.2 Alpine 服务，默认随标准 Docker 栈启动；Redis 容器和主应用统一读取 `TZ`，未设置时使用 `Asia/Shanghai`。Redis DB 0 用于 IP 定位等可重建缓存，不能替代 PostgreSQL 的任务状态或事实数据；Redis DB 1 通过独立的受限 ACL 账号 `alert-broker` 承载告警通知队列。标准完整部署（默认模式）始终启用 `redis`；仅在 `--mode pilot` 试点部署模式下支持通过 `NETOPS_REDIS_ENABLED=0` 关闭 Redis。
 
-告警通知经 PostgreSQL outbox、独立 Relay、专用 Redis Broker 和两个单并发 Celery Worker 处理。首次安装前需设置 `ALERT_NOTIFICATION_BROKER_PASSWORD`，可用 `openssl rand -hex 32` 生成 URL 安全随机值；空值会令 Compose 配置校验失败。Broker 仅连接内部告警网络，API 与其他容器不能直接访问；Broker 使用独立数据卷、AOF、`noeviction`、`nexora_alert_` 键前缀和受限 ACL，不要复用缓存 Redis 的密码/实例。
+告警通知经 PostgreSQL outbox、共享 Redis（DB 1，`alert-broker` ACL 隔离）与单容器 `alert-notify-worker` 处理。通过 `scripts/deploy-docker.sh install` 安装时，脚本会自动生成 `ALERT_NOTIFICATION_BROKER_PASSWORD` 并写入 `.env`；仅直接手工编辑 `.env` 运行 `docker compose` 时需自行生成 URL 安全随机值（如 `openssl rand -hex 32`），空值会令 Compose 配置校验失败。
 
 数据库镜像固定基于 `pgvector/pgvector:0.8.6-pg18-bookworm`，并额外安装
 `postgresql-contrib-18`，因此迁移 `0104_ai_pgvector_rag` 所需的 `vector` 和
@@ -26,29 +26,27 @@ PostgreSQL 18 官方容器将数据目录设为 `/var/lib/postgresql/18/docker`�
 
 ## 容器资源上限与 Nginx worker
 
-所有服务均设置 CPU、内存和进程数上限。告警 Broker、Relay 与 Worker 另设 `cpu_shares=64`，在 CPU 争用时降低其相对调度权重；每个告警容器同时有独立 CPU/内存硬上限。通知容器的 CPU 上限合计 0.85 核 / 1600 MiB，但这不限制 API 和 PostgreSQL 为告警评估、状态写入及投递状态更新消耗的资源。CPU 配额不预留或独占对应核心。原基础服务内存上限合计 6272 MiB；默认启动的 Guacamole Web 与 `guacd` 额外设置 1792 MiB / 3 核上限，因此默认合计 8064 MiB。启用 SeaweedFS 后为 8576 MiB；再加上告警服务后分别为 9664 / 10176 MiB。容器限额不是资源预留，启用全部服务时不能按这些上限推断系统一定有可用余量；应按实际主机容量降低相应 `.env` 上限，保留足够系统与 Docker 余量，并通过同机压测确认主 API、数据库和通知延迟。
+所有服务均设置 CPU、内存和进程数上限。`alert-notify-worker` 另设 `cpu_shares=64`，在 CPU 争用时降低其相对调度权重并保持独立 CPU/内存硬上限（默认 0.5 核 / 384 MiB），但这不限制 API 和 PostgreSQL 为告警评估、状态写入及投递状态更新消耗的资源。CPU 配额不预留或独占对应核心。`guacamole` 与 `guacd` 属于可选的 `remote-desktop` profile（默认不启动，设置 `REMOTE_DESKTOP_ENABLED=1` 时启用）；`seaweedfs` 属于 `object-storage` profile（S3 模式下由部署脚本自动启用）。容器限额不是资源预留，启用全部服务时不能按这些上限推断系统一定有可用余量；应按实际主机容量调整 `.env` 上限，保留足够系统与 Docker 余量，并通过同机压测确认主 API、数据库和通知延迟。
 
-| 服务 | CPU 上限 | 内存上限 | 内存配置项 |
-|---|---:|---:|---|
-| netops | 2 | 2304 MiB | `NETOPS_MEM_LIMIT` |
-| db | 2 | 1 GiB | `POSTGRES_MEM_LIMIT` |
-| victoriametrics | 2 | 768 MiB | `VICTORIAMETRICS_MEM_LIMIT` |
-| grafana | 1 | 384 MiB | `GRAFANA_MEM_LIMIT` |
-| seaweedfs | 1 | 512 MiB | `SEAWEEDFS_MEM_LIMIT` |
-| redis | 1 | 1 GiB | `REDIS_MEM_LIMIT` |
-| alert-redis | 0.25 | 384 MiB | `ALERT_REDIS_MEM_LIMIT` |
-| alert-notify-relay | 0.1 | 192 MiB | `ALERT_RELAY_MEM_LIMIT` |
-| alert-notify-critical | 0.25 | 512 MiB | `ALERT_WORKER_CRITICAL_MEM_LIMIT` |
-| alert-notify-normal | 0.25 | 512 MiB | `ALERT_WORKER_NORMAL_MEM_LIMIT` |
-| nginx | 1 | 256 MiB | `NGINX_MEM_LIMIT` |
-| vmagent | 1 | 192 MiB | `VMAGENT_MEM_LIMIT` |
-| snmp-exporter | 1 | 128 MiB | `SNMP_EXPORTER_MEM_LIMIT` |
-| cadvisor | 0.5 | 128 MiB | `CADVISOR_MEM_LIMIT` |
-| docker-socket-proxy | 0.25 | 64 MiB | `DOCKER_SOCKET_PROXY_MEM_LIMIT` |
-| guacamole | 1 | 768 MiB | `GUACAMOLE_MEM_LIMIT` |
-| guacd | 2 | 1024 MiB | `GUACD_MEM_LIMIT` |
+| 服务 | 默认启用 | CPU 上限 | 内存上限 | 内存配置项 |
+|---|---|---:|---:|---|
+| netops | 是 | 2.0 | 3 GiB | `NETOPS_MEM_LIMIT` |
+| db | 是 | 2.0 | 2 GiB | `POSTGRES_MEM_LIMIT` |
+| victoriametrics | 是 | 2.0 | 1536 MiB | `VICTORIAMETRICS_MEM_LIMIT` |
+| redis | 是 | 1.0 | 512 MiB | `REDIS_MEM_LIMIT` |
+| alert-notify-worker | 是 | 0.5 | 384 MiB | `ALERT_WORKER_MEM_LIMIT` |
+| grafana | 是 | 1.0 | 384 MiB | `GRAFANA_MEM_LIMIT` |
+| vmagent | 是 | 1.0 | 384 MiB | `VMAGENT_MEM_LIMIT` |
+| snmp-exporter | 是 | 1.0 | 384 MiB | `SNMP_EXPORTER_MEM_LIMIT` |
+| nginx | 是 | 1.0 | 256 MiB | `NGINX_MEM_LIMIT` |
+| postgres-exporter | 是 | 0.5 | 128 MiB | `POSTGRES_EXPORTER_MEM_LIMIT` |
+| cadvisor | 是 | 0.5 | 128 MiB | `CADVISOR_MEM_LIMIT` |
+| docker-socket-proxy | 是 | 0.25 | 64 MiB | `DOCKER_SOCKET_PROXY_MEM_LIMIT` |
+| seaweedfs (`object-storage`) | S3 模式自动启用 | 1.0 | 512 MiB | `SEAWEEDFS_MEM_LIMIT` |
+| guacamole (`remote-desktop`) | 否（按需启用） | 1.0 | 768 MiB | `GUACAMOLE_MEM_LIMIT` |
+| guacd (`remote-desktop`) | 否（按需启用） | 2.0 | 1024 MiB | `GUACD_MEM_LIMIT` |
 
-CPU 配置项使用同一前缀和 `_CPUS`，例如 `NETOPS_CPUS=2.0`。Redis 内部数据上限仍为 512 MB，容器默认 1 GiB 给 AOF/缓冲留空间；这不是峰值内存不会超过上限的保证，数据增长时结合缓存和持久化峰值调整。磁盘容量不由内存 limit 限制，指标保留与 vmagent 重试队列沿用现有设置。
+CPU 配置项使用同一前缀和 `_CPUS`，例如 `NETOPS_CPUS=2.0`。容器默认内存上限不是峰值内存不会超过上限的保证，数据增长时请结合缓存、指标与持久化峰值按主机容量调整。磁盘容量不由内存 limit 限制，指标保留与 vmagent 重试队列沿用现有设置。
 
 Nginx 默认 `NGINX_WORKER_PROCESSES=1`，通过 `40-configure-workers.sh` 在官方自动调节 hook 后设置主文件 `/etc/nginx/nginx.conf` 的 `worker_processes`。接受 1～8 的整数，为 128 个 PID 上限留出 master、init 与其他进程空间；无效值会阻止启动。站点代理配置仍在 `/etc/nginx/conf.d/default.conf`，`worker_connections` 保持 1024。该变量与后端 `WORKERS` 无关，后端默认仍为 1。
 
@@ -62,34 +60,30 @@ docker exec nexora-nginx ps aux
 
 ## 步骤
 
-1. 克隆仓库并准备环境文件：
+1. 克隆仓库并进入目录：
    ```bash
    git clone https://gitee.com/leerbon/nexora.git nexora-automation
    cd nexora-automation
-   # 首次安装由部署脚本生成数据库、应用、Grafana、S3 和缓存 Redis 密钥。
-   # 先手动生成并写入必填的告警 Broker 密码：
-   openssl rand -hex 32
    ```
 
-   直接运行 Compose 时，必须自行填写 `POSTGRES_PASSWORD`、
+   使用 `scripts/deploy-docker.sh install` 首次安装时，脚本会自动从 `.env.example` 生成 `.env`，并自动填充数据库、应用、Grafana、S3、Redis 与告警 Broker（`ALERT_NOTIFICATION_BROKER_PASSWORD`）的随机强密码。
+
+   仅在**不通过部署脚本、直接运行 `docker compose`** 时，需手动填写 `POSTGRES_PASSWORD`、
    `POSTGRES_EXPORTER_PASSWORD`、`SECRET_KEY`、`CREDENTIAL_ENCRYPTION_KEY`、
-   `GRAFANA_ADMIN_PASSWORD`、`ALERT_NOTIFICATION_BROKER_PASSWORD` 和 S3 凭据。
-   前六项为空时 Compose 会拒绝启动；S3 凭据为空时应用配置校验会失败。
-   直接 Compose 时也要设置 `DATABASE_URL`，供宿主机备份和维护脚本使用；
-   容器内连接串由 Compose 根据 `POSTGRES_*` 自动构造。
+   `GRAFANA_ADMIN_PASSWORD`、`ALERT_NOTIFICATION_BROKER_PASSWORD` 和 S3 凭据（前六项为空时 Compose 会拒绝启动；S3 凭据为空时应用配置校验会失败），并同步设置 `DATABASE_URL` 供宿主机备份和维护脚本使用。
 2. 构建并启动（前端会在容器内自动编译）：
    ```bash
    bash scripts/deploy-docker.sh install
    ```
-3. 访问 `http://localhost`。
+3. 访问 `https://<服务器IP>`（首次启动使用自签名证书，浏览器会提示信任证书；默认初始账号 `admin / admin`，登录后请立即修改密码）。
 
 ## 本地进程开发与远端 Docker 部署
 
-开发机不需要安装 Docker、Celery Worker 或告警专用 Redis。`.env.example` 默认 `ALERT_NOTIFICATION_CELERY_ENABLED=0`；本地 FastAPI 按现有纯进程开发方式启动，并由进程内的 PostgreSQL outbox consumer 处理通知。这个兼容模式方便本地开发，但不隔离本机 CPU；Celery 官方不支持 Windows，因此隔离 Worker 固定运行在远端 Linux 虚机，不把 Windows 本地 Worker 作为开发模式（[Celery FAQ](https://docs.celeryq.dev/en/latest/faq.html#does-celery-support-windows)）。
+开发机不需要安装 Docker、Celery Worker 或告警通知 Broker。`.env.example` 默认 `ALERT_NOTIFICATION_CELERY_ENABLED=0`；本地 FastAPI 按现有纯进程开发方式启动，并由进程内的 PostgreSQL outbox consumer 处理通知。这个兼容模式方便本地开发，但不隔离本机 CPU；Celery 官方不支持 Windows，因此隔离 Worker 固定运行在远端 Linux 虚机，不把 Windows 本地 Worker 作为开发模式（[Celery FAQ](https://docs.celeryq.dev/en/latest/faq.html#does-celery-support-windows)）。
 
-正式部署时，在远端 Linux 虚机执行上面的 Compose 部署。Compose 会为 API 设置 `ALERT_NOTIFICATION_CELERY_ENABLED=1`，并由同一虚机上的独立 Relay、专用 Redis 和 Worker 消费 PostgreSQL outbox；无需在开发机运行或连接告警 Broker。
+正式部署时，在远端 Linux 虚机执行上面的 Compose 部署。Compose 会为 API 设置 `ALERT_NOTIFICATION_CELERY_ENABLED=1`，并由同一虚机上的共享 Redis（DB 1 `alert-broker` ACL）与 `alert-notify-worker` 消费 PostgreSQL outbox；无需在开发机运行或连接告警 Broker。
 
-若要在共享测试/预发布环境中让本地 FastAPI 停止消费 outbox，可将本地 API 配置为 `ALERT_NOTIFICATION_CELERY_ENABLED=1`，并通过已配置的受控网络连接与远端 Relay/Worker 相同的 PostgreSQL。远端 Relay 会负责发布和发送；告警 Redis 仍只在 Docker 内部网络开放，本地 API 不需要访问 Broker。需先保证远端数据库迁移版本与本地代码兼容。远端 Relay/Worker 停止时，通知留在 PostgreSQL outbox 等待恢复，不会回退到 API 内同步发送。恢复本地独立开发模式时，将开关设回 `0` 并重启 FastAPI。
+若要在共享测试/预发布环境中让本地 FastAPI 停止消费 outbox，可将本地 API 配置为 `ALERT_NOTIFICATION_CELERY_ENABLED=1`，并通过已配置的受控网络连接与远端 Worker 相同的 PostgreSQL。远端 `alert-notify-worker` 会负责发布和发送；Redis 仍只在 Docker 内部网络开放，本地 API 不需要访问 Broker。需先保证远端数据库迁移版本与本地代码兼容。远端 Worker 停止时，通知留在 PostgreSQL outbox 等待恢复，不会回退到 API 内同步发送。恢复本地独立开发模式时，将开关设回 `0` 并重启 FastAPI。
 
 ## S3 对象存储与 SeaweedFS
 
@@ -156,21 +150,22 @@ S3 可用空间取决于 Docker 数据目录所在文件系统的剩余空间。
 当前应用没有前端容量设置；需要限制总容量时，应在宿主机文件系统配置磁盘配额，
 或使用带 bucket quota 的外部 S3 服务。不要把单卷大小误认为 S3 总容量。
 
-## Guacamole RDP/VNC 网关
+## Guacamole RDP/VNC 网关（可选）
 
-图形远程访问由 Apache Guacamole Web 与 `guacd` 两个官方容器提供，不新增 Guacamole 数据库或 Redis。两个服务随标准 Docker 安装、更新和离线启动一并启动。被访问的 Windows/VNC 资产不需要安装 Nexora Agent，但需在目标端启用 RDP 或运行兼容 VNC Server。
+图形远程访问由 Apache Guacamole Web 与 `guacd` 两个官方容器提供，不新增 Guacamole 数据库或 Redis。两个服务位于可选的 `remote-desktop` Compose profile，**默认不启动**；需要浏览器内 RDP/VNC 接入时，在 `.env` 中设置 `REMOTE_DESKTOP_ENABLED=1` 并重新执行部署脚本即可一并拉起。被访问的 Windows/VNC 资产不需要安装 Nexora Agent，但需在目标端启用 RDP 或运行兼容 VNC Server。
 
-部署脚本会在首次安装或更新时检查独立的 128 位十六进制 JSON 密钥：已有 32 位十六进制值会保留，缺失或格式无效时会生成新值。升级现有部署时先备份 `.env`，再执行：
+启用后，部署脚本会检查独立的 128 位十六进制 JSON 密钥：已有 32 位十六进制值会保留，缺失或格式无效时会生成新值。在已有部署上开启或升级时，先备份 `.env`，再执行：
 
 ```bash
+# 在 .env 中设置 REMOTE_DESKTOP_ENABLED=1 后执行：
 bash scripts/deploy-docker.sh update --force
 ```
 
-直接使用 Compose 部署时，先将一次性生成的密钥保存到 `.env` 的 `GUACAMOLE_JSON_SECRET_KEY`，再启动服务：
+直接使用 Compose 部署时，先将一次性生成的密钥保存到 `.env` 的 `GUACAMOLE_JSON_SECRET_KEY`，再显式启用 `remote-desktop` profile：
 
 ```bash
 openssl rand -hex 16
-docker compose up -d netops nginx guacamole guacd
+docker compose --profile remote-desktop up -d netops nginx guacamole guacd
 ```
 
 Web 应用只能由 Nexora 后端经内部网络访问；`guacd:4822` 仅供 Guacamole Web 使用，不映射到宿主机。Nginx 只为现有后端图形 WebSocket 提供同源代理。只有 `guacd` 接入用于连接受管资产的出向网络；应在主机/目标防火墙中只放行来自 Nexora Docker 主机的必要目标网段与端口。Apache Guacamole 1.6.0 的 `guacd` 使用 UID/GID 1000，与 Nexora 镜像一致。Compose 会先启动 Nexora，由其预建并初始化共享录像卷的 UID 1000 目录，再启动 `guacd` 写入录像。
@@ -179,7 +174,7 @@ RDP 通常使用 TCP/3389；目标 Windows 需启用远程桌面、授予登录�
 
 会话录像暂存在 `nexora-remote-desktop-recordings` volume，经 Nexora 后端归档到当前 PAM 存储。需为录像磁盘预留容量并纳入部署机备份策略；临时停用网关前确认待归档录像已处理。Guacamole 图形审计提供会话录像，不具备 SSH 终端的逐命令危险操作过滤能力。标准 VNC 是否加密取决于所选 VNC Server 认证/传输模式，HTTPS 仅保护浏览器到平台这一段。
 
-如需临时停用网关，可执行 `docker compose stop guacamole guacd`；后续标准更新会再次启动它们。无需删除数据库卷；不要执行 `docker compose down -v`。
+如需停用网关，可将 `.env` 中 `REMOTE_DESKTOP_ENABLED` 设为 `0`（或移除该项）并执行 `docker compose stop guacamole guacd`。无需删除数据库卷；不要执行 `docker compose down -v`。
 
 Docker Compose 默认启用 Prometheus-compatible 的 VictoriaMetrics 查询路径，
 并把 `netops` 编译发布的采集目标、SNMP 认证和 vmagent 配置通过
@@ -324,7 +319,7 @@ REDIS_URL=redis://nexora@redis:6379/0
 bash scripts/deploy-docker.sh update --force
 ```
 
-sidecar 会关闭 Redis 默认用户，只开放 ACL 用户 `nexora`；其 key 范围限制为 IP 定位缓存 `nexora:*` 和现有 AI 限流键 `ai:ratelimit:*`，命令权限仅包含两个功能当前需要的缓存/计数操作。设置 `REDIS_PASSWORD` 后，sidecar 以密码哈希配置 ACL；同步把用户名和密码写入 `REDIS_URL`，并对密码中的特殊字符进行 URL 编码。独立部署时默认只绑定 `127.0.0.1`，需要跨主机访问时设置 `REDIS_BIND_ADDRESS=0.0.0.0`，并在 Redis 主机防火墙中只允许 Nexora 主机访问 6379。跨不可信网络使用 `rediss://` 和证书校验。
+sidecar 会关闭 Redis 默认用户，并按业务隔离 ACL 用户：`nexora` 仅限 DB 0 下的 IP 定位缓存 `nexora:*` 与 AI 限流键 `ai:ratelimit:*`；`alert-broker` 仅限 DB 1 下的告警通知队列。设置 `REDIS_PASSWORD` 与 `ALERT_NOTIFICATION_BROKER_PASSWORD` 后，sidecar 以密码哈希配置 ACL；同步把用户名和密码写入 `REDIS_URL`，并对密码中的特殊字符进行 URL 编码。独立部署时默认只绑定 `127.0.0.1`，需要跨主机访问时设置 `REDIS_BIND_ADDRESS=0.0.0.0`，并在 Redis 主机防火墙中只允许 Nexora 主机访问 6379。跨不可信网络使用 `rediss://` 和证书校验。
 
 定位缓存 TTL 从原始 `collected_at` 计算：路由/ARP 300 秒新鲜、1800 秒保留；MAC/完整结果 120 秒新鲜、900 秒保留；网段 900 秒新鲜、86400 秒保留；拓扑/LLDP 172800 秒（48 小时）新鲜、259200 秒（72 小时）物理保留；负向定位未命中 15 秒。LLDP 逻辑 freshness 与拓扑图默认证据有效期对齐；过了 48 小时的值即使仍被 Redis 保留，也不会作为新鲜拓扑读取。Redis 重启、淘汰或短时不可用都不会影响 PostgreSQL 事实；定位器会从 PostgreSQL 的完整设备快照重建 Redis 投影。
 
@@ -412,9 +407,10 @@ docker compose up -d --no-build --pull never --remove-orphans
 | 容器 | 镜像 / 来源 | 端口 |
 |------|-----------|------|
 | `db` | 本地 `docker/postgres/Dockerfile` 构建的 `nexora-postgres:latest`（pgvector + pg_trgm） | 内部 5432 |
-| `netops` | 本地 `Dockerfile` 构建 | 内部 8003 |
-| `nginx` | `nginx:1.27-alpine` | 对外 80 / 443 |
-| `guacamole` / `guacd` | `guacamole/guacamole:1.6.0` / `guacamole/guacd:1.6.0` | 内部 8080 / 4822 |
-| `redis`（可选） | `redis:7.4.2-alpine`，定义在 `docker-compose.yml` | 内部 6379 |
+| `netops` | 本地 `Dockerfile` 构建的 `nexora-netops:latest` | 内部 8003 |
+| `nginx` | 本地 `nginx/Dockerfile` 构建的 `nexora-nginx:latest` | 对外 80 / 443 |
+| `redis` | `redis:7.4.2-alpine`（DB 0 缓存 + DB 1 告警队列） | 内部 6379 |
+| `alert-notify-worker` | 与 `netops` 同镜像 | 内部任务消费 |
+| `guacamole` / `guacd`（可选） | `guacamole/guacamole:1.6.0` / `guacamole/guacd:1.6.0`（`remote-desktop` profile） | 内部 8080 / 4822 |
 
 > 生产环境的 HTTPS、密钥加固等见根目录 [DEPLOY.md](../../DEPLOY.md)。
