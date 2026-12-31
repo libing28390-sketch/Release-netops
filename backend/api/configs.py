@@ -824,7 +824,8 @@ def delete_snapshot(snap_id: str, user=require_role('Administrator')):
     with _db() as conn:
         scope_filter, scope_params = _snapshot_scope_filter(conn, user)
         sql = 'SELECT cs.* FROM config_snapshots cs WHERE cs.id = ?' + (f' AND ({scope_filter})' if scope_filter else '')
-        if not (row := conn.execute(sql, tuple([snap_id, *scope_params])).fetchone()):
+        row = conn.execute(sql, tuple([snap_id, *scope_params])).fetchone()
+        if not row:
             raise HTTPException(status_code=404, detail='Snapshot not found')
         try:
             delete_snapshot_object(row)
@@ -1074,19 +1075,23 @@ def _cleanup_expired_snapshots(*, policy_id: str = '', max_days: int | None = No
         conn.commit()
     if deleted:
         logger.info("[Retention Cleanup] Removed %d expired snapshots for policy=%s", deleted, policy_id or 'legacy-global')
-def reschedule_backup_policies():
-    for job in scheduler.get_jobs():
-        if job.id == 'daily_backup' or job.id.startswith('config_backup_policy:'):
-            scheduler.remove_job(job.id)
+def reschedule_backup_policies(*, restore_missing: bool = False) -> bool:
+    if not restore_missing:
+        for job in scheduler.get_jobs():
+            if job.id == 'daily_backup' or job.id.startswith('config_backup_policy:'):
+                scheduler.remove_job(job.id)
     allowed, reason, policy_rev = _automation_access_allowed(write=False)
     if not allowed:
         logger.warning("[Scheduler] Skipped registering config backup policies (reason=%s, policy_revision=%s)", reason, policy_rev)
-        return
+        return False
     with _db() as conn:
         policies = config_backup_policy_service.list_enabled_policies(conn)
+    complete = True
     for policy in policies:
         try:
             job_id = f"config_backup_policy:{policy['id']}"
+            if restore_missing and scheduler.get_job(job_id) is not None:
+                continue
             wrapped = synchronized_scheduler_job(
                 job_id,
                 expire_seconds=max(300, int(policy.get('timeout_seconds') or 60) * 10),
@@ -1102,7 +1107,9 @@ def reschedule_backup_policies():
                 coalesce=True,
             )
         except Exception:
+            complete = False
             logger.exception("[Scheduler] Could not register config backup policy %s", policy.get('id'))
+    return complete
 def reschedule_backup(cfg: dict):
     allowed, reason, policy_rev = _automation_access_allowed(write=False)
     if not allowed:
@@ -1158,7 +1165,13 @@ def _persist_backup_snapshots(device: dict, output: str, startup_output: str, me
         raise
     return snap_id, startup_snap_id, has_unsaved, unsaved_summary, storage_fields
 async def run_scheduled_backup(run_id: str | None = None, policy_id: str | None = None, author: str | None = None, device_ids: list[str] | None = None, trigger: str | None = None):
-    allowed_run, access_reason_run, policy_rev_run = _automation_access_allowed(write=False)
+    from core.api_security import RuntimeIntegrityError, ensure_protected_runtime_integrity
+    try:
+        await ensure_protected_runtime_integrity()
+    except RuntimeIntegrityError:
+        allowed_run, access_reason_run, policy_rev_run = False, "runtime_integrity_unavailable", 0
+    else:
+        allowed_run, access_reason_run, policy_rev_run = _automation_access_allowed(write=False)
     if not allowed_run:
         logger.warning("[Scheduled Backup] Paused policy=%s (reason=%s, policy_revision=%s)", policy_id or 'legacy-all', access_reason_run, policy_rev_run)
         if run_id:
@@ -1174,6 +1187,11 @@ async def run_scheduled_backup(run_id: str | None = None, policy_id: str | None 
         policy = config_backup_policy_service.get_policy(conn, policy_id) if policy_id else None
         if policy_id and not policy:
             return logger.error("[Scheduled Backup] Policy %s no longer exists", policy_id)
+        # Removing a cron job cannot cancel a callback already queued in APScheduler.
+        # Explicit "run now" requests still use the existing manual execution contract.
+        if policy and not run_id and not policy.get('enabled', True):
+            return {'status': 'paused', 'reason': 'policy_disabled', 'policy_revision': policy_rev_run,
+                    'success': 0, 'failed': 0, 'skipped': 0}
         if target_ids:
             ph = ','.join('?' for _ in target_ids)
             device_rows = conn.execute(f"SELECT d.id, d.asset_id, d.hostname, d.ip_address, d.platform, d.vendor, d.role, d.site, COALESCE(NULLIF(pa.site_id, ''), NULLIF(d.site_id, '')) AS site_id, d.tenant_id, d.status, d.connection_method, d.platform_profile_id, {_CANDIDATE_PROFILE_SQL}, d.config_backup_enabled, d.ssh_algorithm_profile, d.username, d.password, d.normal_username, d.normal_password, d.admin_username, d.admin_password, d.enable_password, d.credential_id, d.admin_credential_id, d.credential_source, d.vault_path, d.management_port FROM devices d LEFT JOIN physical_assets pa ON pa.id = d.asset_id LEFT JOIN platform_profiles bp ON bp.id = d.platform_profile_id WHERE d.status = 'online' AND d.id IN ({ph})", tuple(target_ids)).fetchall()

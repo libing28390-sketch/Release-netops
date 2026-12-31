@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from core.api_security import verify_protected_runtime_integrity
+from core.api_security import RuntimeIntegrityError, ensure_protected_runtime_integrity
 from core.context import request_id_var, resolve_request_id
 from core.license import enforce_license_for_request
 
@@ -40,6 +40,14 @@ def _get_request_id(request: Request) -> str:
     if ctx_rid and ctx_rid != "-":
         return resolve_request_id(ctx_rid, prefix="req")
     return resolve_request_id(None, prefix="req")
+
+
+def runtime_unavailable_response(request_id: str) -> JSONResponse:
+    return _error_response(
+        status_code=503, code="RUNTIME_INTEGRITY_FAILED",
+        message="Protected runtime integrity verification failed.",
+        request_id=request_id, headers={"Cache-Control": "no-store"},
+    )
 
 
 def _error_response(
@@ -269,7 +277,7 @@ def create_open_api_app(
         token = request_id_var.set(request_id)
         try:
             try:
-                verify_protected_runtime_integrity()
+                await ensure_protected_runtime_integrity()
                 raw_path = request.url.path or "/"
                 if raw_path == "/api/v1" or raw_path.startswith("/api/v1/"):
                     full_path = raw_path
@@ -293,6 +301,10 @@ def create_open_api_app(
                     request_id=request_id,
                     headers=dict(exc.headers) if exc.headers else None,
                 )
+                _record_audit_safe(request, response.status_code)
+                return response
+            except RuntimeIntegrityError:
+                response = runtime_unavailable_response(request_id)
                 _record_audit_safe(request, response.status_code)
                 return response
             except RuntimeError:
