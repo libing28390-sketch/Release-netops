@@ -17,6 +17,10 @@ import yaml
 RUNTIME_CONFIG_RELATIVE_PATH = Path("snmp_exporter") / "snmp.yml"
 _EXPORTER_UNSUPPORTED_METRIC_FIELDS = ("unit", "source_name")
 _LEGACY_LOOKUP_METADATA = { "ifName": ("1.3.6.1.2.1.31.1.1.1.1", "DisplayString"),  "ifDescr": ("1.3.6.1.2.1.2.2.1.2", "DisplayString"),}
+_BOOTSTRAP_PLACEHOLDER_AUTH = {
+    "version": 2,
+    "community": "__nexora_bootstrap_disabled__",
+}
 _BOOTSTRAP_PLACEHOLDER_MODULE = {
     "get": ["1.3.6.1.2.1.1.3.0"],
     "metrics": [
@@ -30,12 +34,17 @@ _BOOTSTRAP_PLACEHOLDER_MODULE = {
 }
 
 def _ensure_non_empty_modules(document: dict[str, Any]) -> int:
-    """snmp_exporter v0.31+ exits if modules is empty; inject a no-op placeholder."""
+    """snmp_exporter v0.31+ exits if auths or modules is empty; inject no-op placeholders."""
+    changed = 0
+    auths = document.get("auths")
+    if not (isinstance(auths, Mapping) and len(auths) > 0):
+        document["auths"] = {"bootstrap_disabled_v2": dict(_BOOTSTRAP_PLACEHOLDER_AUTH)}
+        changed += 1
     modules = document.get("modules")
-    if isinstance(modules, Mapping) and len(modules) > 0:
-        return 0
-    document["modules"] = {"_nexora_bootstrap": dict(_BOOTSTRAP_PLACEHOLDER_MODULE)}
-    return 1
+    if not (isinstance(modules, Mapping) and len(modules) > 0):
+        document["modules"] = {"_nexora_bootstrap": dict(_BOOTSTRAP_PLACEHOLDER_MODULE)}
+        changed += 1
+    return changed
 
 def _drop_unsupported_metric_metadata(document: Mapping[str, Any]) -> int:
     modules = document.get("modules")
