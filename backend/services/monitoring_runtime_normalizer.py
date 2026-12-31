@@ -17,6 +17,25 @@ import yaml
 RUNTIME_CONFIG_RELATIVE_PATH = Path("snmp_exporter") / "snmp.yml"
 _EXPORTER_UNSUPPORTED_METRIC_FIELDS = ("unit", "source_name")
 _LEGACY_LOOKUP_METADATA = { "ifName": ("1.3.6.1.2.1.31.1.1.1.1", "DisplayString"),  "ifDescr": ("1.3.6.1.2.1.2.2.1.2", "DisplayString"),}
+_BOOTSTRAP_PLACEHOLDER_MODULE = {
+    "get": ["1.3.6.1.2.1.1.3.0"],
+    "metrics": [
+        {
+            "name": "sysUpTime",
+            "oid": "1.3.6.1.2.1.1.3.0",
+            "type": "gauge",
+            "help": "Bootstrap placeholder module for snmp_exporter startup validation (never scraped).",
+        }
+    ],
+}
+
+def _ensure_non_empty_modules(document: dict[str, Any]) -> int:
+    """snmp_exporter v0.31+ exits if modules is empty; inject a no-op placeholder."""
+    modules = document.get("modules")
+    if isinstance(modules, Mapping) and len(modules) > 0:
+        return 0
+    document["modules"] = {"_nexora_bootstrap": dict(_BOOTSTRAP_PLACEHOLDER_MODULE)}
+    return 1
 
 def _drop_unsupported_metric_metadata(document: Mapping[str, Any]) -> int:
     modules = document.get("modules")
@@ -102,14 +121,16 @@ def normalize_snmp_runtime(root: str | Path) -> int:
         raise RuntimeError(f"cannot read SNMP runtime config ({type(exc).__name__})") from exc
     if not isinstance(document, Mapping):
         return 0
-    removed = _drop_unsupported_metric_metadata(document)
-    upgraded_lookups = _upgrade_legacy_lookups(document)
-    if not removed and not upgraded_lookups:
+    doc_dict = dict(document)
+    removed = _drop_unsupported_metric_metadata(doc_dict)
+    upgraded_lookups = _upgrade_legacy_lookups(doc_dict)
+    seeded_placeholder = _ensure_non_empty_modules(doc_dict)
+    if not removed and not upgraded_lookups and not seeded_placeholder:
         return 0
     temp_path = config_path.with_name(f".{config_path.name}.normalize-tmp")
     try:
         try:
-            temp_path.write_text( yaml.safe_dump(dict(document), allow_unicode=True, sort_keys=False),  encoding="utf-8",  newline="\n",)
+            temp_path.write_text( yaml.safe_dump(doc_dict, allow_unicode=True, sort_keys=False),  encoding="utf-8",  newline="\n",)
             os.replace(temp_path, config_path)
         except OSError as exc:
             raise RuntimeError(f"cannot write SNMP runtime config ({type(exc).__name__})") from exc

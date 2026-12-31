@@ -911,6 +911,19 @@ def compile_artifact(assignments: Iterable[Mapping[str, Any]], *, collector_id: 
         p for p in interface_profiles
         if (str(_row(p).get("tenant_id") or "").strip() or "tenant-default", str(_row(p).get("asset_id") or "").strip()) in ifname_keys
     ] if ifname_keys else []
+    snmp_yml_modules = exp_mods or {
+        "_nexora_bootstrap": {
+            "get": ["1.3.6.1.2.1.1.3.0"],
+            "metrics": [
+                {
+                    "name": "sysUpTime",
+                    "oid": "1.3.6.1.2.1.1.3.0",
+                    "type": "gauge",
+                    "help": "Bootstrap placeholder module for snmp_exporter startup validation (never scraped).",
+                }
+            ],
+        }
+    }
     files = {
         "vmagent/scrape.yml": _dump(render_vmagent_config(interface_profiles=scoped_profiles, collector_id=collector_id)),
         "vmagent/targets/snmp_targets.yml": _dump(snapshot),
@@ -918,7 +931,7 @@ def compile_artifact(assignments: Iterable[Mapping[str, Any]], *, collector_id: 
         "vmagent/targets/windows_targets.yml": _dump(win_t),
         "snmp_exporter/modules/modules.yml": _dump({"modules": exp_mods}),
         "snmp_exporter/auth/auth.yml": _dump(auth_payload),
-        "snmp_exporter/snmp.yml": _dump({"auths": auth_payload.get("auths") or {}, "modules": exp_mods}),
+        "snmp_exporter/snmp.yml": _dump({"auths": auth_payload.get("auths") or {}, "modules": snmp_yml_modules}),
         **{f"snmp_exporter/modules/{vk}.yml": _dump({"modules": {vk: cfg}}) for vk, cfg in exp_mods.items()},
     }
     files["checksums.sha256"] = "\n".join(f"{hashlib.sha256(c.encode('utf-8')).hexdigest()}  {n}" for n, c in sorted(files.items())) + "\n"
