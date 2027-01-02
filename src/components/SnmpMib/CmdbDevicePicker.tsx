@@ -72,6 +72,7 @@ const CmdbDevicePicker: React.FC<CmdbDevicePickerProps> = ({open, onClose, langu
   useEffect(() => { if (!open) return; setQuery(initialQuery); setError(''); }, [open, initialQuery]);
   useEffect(() => {
     if (!open) return;
+    const requestId = ++requestSequence.current;
     const cleanQuery = query.trim();
     if (!cleanQuery) {
       setRows([]);
@@ -81,17 +82,18 @@ const CmdbDevicePicker: React.FC<CmdbDevicePickerProps> = ({open, onClose, langu
       return;
     }
     const controller = new AbortController();
-    const requestId = ++requestSequence.current;
+    setRows([]);
+    setHasMore(false);
+    setError('');
+    setLoading(true);
     const timer = window.setTimeout(async () => {
-      setLoading(true);
-      setError('');
       const params = new URLSearchParams({ q: cleanQuery, limit: '100' });
       try {
         const response = await apiRequest<NetworkDeviceSearchResponse>(
           `/api/monitoring/network-device-search?${params.toString()}`,
           { signal: controller.signal },
         );
-        if (requestId !== requestSequence.current) return;
+        if (controller.signal.aborted || requestId !== requestSequence.current) return;
         const items = Array.isArray(response.items) ? response.items : [];
         setRows(items.map(normalizeCandidate).filter((item): item is CmdbDeviceCandidate => Boolean(item)));
         setHasMore(Boolean(response.has_more));

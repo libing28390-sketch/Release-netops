@@ -148,9 +148,15 @@ describe('App shared lookup refresh', () => {
     expect(fetchSharedLookups).toHaveBeenNthCalledWith(3, 'configuration');
     rerender({ ...initialProps, pathname: '/overview', activeTab: 'overview' });
     expect(fetchHotData).toHaveBeenCalledTimes(1);
+    const beforeTelemetry = fetchDevicesData.mock.calls.length;
+    rerender({ ...initialProps, pathname: '/monitor/telemetry', activeTab: 'monitoring' });
+    expect(fetchDevicesData).toHaveBeenCalledTimes(beforeTelemetry);
+    expect(fetchSharedLookups).toHaveBeenLastCalledWith('none');
+    rerender({ ...initialProps, pathname: '/config/templates', activeTab: 'config', configPage: 'templates' });
+    expect(fetchDevicesData).toHaveBeenCalledTimes(beforeTelemetry + 1);
     unmount();
     await act(async () => { await vi.advanceTimersByTimeAsync(240_000); });
-    expect(fetchSharedLookups).toHaveBeenCalledTimes(4);
+    expect(fetchSharedLookups).toHaveBeenCalledTimes(6);
   });
 });
 

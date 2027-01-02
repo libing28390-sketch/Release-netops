@@ -11,7 +11,7 @@ import type {
   MonitoringPlaybookRecommendationsResponse,
 } from '../types';
 
-interface UseMonitoringProps { isAuthenticated: boolean; activeTab: string; language: string; pollOutbound?: boolean; healthHistoryRange?: number;}
+interface UseMonitoringProps { isAuthenticated: boolean; activeTab: string; language: string; pollOutbound?: boolean; healthHistoryRange?: number; pageManaged?: boolean; pollHost?: boolean; autoRefresh?: boolean; }
 
 const isAbortError = (error: unknown): boolean => Boolean(error && typeof error === 'object' && (error as { name?: string }).name === 'AbortError');
 
@@ -51,11 +51,25 @@ function useVisibilityPoll(
   intervalMs: number,
   run: (signal: AbortSignal, initial: boolean) => void | Promise<unknown>,
   deps: readonly unknown[],
+  maxPendingMs = 0,
 ) {
   useEffect(() => {
     if (!enabled) return;
     let controller: AbortController | null = null;
-    const tick = (initial: boolean) => { controller?.abort(); controller = new AbortController(); void run(controller.signal, initial); };
+    let pendingUntil = 0;
+    const tick = (initial: boolean) => {
+      if (Date.now() < pendingUntil) return;
+      controller?.abort();
+      const current = new AbortController();
+      controller = current;
+      const request = run(current.signal, initial);
+      if (maxPendingMs && request) {
+        pendingUntil = Date.now() + maxPendingMs;
+        void request.finally(() => {
+          if (controller === current) pendingUntil = 0;
+        });
+      }
+    };
     tick(true);
     if (!visible || (typeof document !== 'undefined' && document.hidden)) {
       return () => { controller?.abort(); };
@@ -63,10 +77,13 @@ function useVisibilityPoll(
     const timer = window.setInterval(() => { if (typeof document !== 'undefined' && document.hidden) return; tick(false); }, intervalMs);
     return () => { window.clearInterval(timer); controller?.abort(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, visible, intervalMs, ...deps]);
+  }, [enabled, visible, intervalMs, maxPendingMs, ...deps]);
 }
 
-export const useMonitoring = ({isAuthenticated, activeTab, language, pollOutbound = true, healthHistoryRange = 24,}: UseMonitoringProps) => {
+export const useMonitoring = ({isAuthenticated, activeTab, language, pollOutbound = true, healthHistoryRange = 24, pageManaged = false, pollHost = true, autoRefresh = true}: UseMonitoringProps) => {
+  const pageActive = isAuthenticated && activeTab === 'monitoring' && !pageManaged;
+  const refreshEnabled = useRef(autoRefresh);
+  useEffect(() => { refreshEnabled.current = autoRefresh; }, [autoRefresh]);
   const store = useMonitoringStore();
   const {
     monitorSearch,
@@ -117,7 +134,7 @@ export const useMonitoring = ({isAuthenticated, activeTab, language, pollOutboun
     try {
       const payload = await apiRequest<Record<string, unknown>>(
         `/api/monitoring/overview${forceRefresh ? '?force_refresh=1' : ''}`,
-        { signal },
+        { signal, priority: forceRefresh ? 'high' : 'auto' },
       );
       if (requestSequence !== overviewRequestSequenceRef.current || reqEpoch !== monitorRequestEpochRef.current) return;
       setMonitorOverview(payload);
@@ -155,11 +172,13 @@ export const useMonitoring = ({isAuthenticated, activeTab, language, pollOutboun
   }, [setHostResources]);
   const fetchMonitoringHealthHistory = useCallback(async (rangeHours = 24, signal?: AbortSignal) => {
     const payload = await monFetchNullable<DeviceHealthHistoryResponse>(`/api/device-health/history?range_hours=${rangeHours}`, signal);
-    if (payload) setMonitorHealthHistory(payload);
+    if (payload && !signal?.aborted) setMonitorHealthHistory(payload);
     return payload;
   }, [setMonitorHealthHistory]);
   const fetchMonitoringCollectionStatus = useCallback(
-    (signal?: AbortSignal) => monFetch<{ items: any[]; summary?: Record<string, unknown> }>('/api/monitoring/collection-status', { signal }, 'Unable to load collection status'),
+    (signal?: AbortSignal, anomalyLimit?: number) => monFetch<{ items: any[]; summary?: Record<string, unknown> }>(
+      '/api/monitoring/collection-status' + (anomalyLimit ? '?anomaly_limit=' + anomalyLimit : ''),
+      { signal }, 'Unable to load collection status'),
     [],
   );
   const fetchMonitoringHealthDevices = useCallback(async (filters: {
@@ -262,14 +281,14 @@ export const useMonitoring = ({isAuthenticated, activeTab, language, pollOutboun
       device_id: state.monitorSelectedDevice?.id,
     });
     const data = await monFetchNullable<{ items?: any[]; total?: number }>(`/api/monitoring/alerts${qs}`, signal);
-    if (!data || reqEpoch !== monitorRequestEpochRef.current) return;
+    if (signal?.aborted || !data || reqEpoch !== monitorRequestEpochRef.current) return;
     setMonitorAlerts(Array.isArray(data.items) ? data.items : []);
     setMonitorAlertTotal(typeof data.total === 'number' ? data.total : 0);
   }, [setMonitorAlerts, setMonitorAlertTotal]);
   const fetchMonitoringIncidents = useCallback(async (signal?: AbortSignal) => {
     const reqEpoch = monitorRequestEpochRef.current;
     const data = await monFetchNullable<MonitoringIncidentListResponse>('/api/monitoring/incidents?status=active&page=1&page_size=8', signal);
-    if (!data || reqEpoch !== monitorRequestEpochRef.current) return;
+    if (signal?.aborted || !data || reqEpoch !== monitorRequestEpochRef.current) return;
     setMonitorIncidents(Array.isArray(data.items) ? data.items : []);
     setMonitorIncidentTotal(typeof data.total === 'number' ? data.total : 0);
   }, [setMonitorIncidentTotal, setMonitorIncidents]);
@@ -348,19 +367,20 @@ export const useMonitoring = ({isAuthenticated, activeTab, language, pollOutboun
     return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
   }, [setMonitorPageVisible]);
   // Visibility-aware polling loops (paused automatically when document.hidden === true)
-  useVisibilityPoll(isAuthenticated, monitorPageVisible, 30000, (s) => fetchHostResources(s), [fetchHostResources]);
+  useVisibilityPoll(isAuthenticated && pollHost, monitorPageVisible, 30000, (s) => fetchHostResources(s), [fetchHostResources]);
   useVisibilityPoll(
-    isAuthenticated && ['monitoring', 'health'].includes(activeTab),
+    pageActive || (isAuthenticated && activeTab === 'health'),
     monitorPageVisible,
     5000,
-    (s, initial) => fetchMonitoringOverview(initial, s),
+    (s, initial) => { if (initial || refreshEnabled.current) return fetchMonitoringOverview(initial, s); },
     [activeTab, fetchMonitoringOverview],
+    30000,
   );
   useVisibilityPoll(
-    isAuthenticated && activeTab === 'monitoring',
+    pageActive,
     monitorPageVisible,
     30000,
-    (s) => fetchMonitoringHealthHistory(healthHistoryRange, s),
+    (s, initial) => { if (initial || refreshEnabled.current) return fetchMonitoringHealthHistory(healthHistoryRange, s); },
     [activeTab, fetchMonitoringHealthHistory, healthHistoryRange],
   );
   useVisibilityPoll(
@@ -370,12 +390,12 @@ export const useMonitoring = ({isAuthenticated, activeTab, language, pollOutboun
     (s) => fetchOutboundHealth(s, useMonitoringStore.getState().outboundHistoryHours),
     [activeTab, fetchOutboundHealth, outboundHistoryHours, pollOutbound],
   );
-  useVisibilityPoll( isAuthenticated && activeTab === 'monitoring', monitorPageVisible, 10000, (s) => fetchMonitoringAlerts(s), [activeTab, fetchMonitoringAlerts],);
-  useVisibilityPoll( isAuthenticated && activeTab === 'monitoring', monitorPageVisible, 10000, (s) => fetchMonitoringIncidents(s), [activeTab, fetchMonitoringIncidents],);
+  useVisibilityPoll(pageActive, monitorPageVisible, 10000, (s, initial) => { if (initial || refreshEnabled.current) return fetchMonitoringAlerts(s); }, [activeTab, fetchMonitoringAlerts]);
+  useVisibilityPoll(pageActive, monitorPageVisible, 10000, (s, initial) => { if (initial || refreshEnabled.current) return fetchMonitoringIncidents(s); }, [activeTab, fetchMonitoringIncidents]);
   useEffect(() => { setMonitorAlertsPage(1); }, [monitorAlertsSeverity, monitorAlertsPhase, monitorSelectedDevice?.id, setMonitorAlertsPage]);
   // Debounced device search
   useEffect(() => {
-    if (!isAuthenticated || activeTab !== 'monitoring') return;
+    if (!pageActive) return;
     const q = monitorSearch.trim();
     if (!q) {
       setMonitorSearchResults([]);
@@ -397,53 +417,57 @@ export const useMonitoring = ({isAuthenticated, activeTab, language, pollOutboun
       }
     }, 350);
     return () => { cancelled = true; window.clearTimeout(timer); searchController?.abort(); };
-  }, [isAuthenticated, activeTab, monitorSearch, setMonitorSearchResults, setMonitorSearching]);
+  }, [pageActive, monitorSearch, setMonitorSearchResults, setMonitorSearching]);
+  const lastDetailDevice = useRef<string | null>(null);
   // Realtime + trend polling for selected device
   useEffect(() => {
-    if (!isAuthenticated || activeTab !== 'monitoring' || !monitorSelectedDevice?.id) {
+    if (pageManaged) return;
+    if (!pageActive || !monitorSelectedDevice?.id) {
+      lastDetailDevice.current = null;
+      setMonitorLoading(false);
       setMonitorRealtime(null);
       setMonitorTrend(null);
       return;
     }
-    let cancelled = false;
-    let realtimeController: AbortController | null = null;
-    let trendController: AbortController | null = null;
-    const loadRealtime = () => {
-      realtimeController?.abort();
-      realtimeController = new AbortController();
-      return fetchMonitoringRealtime(monitorSelectedDevice.id, realtimeController.signal);
-    };
-    const loadTrend = () => {
-      trendController?.abort();
-      trendController = new AbortController();
-      return fetchMonitoringTrend(monitorSelectedDevice.id, monitorTrendInterface, monitorTrendResolution, monitorTrendRange, trendController.signal);
-    };
-    const load = async () => {
-      setMonitorLoading(true);
-      try {
-        const [rt, tr] = await Promise.all([loadRealtime(), loadTrend()]);
-        if (!cancelled) { setMonitorRealtime(rt); setMonitorTrend(tr); }
-      } catch (error) {
-        if (!isAbortError(error) && !cancelled) { setMonitorRealtime(null); setMonitorTrend(null); }
-      } finally {
-        if (!cancelled) setMonitorLoading(false);
-      }
-    };
-    void load();
-    if (!monitorPageVisible || (typeof document !== 'undefined' && document.hidden)) {
-      return () => { cancelled = true; realtimeController?.abort(); trendController?.abort(); };
+    const id = monitorSelectedDevice.id;
+    if (lastDetailDevice.current !== id) {
+      lastDetailDevice.current = id;
+      setMonitorRealtime(null);
+      setMonitorTrend(null);
     }
-    const realtimeTimer = window.setInterval(async () => {
-      if (typeof document !== 'undefined' && document.hidden) return;
-      try { const rt = await loadRealtime(); if (!cancelled) setMonitorRealtime(rt); } catch (error) { if (!isAbortError(error)) return; }
-    }, 5000);
-    const trendTimer = window.setInterval(async () => {
-      if (typeof document !== 'undefined' && document.hidden) return;
-      try { const tr = await loadTrend(); if (!cancelled) setMonitorTrend(tr); } catch (error) { if (!isAbortError(error)) return; }
-    }, 60000);
-    return () => { cancelled = true; window.clearInterval(realtimeTimer); window.clearInterval(trendTimer); realtimeController?.abort(); trendController?.abort(); };
+    const controller = new AbortController();
+    const { signal } = controller;
+    const load = <T,>(read: () => Promise<T>, apply: (value: T | null) => void) => {
+      let pending = false;
+      return async (initial: boolean) => {
+        if (pending || signal.aborted || (!initial && (!refreshEnabled.current || document.hidden))) return;
+        pending = true;
+        try {
+          const value = await read();
+          if (!signal.aborted) apply(value);
+        } catch (error) {
+          if (initial && !signal.aborted && !isAbortError(error)) apply(null);
+        } finally {
+          pending = false;
+        }
+      };
+    };
+    const realtime = load(() => fetchMonitoringRealtime(id, signal), setMonitorRealtime);
+    const trend = load(() => fetchMonitoringTrend(id, monitorTrendInterface, monitorTrendResolution, monitorTrendRange, signal), setMonitorTrend);
+    setMonitorLoading(true);
+    void Promise.all([realtime(true), trend(true)]).finally(() => {
+      if (!signal.aborted) setMonitorLoading(false);
+    });
+    if (!monitorPageVisible || document.hidden) return () => controller.abort();
+    const realtimeTimer = window.setInterval(() => void realtime(false), 5000);
+    const trendTimer = window.setInterval(() => void trend(false), 60000);
+    return () => {
+      controller.abort();
+      window.clearInterval(realtimeTimer);
+      window.clearInterval(trendTimer);
+    };
   }, [
-    isAuthenticated, activeTab, monitorSelectedDevice?.id,
+    pageManaged, pageActive, monitorSelectedDevice?.id,
     monitorTrendInterface, monitorTrendResolution,
     monitorTrendRange.start_time, monitorTrendRange.end_time,
     fetchMonitoringRealtime, fetchMonitoringTrend, monitorPageVisible,

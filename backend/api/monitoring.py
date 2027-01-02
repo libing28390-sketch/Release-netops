@@ -1,3 +1,4 @@
+from concurrent.futures import Future
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal, Optional
@@ -10,8 +11,8 @@ from core.rbac import enforce_resource_scope, require_role, resource_action_allo
 from core.tenant_policy import tenant_scope_for_user
 from database import get_db_connection, fetch_interface_data, fetch_interface_data_for_devices
 from services.audit_service import log_audit_event
-from services.device_health_service import annotate_devices_with_health, build_health_overview, load_devices_for_health
-from services.collection_status_service import collection_status_summary, list_collection_status
+from services.device_health_service import annotate_devices_with_health, summarize_monitoring_devices, load_devices_for_health
+from services.collection_status_service import collection_status_summary, list_collection_status, overview_collection_rows
 from services.collection_diagnostics_service import diagnose_device_collection
 from services.snmp_hardware_status_service import current_hardware_component_statuses, summarize_hardware_component_statuses as _summarize_hardware_component_statuses
 from services.snmp_counter_service import serialize_counter_value
@@ -163,13 +164,23 @@ class MonitoringIncidentPlaybookExecuteRequest(BaseModel):
     variables: dict[str, Any] = Field(default_factory=dict)
 
 @router.get('/monitoring/collection-status')
-def monitoring_collection_status(device_id: Optional[str] = Query(default=None), site_id: Optional[str] = Query(default=None), collector: Optional[str] = Query(default=None), user=require_role('Viewer')):
+def monitoring_collection_status(device_id: Optional[str] = Query(default=None), site_id: Optional[str] = Query(default=None), collector: Optional[str] = Query(default=None), user=require_role('Viewer'), anomaly_limit: int | None = None):
+    if anomaly_limit is not None and not 1 <= anomaly_limit <= 100:
+        raise HTTPException(status_code=422, detail='anomaly_limit must be between 1 and 100')
     with _db() as conn:
         scope = _monitoring_scope(conn, user)
         if device_id:
             _assert_monitoring_device_visible(conn, device_id, user)
     skw = dict(tenant_id=scope.tenant_id, site_ids=scope.site_ids, device_group_ids=scope.device_group_ids)
-    return {'items': list_collection_status(device_id=device_id, site_id=site_id, collector=collector, **skw), 'summary': collection_status_summary(site_id=site_id, **skw)}
+    if anomaly_limit is not None:
+        key = ('anomalies', scope.cache_key, device_id, site_id, collector, anomaly_limit)
+        items = _shared_read(key, lambda: list_collection_status(
+            device_id=device_id, site_id=site_id, collector=collector, anomaly_limit=anomaly_limit, **skw))
+        return {'items': items}
+    items = list_collection_status(device_id=device_id, site_id=site_id, collector=collector, **skw)
+    # The legacy summary covers the whole visible site even when the list is filtered.
+    summary_items = None if device_id or collector else items
+    return {'items': items, 'summary': collection_status_summary(site_id=site_id, items=summary_items, **skw)}
 
 @router.get('/monitoring/device/{device_id}/collection-status')
 def monitoring_device_collection_status(device_id: str, user=require_role('Viewer')):
@@ -258,6 +269,40 @@ def search_online_devices(q: str = Query(default='', min_length=0), limit: int =
         ).fetchall()
         return {'items': [dict(r) for r in rows], 'query': qv}
 
+_read_lock = threading.Lock()
+_pending_reads: dict[tuple, Future] = {}
+
+
+def _shared_read(key, read):
+    """Coalesce only overlapping reads. Every caller has already resolved its own scope."""
+    with _read_lock:
+        future = _pending_reads.get(key)
+        owner = future is None
+        if owner:
+            future = _pending_reads[key] = Future()
+    if not owner:
+        return future.result()
+    try:
+        result = read()
+    except BaseException as exc:
+        future.set_exception(exc)
+        raise
+    else:
+        future.set_result(result)
+        return result
+    finally:
+        with _read_lock:
+            del _pending_reads[key]
+
+
+def _network_device_search_clause(query: str) -> tuple[str, tuple[str, str]]:
+    # Preserve LIKE semantics when the caller supplies wildcards or an escape.
+    if any(c in query for c in ("%", "_", "\\")):
+        pattern = f"%{query}%"
+        return "(LOWER(COALESCE(d.hostname, '')) LIKE LOWER(?) OR LOWER(COALESCE(d.ip_address, '')) LIKE LOWER(?))", (pattern, pattern)
+    return "(STRPOS(LOWER(d.hostname), LOWER(?)) > 0 OR STRPOS(LOWER(d.ip_address), LOWER(?)) > 0)", (query, query)
+
+
 @router.get('/monitoring/network-devices')
 def list_monitoring_network_devices(
     q: str = Query(default='', min_length=0, max_length=120), site_id: str = Query(default='all', min_length=0, max_length=120),
@@ -265,35 +310,93 @@ def list_monitoring_network_devices(
     page_size: int = Query(default=30, ge=10, le=100), user=require_role('Viewer'),
 ):
     qv, sfilt = (q or '').strip(), '' if (site_id or '').strip().lower() in {'', 'all'} else (site_id or '').strip()
+    with _db() as conn:
+        scope = _monitoring_scope(conn, user)
+    key = ('devices', scope.cache_key, qv, sfilt, status, page, page_size)
+    return _shared_read(key, lambda: _network_page(scope, qv, sfilt, status, page, page_size))
+
+
+def _network_page(scope, qv, sfilt, status, page, page_size):
     sid_expr = "COALESCE(NULLIF(d.site_id, ''), NULLIF(d.site, ''), '')"
     sname_expr = f"COALESCE(NULLIF(s.site_name, ''), CASE WHEN SUBSTR(COALESCE(d.site, ''), 1, 5) = 'site-' THEN '' ELSE COALESCE(d.site, '') END, {sid_expr}, '')"
-    sc, sp = _monitoring_tenant_scope(user, device_alias='d')
-    wparts, wparams = [_NETWORK_DEVICE_PREDICATE, *([sc.removeprefix(' AND ').strip()] if sc else [])], list(sp)
-    if qv:
-        wparts.append("(LOWER(COALESCE(d.hostname, '')) LIKE LOWER(?) OR LOWER(COALESCE(d.ip_address, '')) LIKE LOWER(?))"); wparams.extend([f"%{qv}%"] * 2)
-    if sfilt:
-        wparts.append(f"{sid_expr} = ?"); wparams.append(sfilt)
-    base_where = ' AND '.join(wparts)
-    st_where = wparts + (["LOWER(COALESCE(d.status, '')) = 'online'"] if status == 'online' else ["LOWER(COALESCE(d.status, '')) <> 'online'"] if status == 'offline' else [])
-    from_sql = "FROM devices d LEFT JOIN physical_assets pa ON pa.id = d.asset_id LEFT JOIN sites s ON s.id = d.site_id"
     with _db() as conn:
-        srow = conn.execute(f"SELECT SUM(CASE WHEN LOWER(COALESCE(d.status, '')) = 'online' THEN 1 ELSE 0 END) AS online_count, SUM(CASE WHEN LOWER(COALESCE(d.status, '')) <> 'online' THEN 1 ELSE 0 END) AS offline_count {from_sql} WHERE {base_where}", tuple(wparams)).fetchone()
-        on_c, off_c = int((srow['online_count'] if srow else 0) or 0), int((srow['offline_count'] if srow else 0) or 0)
-        total = on_c if status == 'online' else (off_c if status == 'offline' else on_c + off_c)
-        site_rows = conn.execute(f"SELECT {sid_expr} AS id, {sname_expr} AS name, COUNT(*) AS device_count {from_sql} WHERE {base_where} GROUP BY {sid_expr}, {sname_expr} HAVING {sid_expr} <> '' ORDER BY LOWER({sname_expr}) ASC", tuple(wparams)).fetchall()
-        rows = conn.execute(f"SELECT d.id, d.hostname, d.ip_address, d.platform, d.status, d.compliance, d.role, d.device_category, d.model, d.version, d.sys_name, {sid_expr} AS site_id, {sname_expr} AS site {from_sql} WHERE {' AND '.join(st_where)} ORDER BY LOWER(COALESCE(d.hostname, '')) ASC, d.id ASC LIMIT ? OFFSET ?", (*wparams, page_size, (page - 1) * page_size)).fetchall()
-        return {'items': [dict(r) for r in rows], 'total': total, 'page': page, 'page_size': page_size, 'pages': (total + page_size - 1) // page_size if total else 0, 'query': qv, 'site_id': sfilt or 'all', 'status': status, 'site_options': [dict(r) for r in site_rows], 'status_counts': {'online': on_c, 'offline': off_c}}
+        pred, sp = _monitoring_scope_predicate(scope, device_alias='d')
+        filters, args = [_NETWORK_DEVICE_PREDICATE], list(sp)
+        if pred:
+            filters.append(f"({pred})")
+        if qv:
+            condition, values = _network_device_search_clause(qv)
+            filters.append(condition)
+            args.extend(values)
+        if sfilt:
+            filters.append(f"{sid_expr} = ?")
+            args.append(sfilt)
+        # Apply scope, search and device classification just once. Status only
+        # restricts the page, not the counts in the site and status pickers.
+        state_filter = {"online": "WHERE online", "offline": "WHERE NOT online", "all": ""}[status]
+        result = conn.execute(f"""
+            WITH eligible AS MATERIALIZED (
+                SELECT d.id, LOWER(COALESCE(d.hostname, '')) AS sort_name,
+                       LOWER(COALESCE(d.status, '')) = 'online' AS online,
+                       {sid_expr} AS site_id, {sname_expr} AS site
+                FROM devices d
+                LEFT JOIN physical_assets pa ON pa.id = d.asset_id
+                LEFT JOIN sites s ON s.id = d.site_id
+                WHERE {' AND '.join(filters)}
+            ), by_site AS (
+                SELECT site_id AS id, site AS name, COUNT(*) AS device_count,
+                       COUNT(*) FILTER (WHERE online) AS online_count
+                FROM eligible GROUP BY site_id, site
+            ), selected AS (
+                SELECT id, site_id, site, sort_name FROM eligible {state_filter}
+                ORDER BY sort_name, id LIMIT ? OFFSET ?
+            )
+            SELECT * FROM (
+                SELECT device_count, online_count, id, name, NULL AS item,
+                       LOWER(name) AS position_key, NULL AS position_id
+                FROM by_site
+                UNION ALL
+                SELECT NULL, NULL, NULL, NULL, row_to_json(details), p.sort_name, p.id
+                FROM selected p JOIN devices d ON d.id = p.id
+                CROSS JOIN LATERAL (
+                    SELECT d.id, d.hostname, d.ip_address, d.platform, d.status, d.compliance,
+                           d.role, d.device_category, d.model, d.version, d.sys_name, p.site_id, p.site
+                ) details
+            ) grouped ORDER BY position_key, position_id
+        """, (*args, page_size, (page - 1) * page_size)).fetchall()
+        items, sites = [], []
+        online = offline = 0
+        for row in result:
+            if row["item"] is not None:
+                item = row["item"]
+                items.append(json.loads(item) if isinstance(item, str) else item)
+                continue
+            online += row["online_count"]
+            offline += row["device_count"] - row["online_count"]
+            if row["id"]:
+                sites.append({key: row[key] for key in ("id", "name", "device_count")})
+        total = {"online": online, "offline": offline, "all": online + offline}[status]
+        return {'items': items, 'total': total, 'page': page, 'page_size': page_size, 'pages': (total + page_size - 1) // page_size if total else 0, 'query': qv, 'site_id': sfilt or 'all', 'status': status, 'site_options': sites, 'status_counts': {'online': online, 'offline': offline}}
+
 
 @router.get('/monitoring/network-device-search')
 def search_monitoring_network_devices(q: str = Query(..., min_length=1, max_length=120), limit: int = Query(default=100, ge=10, le=200), user=require_role('Viewer')):
     qv = (q or '').strip()
     if not qv:
         return {'items': [], 'query': qv, 'has_more': False}
-    sc, sp = _monitoring_tenant_scope(user, device_alias='d')
-    where = [_NETWORK_DEVICE_PREDICATE, *([sc.removeprefix(' AND ').strip()] if sc else []), "(LOWER(COALESCE(d.hostname, '')) LIKE LOWER(?) OR LOWER(COALESCE(d.ip_address, '')) LIKE LOWER(?))"]
     slim = max(10, min(200, int(limit)))
     with _db() as conn:
-        rows = conn.execute(f"SELECT d.id, d.hostname, d.ip_address, d.platform, d.status, d.model, d.version FROM devices d LEFT JOIN physical_assets pa ON pa.id = d.asset_id WHERE {' AND '.join(where)} ORDER BY CASE WHEN LOWER(COALESCE(d.status, '')) = 'online' THEN 0 ELSE 1 END, LOWER(COALESCE(d.hostname, '')), d.id LIMIT ?", (*sp, f"%{qv}%", f"%{qv}%", slim + 1)).fetchall()
+        scope = _monitoring_scope(conn, user)
+    key = ('picker', scope.cache_key, qv, slim)
+    return _shared_read(key, lambda: _network_picker(scope, qv, slim))
+
+
+def _network_picker(scope, qv, slim):
+    with _db() as conn:
+        pred, sp = _monitoring_scope_predicate(scope, device_alias='d')
+        sc = f" AND ({pred})" if pred else ''
+        condition, values = _network_device_search_clause(qv)
+        rows = conn.execute(f"SELECT d.id, d.hostname, d.ip_address, d.platform, d.status, d.model, d.version FROM devices d LEFT JOIN physical_assets pa ON pa.id = d.asset_id WHERE {_NETWORK_DEVICE_PREDICATE}{sc} AND {condition} ORDER BY CASE WHEN LOWER(COALESCE(d.status, '')) = 'online' THEN 0 ELSE 1 END, LOWER(COALESCE(d.hostname, '')), d.id LIMIT ?", (*sp, *values, slim + 1)).fetchall()
         return {'items': [dict(r) for r in rows[:slim]], 'query': qv, 'limit': slim, 'has_more': len(rows) > slim}
 
 @router.get('/monitoring/overview')
@@ -317,11 +420,11 @@ def monitoring_overview(force_refresh: bool = Query(default=False), user=require
             win_min = 60
             dscope, tparams = _monitoring_scope_predicate(mscope, device_alias='d')
             tclause = f" AND ({dscope})" if dscope else ''
-            total_devs = int(conn.execute("SELECT COUNT(*) AS total_devices FROM devices d WHERE 1 = 1" + tclause, tparams).fetchone()['total_devices'] or 0)
-            dev_cols = f"d.id, d.hostname, d.ip_address, d.platform, d.status, d.compliance, d.role, {_SITE_DISPLAY_EXPR} AS site, d.cpu_usage, d.memory_usage, d.temp, d.fan_status, d.psu_status"
+            dev_cols = f"d.id, d.hostname, d.ip_address, d.platform, d.status, d.compliance, d.role, {_SITE_DISPLAY_EXPR} AS site, d.cpu_usage, d.memory_usage, d.temp, d.fan_status, d.psu_status, EXISTS (SELECT 1 FROM interfaces i WHERE i.device_id = d.id) AS has_interfaces"
             online_devs = [dict(r) for r in conn.execute(f"SELECT {dev_cols}, 'network_device' AS device_category FROM devices d LEFT JOIN sites s ON s.id = d.site_id WHERE d.status = 'online'{tclause}", tparams).fetchall()]
             all_devs = online_devs + [dict(r) for r in conn.execute(f"SELECT {dev_cols}, d.device_category FROM devices d LEFT JOIN sites s ON s.id = d.site_id WHERE (d.status IS NULL OR d.status != 'online'){tclause} ORDER BY d.hostname ASC", tparams).fetchall()]
-            if_by_dev = fetch_interface_data_for_devices(conn, [d['id'] for d in all_devs])
+            total_devs = len(all_devs)
+            if_by_dev = fetch_interface_data_for_devices(conn, [d['id'] for d in all_devs if d['has_interfaces']], chunk_size=1000)
             for d in all_devs: d['interface_data'] = if_by_dev.get(str(d['id']), [])
             up_cnt = down_cnt = high_util = seq = 0
             heap: list[Any] = []
@@ -343,9 +446,11 @@ def monitoring_overview(force_refresh: bool = Query(default=False), user=require
                 sev_cnts[sev if sev in {'critical', 'major'} else 'warning'] += int(r['count'] or 0)
             alerts_24h = conn.execute("SELECT COUNT(*) AS c FROM alert_events a LEFT JOIN devices d ON d.id = a.device_id WHERE a.created_at >= ?" + tclause, ((now_utc - timedelta(hours=24)).isoformat(), *tparams)).fetchone()['c']
             recent_alerts = conn.execute(f"SELECT a.id, a.severity, a.title, a.message, a.device_id, a.interface_name, a.created_at, d.hostname, d.ip_address, d.platform, d.role, {_SITE_DISPLAY_EXPR} AS site FROM alert_events a LEFT JOIN devices d ON d.id = a.device_id LEFT JOIN sites s ON s.id = d.site_id WHERE a.resolved_at IS NULL AND COALESCE(a.workflow_status, 'open') != 'suppressed'{tclause} ORDER BY a.created_at DESC LIMIT 8", tparams).fetchall()
-            hsum = build_health_overview(annotate_devices_with_health(conn, all_devs))
+            hsum, collector_counts = summarize_monitoring_devices(
+                conn, all_devs, overview_collection_rows(conn, mscope), has_alerts=any(sev_cnts.values()),
+            )
             skw = dict(tenant_id=mscope.tenant_id, site_ids=mscope.site_ids, device_group_ids=mscope.device_group_ids)
-            csum = collection_status_summary(**skw)
+            csum = collection_status_summary(status_counts=collector_counts, **skw)
             cfails = sum(int((csum.get('by_status') or {}).get(k) or 0) for k in ('failed', 'stale', 'partial_failed', 'unknown'))
             rqueues, rworkers = {}, {}
             try:

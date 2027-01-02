@@ -233,6 +233,7 @@ export const useAppSharedDataRefreshLifecycle = ({
     && activeTab !== 'change-orders'
     && activeTab !== 'ipam'
     && activeTab !== 'dcim'
+    && activeTab !== 'monitoring'
     && activeTab !== 'license'
     && !(activeTab === 'inventory' && inventorySubPage === 'devices');
   const shouldFetchRouteDevices = shouldFetchSharedDevices && (activeTab !== 'automation' || deviceDependentAutomationPages.has(automationPage || ''));
@@ -1156,7 +1157,7 @@ const App: React.FC<ConsoleProps> = ({ auth, system, theme, toast, setToast, sho
     fetchOutboundHealth, fetchOutboundTargetHistory, triggerOutboundProbe, saveOutboundTarget, deleteOutboundTarget,
     fetchMonitoringOverview, fetchMonitoringAlerts,
     fetchMonitoringRealtime, fetchHostResources,
-  } = useMonitoring({ isAuthenticated: isAuthenticated && monitoringAllowed, activeTab, language });
+  } = useMonitoring({ isAuthenticated: isAuthenticated && monitoringAllowed, activeTab, language, pageManaged: activeTab === 'monitoring' });
   const {
     historyRows, historyTotal, historyPage, setHistoryPage, historyPageSize, setHistoryPageSize,
     historyStatusFilter, setHistoryStatusFilter, historyTimeFilter, setHistoryTimeFilter, historyLoading,

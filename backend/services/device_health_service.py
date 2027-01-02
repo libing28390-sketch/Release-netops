@@ -1,9 +1,11 @@
+import heapq
 import json
+from collections.abc import Iterable
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from database import fetch_interface_data_for_devices, get_db_connection
 from database.core import execute_values_batch
-from services.collection_status_service import COLLECTOR_STALE_SECONDS
+from services.collection_status_service import COLLECTOR_STALE_SECONDS, _effective_status
 from services.rack_scope_service import RackScope, device_scope_predicate
 DEVICE_HEALTH_RETENTION_DAYS = 30
 _SERVER_PLATFORMS = {'linux', 'ubuntu', 'centos', 'debian', 'redhat'}
@@ -109,20 +111,35 @@ def _age_seconds(value: Any, *, now_utc: datetime | None = None) -> int | None:
     except (TypeError, ValueError):
         return None
 
-def build_collection_stats_from_rows( device_ids: list[str],  rows: list[Any],  *,  now_utc: datetime | None = None,) -> dict[str, dict[str, Any]]:
+def build_collection_stats_from_rows(
+    device_ids: list[str], rows: Iterable[Any], *, now_utc: datetime | None = None,
+    status_counts: dict[tuple[str, str], int] | None = None,
+) -> dict[str, dict[str, Any]]:
     now = now_utc or datetime.now(timezone.utc)
     result = {
         did: { 'collection_status': 'unknown',  'data_confidence': 0,  'health_metrics_available': False,  'collection_failures': [],  'collection_last_success_at': None,}
         for did in device_ids
     }
-    if not device_ids or not rows:
+    if not device_ids and status_counts is None:
         return result
-    grouped: dict[str, dict[str, dict[str, Any]]] = {}
+    grouped: dict[str, dict[str, tuple[Any, str | None]]] = {}
     for row in rows:
-        item = row if isinstance(row, dict) else dict(row)
-        did = str(item.get('device_id') or '')
-        if did in result:
-            grouped.setdefault(did, {})[str(item.get('collector') or '')] = item
+        item = row if hasattr(row, 'get') else dict(row)
+        collector = str(item.get('collector') or '')
+        assessed = None
+        if status_counts is not None:
+            # The summary expires exact 'success' values only. Reuse its
+            # assessment for device health without changing the caller's row.
+            raw = item.get('status')
+            effective_status = _effective_status(item, now)[0] if raw == 'success' else str(raw or 'unknown')
+            key = (collector, effective_status)
+            status_counts[key] = status_counts.get(key, 0) + 1
+            if raw == 'success':
+                assessed = 'healthy' if effective_status == 'success' else effective_status
+        if collector in _EXPECTED_COLLECTORS:
+            did = str(item.get('device_id') or '')
+            if did in result:
+                grouped.setdefault(did, {})[collector] = (item, assessed)
     for did, expected_items in grouped.items():
         effective: dict[str, str] = {}
         failures: list[dict[str, str]] = []
@@ -130,27 +147,27 @@ def build_collection_stats_from_rows( device_ids: list[str],  rows: list[Any],  
         health_metrics_available = False
         latest_success_at: str | None = None
         for collector in _EXPECTED_COLLECTORS:
-            item = expected_items.get(collector)
-            if not item:
+            pair = expected_items.get(collector)
+            if not pair:
                 effective[collector] = 'unknown'
                 continue
+            item, assessed = pair
             raw_status = str(item.get('status') or 'unknown').lower()
-            if raw_status in _COLLECTION_SUCCESS_STATUSES:
+            if assessed is not None:
+                eff = assessed
+            elif raw_status in _COLLECTION_SUCCESS_STATUSES:
                 age = _age_seconds(item.get('last_success_at'), now_utc=now)
                 threshold = COLLECTOR_STALE_SECONDS.get(collector)
-                if threshold and (age is None or age > threshold):
-                    eff = 'stale'
-                else:
-                    eff = 'healthy'
-                    ls = item.get('last_success_at')
-                    if ls and (latest_success_at is None or str(ls) > latest_success_at):
-                        latest_success_at = str(ls)
+                eff = 'stale' if threshold and (age is None or age > threshold) else 'healthy'
             elif raw_status in {'failed', 'not_configured', 'stale'}:
                 eff = raw_status
             else:
                 eff = 'unknown'
             effective[collector] = eff
             if eff == 'healthy':
+                ls = item.get('last_success_at')
+                if ls and (latest_success_at is None or str(ls) > latest_success_at):
+                    latest_success_at = str(ls)
                 healthy_expected += 1
                 if collector in {'snmp_metrics', 'snmp_interfaces'}:
                     if collector == 'snmp_interfaces' or int(item.get('coverage_supported') or 0) > 0 or int(item.get('coverage_total') or 0) > 0:
@@ -375,6 +392,37 @@ def annotate_devices_with_health(
     collections = collection_stats_map if collection_stats_map is not None else _build_collection_stats(conn, device_ids)
     return [ {**d, **evaluate_device_health(d, alerts.get(str(d.get('id') or ''), {}), collections.get(str(d.get('id') or ''), {}))}  for d in normalized]
 
+def summarize_monitoring_devices(conn, devices, rows, *, has_alerts: bool):
+    """Annotate the overview's private rows in place, retaining per-device evidence."""
+    ids = [d['id'] for d in devices]
+    counts = {}
+    collections = build_collection_stats_from_rows(ids, rows, status_counts=counts)
+    alerts = _build_open_alert_stats(conn, ids) if has_alerts else {}
+    # Identical sensor inputs without alerts or interfaces have identical scores.
+    # Limit reuse to this snapshot and keep failure messages and timestamps separate.
+    scores = {}
+    for d in devices:
+        d['fan_status'] = normalize_hardware_status(d['fan_status'])
+        d['psu_status'] = normalize_hardware_status(d['psu_status'])
+        collection = collections.pop(d['id'])
+        alert = alerts.get(d['id'])
+        if d['interface_data'] or alert:
+            d.update(evaluate_device_health(d, alert, collection))
+            continue
+        key = (d['status'], d['platform'], d['device_category'], d['compliance'],
+               d['cpu_usage'], d['memory_usage'], d['temp'], d['fan_status'], d['psu_status'],
+               collection['collection_status'], collection['data_confidence'], collection['health_metrics_available'])
+        score = scores.get(key)
+        if score is None:
+            score = evaluate_device_health(d, None, collection)
+            if len(scores) < 512:
+                scores[key] = score
+        d.update(score)
+        d['collection_last_success_at'] = collection['collection_last_success_at']
+        d['collection_failures'] = collection['collection_failures']
+    return build_health_overview(devices), counts
+
+
 def build_health_overview(devices: list[dict[str, Any]], top_n: int = 8) -> dict[str, Any]:
     counts = {'healthy': 0, 'warning': 0, 'critical': 0, 'unknown': 0}
     scores: list[float] = []
@@ -403,15 +451,15 @@ def build_health_overview(devices: list[dict[str, Any]], top_n: int = 8) -> dict
         rw = 5 if any(t in role for t in ('core', 'aggregation', 'firewall', 'router', 'load_balancer', '出口')) else 3 if any(t in role for t in ('distribution', 'gateway', 'border')) else 1
         aw = int(dev.get('critical_open_alerts') or 0) * 5 + int(dev.get('major_open_alerts') or 0) * 3 + int(dev.get('warning_open_alerts') or 0)
         return rw * 20 + aw * 10 + int(dev.get('open_alert_count') or 0), rw
-    risky = sorted(
-        devices,
+    risky = heapq.nsmallest(
+        top_n if top_n >= 0 else max(0, len(devices) + top_n), devices,
         key=lambda d: (
             HEALTH_STATUS_RANK.get(str(d.get('health_status') or 'unknown'), 99),
             -impact_priority(d)[0],
             int(d.get('health_score')) if d.get('health_score') is not None else 101,
             str(d.get('hostname') or ''),
         ),
-    )[:top_n]
+    )
     top_risky = []
     for d in risky:
         prio, rw = impact_priority(d)

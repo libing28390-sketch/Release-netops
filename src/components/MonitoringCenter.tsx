@@ -153,6 +153,20 @@ const EventStreamItem: React.FC<{ alert: any; language: 'zh' | 'en'; onClick: ()
   );
 };
 
+const collectionDetailLimit = 20;
+
+// Older protected servers ignore anomaly_limit and return the full inventory.
+export function visibleCollectionAnomalies<T extends { effective_status?: string; status?: string }>(items: T[]): T[] {
+  const visible: T[] = [];
+  for (const item of items) {
+    const status = String(item.effective_status || item.status || '').toLowerCase();
+    if (status === 'healthy' || status === 'success' || status === 'ok') continue;
+    visible.push(item);
+    if (visible.length === collectionDetailLimit) break;
+  }
+  return visible;
+}
+
 const MonitoringCenter: React.FC<MonitoringCenterProps> = ({ language, showToast, isAuthenticated = true }) => {
   const zh = language === 'zh';
   const L = useCallback((a: string, b: string) => (zh ? a : b), [zh]);
@@ -176,7 +190,7 @@ const MonitoringCenter: React.FC<MonitoringCenterProps> = ({ language, showToast
   const [incidentTicketOpening, setIncidentTicketOpening] = useState(false);
   const [collectionDrilldownOpen, setCollectionDrilldownOpen] = useState(false);
   const [collectionDrilldownLoading, setCollectionDrilldownLoading] = useState(false);
-  const [collectionStatusItems, setCollectionStatusItems] = useState<any[]>([]);
+  const [anomalyCollectionItems, setCollectionStatusItems] = useState<any[]>([]);
   const [healthDrilldownFilter, setHealthDrilldownFilter] = useState<string | null>(null);
   const [healthDrilldownLoading, setHealthDrilldownLoading] = useState(false);
   const [healthDrilldownItems, setHealthDrilldownItems] = useState<MonitoringHealthDevice[]>([]);
@@ -189,11 +203,13 @@ const MonitoringCenter: React.FC<MonitoringCenterProps> = ({ language, showToast
   const [healthHistoryRange, setHealthHistoryRange] = useState<1 | 24 | 168>(24);
   const healthDrilldownReqSeq = useRef(0);
   const healthDrilldownAbort = useRef<AbortController | null>(null);
-  const autoRefreshRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const [collectionError, setCollectionError] = useState('');
+  const collectionRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => collectionRequest.current?.abort(), []);
   useEffect(() => () => { healthDrilldownReqSeq.current += 1; healthDrilldownAbort.current?.abort(); }, []);
   const {
     setMonitorSearch, monitorSelectedDevice, setMonitorSelectedDevice, monitorOverview, monitorHealthHistory,
-    setMonitorRealtime, monitorIncidents, monitorIncidentTotal, monitorPageVisible,
+    setMonitorRealtime, monitorIncidents, monitorIncidentTotal,
     monitorDashboardSiteFilter, setMonitorDashboardSiteFilter, monitorDashboardAlertFilter, setMonitorDashboardAlertFilter, hostResources,
   } = useMonitoringStore();
   const {
@@ -201,7 +217,7 @@ const MonitoringCenter: React.FC<MonitoringCenterProps> = ({ language, showToast
     fetchMonitoringHealthHistory, fetchMonitoringAlerts, fetchMonitoringIncidentDetail, fetchMonitoringIncidentImpact,
     fetchMonitoringIncidentPlaybookRecommendations, runMonitoringIncidentPlaybook, fetchMonitoringCollectionStatus,
     fetchMonitoringHealthDevices, runMonitoringDeviceDiagnostics, updateMonitoringIncident, fetchMonitoringRealtime, fetchHostResources,
-  } = useMonitoring({ isAuthenticated, activeTab: 'monitoring', language, pollOutbound: false, healthHistoryRange });
+  } = useMonitoring({ isAuthenticated, activeTab: 'monitoring', language, pollOutbound: false, pollHost: false, healthHistoryRange, autoRefresh });
   const openIncidentDetail = useCallback(async (incident: MonitoringIncident) => {
     setSelectedIncident(incident); setIncidentAssignee(incident.assigned_to || '');
     setIncidentDetailLoading(true); setIncidentImpact(null); setIncidentImpactLoading(true);
@@ -258,13 +274,29 @@ const MonitoringCenter: React.FC<MonitoringCenterProps> = ({ language, showToast
     } finally { setIncidentTicketOpening(false); }
   }, [L, incidentTicketOpening, navigate, selectedIncident, showToast]);
   const openCollectionDrilldown = useCallback(async () => {
-    setCollectionDrilldownOpen(true); setCollectionDrilldownLoading(true);
+    if (collectionRequest.current) return;
+    const controller = new AbortController();
+    collectionRequest.current = controller;
+    setCollectionError('');
+    setCollectionStatusItems([]);
+    setCollectionDrilldownOpen(true);
+    setCollectionDrilldownLoading(true);
     try {
-      const payload = await fetchMonitoringCollectionStatus();
-      setCollectionStatusItems(Array.isArray(payload?.items) ? payload.items : []);
+      const payload = await fetchMonitoringCollectionStatus(controller.signal, collectionDetailLimit);
+      if (controller.signal.aborted) return;
+      if (!Array.isArray(payload?.items)) throw new Error(L('采集状态响应无效', 'Invalid collection status response'));
+      setCollectionStatusItems(visibleCollectionAnomalies(payload.items));
     } catch (error) {
-      showToast(error instanceof Error ? error.message : L('加载采集状态失败', 'Unable to load collection status'), 'error');
-    } finally { setCollectionDrilldownLoading(false); }
+      if (controller.signal.aborted) return;
+      const message = error instanceof Error ? error.message : L('加载采集状态失败', 'Unable to load collection status');
+      setCollectionError(message);
+      showToast(message, 'error');
+    } finally {
+      if (!controller.signal.aborted) {
+        collectionRequest.current = null;
+        setCollectionDrilldownLoading(false);
+      }
+    }
   }, [L, fetchMonitoringCollectionStatus, showToast]);
   const requestHealthDrilldownPage = useCallback(async (query: HealthDrilldownQuery, offset: number) => {
     healthDrilldownAbort.current?.abort();
@@ -325,13 +357,10 @@ const MonitoringCenter: React.FC<MonitoringCenterProps> = ({ language, showToast
   };
   const refreshCycle = useCallback(() => {
     fetchMonitoringOverview(); fetchMonitoringAlerts(); fetchHostResources();
-    if (monitorSelectedDevice?.id) fetchMonitoringRealtime(monitorSelectedDevice.id).then(setMonitorRealtime).catch(() => undefined);
+    if (monitorSelectedDevice?.id) fetchMonitoringRealtime(monitorSelectedDevice.id).then(data => {
+      if (useMonitoringStore.getState().monitorSelectedDevice?.id === monitorSelectedDevice.id) setMonitorRealtime(data);
+    }).catch(() => undefined);
   }, [fetchMonitoringOverview, fetchMonitoringAlerts, fetchHostResources, monitorSelectedDevice, fetchMonitoringRealtime, setMonitorRealtime]);
-  useEffect(() => {
-    if (!monitorPageVisible || !autoRefresh) { if (autoRefreshRef.current) { clearInterval(autoRefreshRef.current); autoRefreshRef.current = null; } return; }
-    autoRefreshRef.current = setInterval(() => { if (typeof document === 'undefined' || document.visibilityState === 'visible') refreshCycle(); }, 30000);
-    return () => { if (autoRefreshRef.current) clearInterval(autoRefreshRef.current); };
-  }, [autoRefresh, monitorPageVisible, refreshCycle]);
   const doRefreshAll = useCallback(() => { setRefreshing(true); refreshCycle(); setTimeout(() => setRefreshing(false), 1200); }, [refreshCycle]);
   const defaultHotInterfaces = Array.isArray(monitorOverview?.top_hot_interfaces) ? monitorOverview.top_hot_interfaces : [];
   const defaultOpenAlerts = Array.isArray(monitorOverview?.recent_open_alerts) ? monitorOverview.recent_open_alerts : [];
@@ -369,7 +398,6 @@ const MonitoringCenter: React.FC<MonitoringCenterProps> = ({ language, showToast
   const criticalAlertCount = sevCounts.critical ?? defaultOpenAlerts.filter((a: any) => String(a.severity || '').toLowerCase() === 'critical').length;
   const majorAlertCount = sevCounts.major ?? defaultOpenAlerts.filter((a: any) => String(a.severity || '').toLowerCase() === 'major').length;
   const warningAlertCount = sevCounts.warning ?? defaultOpenAlerts.filter((a: any) => !['critical', 'major'].includes(String(a.severity || '').toLowerCase())).length;
-  const anomalyCollectionItems = collectionStatusItems.filter((i) => !['healthy', 'success', 'ok'].includes(String(i.effective_status || i.status || '').toLowerCase()));
   const platformCells: Array<[string, React.ReactNode]> = [
     [L('核心数据库', 'Database'), <p className={`mt-1 text-sm font-bold ${monitorOverview ? 'text-emerald-600' : 'text-gray-400'}`}>{monitorOverview ? L('正常', 'Healthy') : '--'}</p>],
     [L('采集器状态', 'Collectors'), <p className="mt-1 text-sm font-bold text-gray-800 dark:text-zinc-100 font-mono">{platformHealth?.collectors?.total ?? '--'} <span className="text-[10px] font-normal text-gray-400">/ {platformHealth?.collectors?.failed ?? (monitorOverview ? 0 : '--')} {L('异常', 'failed')}</span></p>],
@@ -497,11 +525,18 @@ const MonitoringCenter: React.FC<MonitoringCenterProps> = ({ language, showToast
               <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50/50 p-3">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[10px] font-bold uppercase tracking-wider text-amber-700">{L('采集异常明细', 'Collection anomaly details')}</span>
-                  <button type="button" onClick={() => setCollectionDrilldownOpen(false)} className="rounded-lg px-2 py-1 text-[10px] font-semibold text-[var(--muted-text)] hover:bg-white/70">{L('收起', 'Collapse')}</button>
+                  <button type="button" onClick={() => {
+                    collectionRequest.current?.abort();
+                    collectionRequest.current = null;
+                    setCollectionDrilldownOpen(false);
+                    setCollectionStatusItems([]);
+                  }} className="rounded-lg px-2 py-1 text-[10px] font-semibold text-[var(--muted-text)] hover:bg-white/70">{L('收起', 'Collapse')}</button>
                 </div>
-                {collectionDrilldownLoading ? <p className="mt-2 text-[11px] text-[var(--muted-text)]">{L('正在加载采集状态…', 'Loading collection status…')}</p> : (
+                {collectionDrilldownLoading ? <p className="mt-2 text-[11px] text-[var(--muted-text)]">{L('正在加载采集状态…', 'Loading collection status…')}</p> : collectionError ? (
+                  <p role="alert" className="mt-2 text-[11px] text-red-700 dark:text-red-300">{collectionError}</p>
+                ) : (
                   <div className="mt-2 max-h-36 space-y-1.5 overflow-auto">
-                    {anomalyCollectionItems.slice(0, 20).map((item, idx) => (
+                    {anomalyCollectionItems.map((item, idx) => (
                       <div key={`${item.device_id || item.collector || 'item'}-${idx}`} className="flex items-center justify-between gap-2 rounded-lg bg-white/70 px-2.5 py-1.5 text-[10px]">
                         <span className="truncate font-semibold text-[var(--app-text)]">{item.hostname || item.device_id || item.collector || '--'}</span>
                         <span className="shrink-0 font-bold text-amber-700">{item.effective_status || item.status || 'unknown'}</span>
@@ -525,7 +560,7 @@ const MonitoringCenter: React.FC<MonitoringCenterProps> = ({ language, showToast
               <div className="flex flex-wrap items-center gap-2">
                 <div className="flex items-center p-0.5 rounded-xl bg-gray-100 dark:bg-zinc-800">
                   {([1, 24, 168] as const).map((h) => (
-                    <button key={h} type="button" onClick={() => { setHealthHistoryRange(h); fetchMonitoringHealthHistory(h); }} className={`min-h-10 sm:min-h-0 px-3 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${healthHistoryRange === h ? 'bg-white dark:bg-zinc-700 text-gray-900 dark:text-white shadow-2xs' : 'text-gray-500 dark:text-zinc-400 hover:text-gray-900'}`}>{h === 1 ? '1h' : h === 24 ? '24h' : '7d'}</button>
+                    <button key={h} type="button" onClick={() => { if (h === healthHistoryRange) void fetchMonitoringHealthHistory(h); else setHealthHistoryRange(h); }} className={`min-h-10 sm:min-h-0 px-3 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${healthHistoryRange === h ? 'bg-white dark:bg-zinc-700 text-gray-900 dark:text-white shadow-2xs' : 'text-gray-500 dark:text-zinc-400 hover:text-gray-900'}`}>{h === 1 ? '1h' : h === 24 ? '24h' : '7d'}</button>
                   ))}
                 </div>
                 <button type="button" onClick={() => fetchMonitoringHealthHistory(healthHistoryRange)} className="flex min-h-10 sm:min-h-0 items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-semibold text-gray-600 dark:text-zinc-300 bg-gray-50 dark:bg-zinc-800 border border-gray-200/70 dark:border-zinc-700 hover:bg-gray-100 transition-all cursor-pointer"><RefreshCw size={11} /><span>{L('刷新', 'Refresh')}</span></button>

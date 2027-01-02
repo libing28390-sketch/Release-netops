@@ -89,6 +89,12 @@ document.documentElement.setAttribute('data-theme', initialResolvedTheme);
 
 // Sales / business accounts get a dedicated portal instead of the operations console.
 const businessSession = readBusinessSession();
+// Load the route chunk alongside session restoration. Fetch data only after authorization.
+if (!businessSession && window.location.pathname === '/monitor/telemetry' && localStorage.getItem('netops_token')) {
+  void import('./components/MonitoringCenter').catch(() => {
+    // The route's lazy loader handles chunk recovery when mounted.
+  });
+}
 const BusinessPortal = lazyWithRetry(() => import('./pages/business/BusinessPortal'));
 
 createRoot(document.getElementById('root')!).render(

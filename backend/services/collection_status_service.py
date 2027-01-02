@@ -205,7 +205,7 @@ def record_collection_results(items: list[dict[str, Any]]) -> None:
     finally:
         conn.close()
 
-def _decorate_status(item: dict[str, Any]) -> dict[str, Any]:
+def _effective_status(item, now: datetime):
     raw_status = str(item.get("status") or "unknown")
     effective_status = raw_status
     threshold = COLLECTOR_STALE_SECONDS.get(str(item.get("collector") or ""))
@@ -216,14 +216,18 @@ def _decorate_status(item: dict[str, Any]) -> dict[str, Any]:
             parsed = datetime.fromisoformat(str(last_success).replace("Z", "+00:00"))
             if parsed.tzinfo is None:
                 parsed = parsed.replace(tzinfo=timezone.utc)
-            age_seconds = max(0, int((datetime.now(timezone.utc) - parsed).total_seconds()))
+            age_seconds = max(0, int((now - parsed).total_seconds()))
         except (TypeError, ValueError):
             age_seconds = None
     if raw_status == "success" and threshold and (age_seconds is None or age_seconds > threshold):
         effective_status = "stale"
-    item["effective_status"] = effective_status
-    item["age_seconds"] = age_seconds
-    item["stale_after_seconds"] = threshold
+    return effective_status, age_seconds, threshold
+
+
+def _decorate_status(item: dict[str, Any], now: datetime | None = None) -> dict[str, Any]:
+    item["effective_status"], item["age_seconds"], item["stale_after_seconds"] = _effective_status(
+        item, now or datetime.now(timezone.utc)
+    )
     item['site_name'] = canonical_site_name(item)
     try:
         item["metadata"] = json.loads(item.pop("metadata_json", "{}") or "{}")
@@ -231,7 +235,7 @@ def _decorate_status(item: dict[str, Any]) -> dict[str, Any]:
         item["metadata"] = {}
     return item
 
-def list_collection_status(
+def _collection_filter(
     *,
     device_id: str | None = None,
     site_id: str | None = None,
@@ -239,7 +243,7 @@ def list_collection_status(
     tenant_id: str | None = None,
     site_ids: tuple[str, ...] | list[str] | None = None,
     device_group_ids: tuple[str, ...] | list[str] | None = None,
-) -> list[dict[str, Any]]:
+) -> tuple[str, tuple[Any, ...]]:
     clauses: list[str] = []
     params: list[Any] = []
     if device_id:
@@ -266,11 +270,29 @@ def list_collection_status(
         clauses.append(scope_predicate)
         params.extend(scope_params)
     where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    return where_sql, tuple(params)
+
+
+def list_collection_status(
+    *,
+    device_id: str | None = None,
+    site_id: str | None = None,
+    collector: str | None = None,
+    tenant_id: str | None = None,
+    site_ids: tuple[str, ...] | list[str] | None = None,
+    device_group_ids: tuple[str, ...] | list[str] | None = None,
+    anomaly_limit: int | None = None,
+) -> list[dict[str, Any]]:
+    where_sql, params = _collection_filter(
+        device_id=device_id, site_id=site_id, collector=collector, tenant_id=tenant_id,
+        site_ids=site_ids, device_group_ids=device_group_ids,
+    )
+    fields = "c.*" if anomaly_limit is None else "c.device_id, c.collector, c.status, c.last_success_at"
     conn = get_db_connection()
     try:
         rows = conn.execute(
             f"""
-            SELECT c.*, d.hostname, d.ip_address, d.site_id,
+            SELECT {fields}, d.hostname, d.ip_address, d.site_id,
                    COALESCE(s.site_name, d.site, '') AS site_name
             FROM device_collection_status c
             JOIN devices d ON d.id = c.device_id
@@ -279,10 +301,49 @@ def list_collection_status(
             ORDER BY COALESCE(s.site_name, d.site, ''), d.hostname, c.collector
             """,
             tuple(params),
-        ).fetchall()
-        return [_decorate_status(_row_to_dict(row)) for row in rows]
+        )
+        now = datetime.now(timezone.utc)
+        if anomaly_limit is None:
+            return [_decorate_status(_row_to_dict(row), now) for row in rows]
+        anomalies = []
+        for row in rows:
+            status, _, _ = _effective_status(row, now)
+            if status.lower() not in {"healthy", "success", "ok"}:
+                anomalies.append({"device_id": row["device_id"], "hostname": row["hostname"],
+                                  "collector": row["collector"], "status": row["status"], "effective_status": status})
+                if len(anomalies) >= anomaly_limit:
+                    break
+        return anomalies
     finally:
         conn.close()
+
+def overview_collection_rows(conn, scope: RackScope):
+    """Read both health and collector inputs from one scoped statement."""
+    where, params = _collection_filter(tenant_id=scope.tenant_id, site_ids=scope.site_ids,
+                                       device_group_ids=scope.device_group_ids)
+    return conn.execute(
+        f"SELECT c.device_id, c.collector, c.status, c.last_success_at, c.coverage_total, "
+        f"c.coverage_supported, c.error_code, c.error_message FROM device_collection_status c "
+        f"JOIN devices d ON d.id = c.device_id {where}", params,
+    )
+
+
+def _summary_rows(site_id, tenant_id, site_ids, device_group_ids):
+    where, params = _collection_filter(site_id=site_id, tenant_id=tenant_id, site_ids=site_ids,
+                                       device_group_ids=device_group_ids)
+    conn = get_db_connection()
+    try:
+        rows = conn.execute(
+            f"SELECT c.collector, c.status, c.last_success_at, COUNT(*) AS n FROM device_collection_status c "
+            f"JOIN devices d ON d.id = c.device_id {where} "
+            "GROUP BY c.collector, c.status, c.last_success_at", params,
+        )
+        now = datetime.now(timezone.utc)
+        for row in rows:
+            yield row["collector"], _effective_status(row, now)[0], row["n"]
+    finally:
+        conn.close()
+
 
 def collection_status_summary(
     site_id: str | None = None,
@@ -290,18 +351,25 @@ def collection_status_summary(
     *,
     site_ids: tuple[str, ...] | list[str] | None = None,
     device_group_ids: tuple[str, ...] | list[str] | None = None,
+    items: list[dict[str, Any]] | None = None,
+    status_counts: dict[tuple[str, str], int] | None = None,
 ) -> dict[str, Any]:
-    items = list_collection_status( site_id=site_id,  tenant_id=tenant_id,  site_ids=site_ids,  device_group_ids=device_group_ids,)
+    if status_counts is not None:
+        rows = ((collector, status, count) for (collector, status), count in status_counts.items())
+    elif items is not None:
+        rows = ((item.get("collector"), item.get("effective_status"), 1) for item in items)
+    else:
+        rows = _summary_rows(site_id, tenant_id, site_ids, device_group_ids)
     by_status: dict[str, int] = {}
     by_collector: dict[str, dict[str, int]] = {}
-    for item in items:
-        status = str(item.get("effective_status") or "unknown")
-        collector = str(item.get("collector") or "unknown")
-        by_status[status] = by_status.get(status, 0) + 1
+    for collector, status, count in rows:
+        status = str(status or "unknown")
+        collector = str(collector or "unknown")
+        by_status[status] = by_status.get(status, 0) + count
         collector_counts = by_collector.setdefault(collector, {})
-        collector_counts[status] = collector_counts.get(status, 0) + 1
+        collector_counts[status] = collector_counts.get(status, 0) + count
     return {
-        "total": len(items),
+        "total": sum(by_status.values()),
         "by_status": by_status,
         "by_collector": by_collector,
         "sweeps": ({"arp": get_collector_sweep_state("arp")} if tenant_id is None and site_ids is None and device_group_ids is None else {}),
